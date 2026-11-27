@@ -2,6 +2,8 @@
 
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=github)](https://github.com/sponsors/syoyo)
 
+Pull request policy: Only those who have made a one-time sponsorship contribution of US$5,000 or more are eligible to submit pull requests.
+
 `TinyGLTF v3` is a C11-first implementation of a glTF 2.0
 https://github.com/KhronosGroup/glTF loader and writer, with experimental
 (spec-unstable) glTF 2.1 support.
