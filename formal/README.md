@@ -19,6 +19,20 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-22** -- C change for T5: no silent loss when memory runs out.
+  * Strings and nested arrays (primitives, attributes, targets, animation
+    channels/samplers, extras, extensions, raw JSON copies) that could not be
+    allocated were dropped, and the parse could still return `TG3_OK`.
+    `tg3__ctx_alloc` and `tg3__ctx_str` now record the failure in the parse
+    context, and `tg3__parse_from_json` returns `TG3_ERR_OUT_OF_MEMORY`, before
+    a stream callback sees the incomplete elements. T5 needs no exception for
+    this case.
+  * Number and int arrays already reported the error, but the parse returned
+    `TG3_ERR_JSON_PARSE`; it now returns `TG3_ERR_OUT_OF_MEMORY` too.
+  * Buffer payloads keep their own error codes.
+  * `check_every_model_alloc_failure_reported` fails each arena allocation of a
+    test document in turn.
+
 - **2026-12-22** -- T5 started: value queries, number narrowing and scalar
   field parsers:
   * **C bug found and fixed:** `tg3__json_number_to_uint64` capped doubles at

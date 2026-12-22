@@ -2230,6 +2230,82 @@ static int check_errors_without_stack(void) {
   return 1;
 }
 
+typedef struct nth_alloc_state {
+  unsigned calls;
+  unsigned fail_at; /* 1-based call that fails; 0 = none */
+} nth_alloc_state;
+static void *nth_failing_alloc(size_t size, void *ud) {
+  nth_alloc_state *st = (nth_alloc_state *)ud;
+  st->calls += 1u;
+  return st->calls == st->fail_at ? NULL : malloc(size);
+}
+static void *nth_failing_realloc(void *ptr, size_t old_size, size_t new_size, void *ud) {
+  (void)old_size;
+  (void)ud;
+  return realloc(ptr, new_size);
+}
+
+/* Fail each arena allocation in turn: no string or array may be dropped
+ * silently, whatever it belongs to. */
+static int check_every_model_alloc_failure_reported(void) {
+  static const char *const docs[2] = {
+      "{\"asset\":{\"version\":\"2.0\",\"generator\":\"g\"},"
+      "\"extensionsUsed\":[\"KHR_lights_punctual\",\"VENDOR_x\"],"
+      "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,1]}],"
+      "\"meshes\":[{\"name\":\"m\",\"weights\":[0.5],\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+      "\"targets\":[{\"POSITION\":0},{}],\"extras\":[1,\"s\",{\"k\":[true]}]}]}],"
+      "\"nodes\":[{\"mesh\":0,\"children\":[1],\"extensions\":{\"VENDOR_x\":{\"a\":\"b\"}}},{\"name\":\"n\"}],"
+      "\"materials\":[{\"name\":\"mat\"}],"
+      "\"skins\":[{\"joints\":[0,1]}],"
+      "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],"
+      "\"samplers\":[{\"input\":0,\"output\":0}]}],"
+      "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":1,\"znear\":0.1}}],"
+      "\"scenes\":[{\"nodes\":[0]}],\"scene\":0,"
+      "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"point\"}]}},"
+      "\"extras\":{\"x\":null}}",
+      /* Buffer payloads report their own error codes. */
+      "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":3,"
+      "\"uri\":\"data:application/octet-stream;base64,AAAA\"}]}"};
+  int d;
+  for (d = 0; d < 2; ++d) {
+    unsigned total = 0;
+    unsigned n;
+    for (n = 0; n == 0 || n <= total; ++n) {
+      nth_alloc_state st;
+      tg3_parse_options opts;
+      tg3_model model;
+      tg3_error_stack errors;
+      tg3_error_code err;
+      int ok;
+      st.calls = 0;
+      st.fail_at = n;
+      tg3_parse_options_init(&opts);
+      opts.store_original_json = 1;
+      opts.memory.arena_block_size = 1; /* one allocator call per allocation */
+      opts.memory.allocator.alloc = nth_failing_alloc;
+      opts.memory.allocator.realloc = nth_failing_realloc;
+      opts.memory.allocator.free = big_failing_free;
+      opts.memory.allocator.user_data = &st;
+      tg3_error_stack_init(&errors);
+      err = tg3_parse(&model, &errors, (const uint8_t *)docs[d], strlen(docs[d]), NULL, 0, &opts);
+      if (n == 0) {
+        total = st.calls;
+        ok = err == TG3_OK && total > (d == 0 ? 40u : 4u);
+      } else {
+        ok = (d == 0 ? err == TG3_ERR_OUT_OF_MEMORY : err != TG3_OK) &&
+             tg3_errors_has_error(&errors);
+      }
+      tg3_model_free(&model);
+      tg3_error_stack_free(&errors);
+      if (!ok) {
+        fprintf(stderr, "document %d, failing allocation %u of %u: got %d\n", d, n, total, (int)err);
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
 /* Integer-valued numbers up to the largest double below 2^64 are accepted as
  * uint64 fields; 2^64 itself is not. */
 static int check_uint64_upper_bound(void) {
@@ -2363,6 +2439,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_errors_without_stack()) {
+    return 1;
+  }
+  if (!check_every_model_alloc_failure_reported()) {
     return 1;
   }
   if (!check_uint64_upper_bound()) {

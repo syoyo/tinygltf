@@ -164,6 +164,9 @@ typedef struct tg3__parse_ctx {
     /* Set once an error is raised while building the model. Kept here, not read
      * back from `errors`, so the result is the same without an error stack. */
     int32_t has_error;
+    /* Set once a string or array of the model could not be allocated: the parse
+     * then returns TG3_ERR_OUT_OF_MEMORY instead of an incomplete model. */
+    int32_t out_of_memory;
 } tg3__parse_ctx;
 
 struct tg3_writer {
@@ -805,6 +808,31 @@ static int tg3__array_count_ok(tg3__parse_ctx *ctx, size_t count, size_t elem_si
     return 1;
 }
 
+/* Record that part of the model could not be allocated. Reported once: later
+ * allocations are likely to fail as well. */
+static void tg3__ctx_out_of_memory(tg3__parse_ctx *ctx, const char *json_path) {
+    if (ctx->out_of_memory) return;
+    ctx->out_of_memory = 1;
+    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY, "Out of memory while building the model", json_path);
+}
+
+/* Arena allocation for model data; a failure is recorded in the context.
+ * NULL without a recorded failure means size == 0. */
+static void *tg3__ctx_alloc(tg3__parse_ctx *ctx, size_t size, const char *json_path) {
+    void *ptr;
+    if (size == 0) return NULL;
+    ptr = tg3__arena_alloc(ctx->arena, size);
+    if (!ptr) tg3__ctx_out_of_memory(ctx, json_path);
+    return ptr;
+}
+
+/* Arena copy of a string; a failure is recorded in the context. */
+static tg3_str tg3__ctx_str(tg3__parse_ctx *ctx, const char *s, uint32_t len) {
+    tg3_str out = tg3__arena_str(ctx->arena, s, len);
+    if (s && !out.data) tg3__ctx_out_of_memory(ctx, NULL);
+    return out;
+}
+
 static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key,
                              tg3_str *out, int required, const char *parent) {
     const tg3json_value *it = tg3__json_get(o, key);
@@ -823,7 +851,7 @@ static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const 
                         parent, "Field '%s' must be a string", key);
         return 0;
     }
-    *out = tg3__arena_str(ctx->arena, it->u.string.ptr, (uint32_t)it->u.string.len);
+    *out = tg3__ctx_str(ctx, it->u.string.ptr, (uint32_t)it->u.string.len);
     return out->data != NULL || it->u.string.len == 0;
 }
 
@@ -948,12 +976,8 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
         return 1;
     }
     if (!tg3__array_count_ok(ctx, count, sizeof(double), key)) return 0;
-    arr = (double *)tg3__arena_alloc(ctx->arena, count * sizeof(double));
-    if (!arr) {
-        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
-                       "OOM allocating number array", parent);
-        return 0;
-    }
+    arr = (double *)tg3__ctx_alloc(ctx, count * sizeof(double), parent);
+    if (!arr) return 0;
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
         if (!tg3__json_is_number(item)) {
@@ -998,12 +1022,8 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
         return 1;
     }
     if (!tg3__array_count_ok(ctx, count, sizeof(int32_t), key)) return 0;
-    arr = (int32_t *)tg3__arena_alloc(ctx->arena, count * sizeof(int32_t));
-    if (!arr) {
-        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
-                       "OOM allocating int array", parent);
-        return 0;
-    }
+    arr = (int32_t *)tg3__ctx_alloc(ctx, count * sizeof(int32_t), parent);
+    if (!arr) return 0;
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
         if (!item || !tg3__json_number_to_int32(item, &arr[i])) {
@@ -1058,7 +1078,7 @@ static int tg3__parse_string_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
         return 1;
     }
     if (!tg3__array_count_ok(ctx, count, sizeof(tg3_str), key)) return 0;
-    arr = (tg3_str *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_str));
+    arr = (tg3_str *)tg3__ctx_alloc(ctx, count * sizeof(tg3_str), parent);
     if (!arr) return 0;
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
@@ -1067,7 +1087,7 @@ static int tg3__parse_string_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
             arr[i].len = 0;
             continue;
         }
-        arr[i] = tg3__arena_str(ctx->arena, item->u.string.ptr, (uint32_t)item->u.string.len);
+        arr[i] = tg3__ctx_str(ctx, item->u.string.ptr, (uint32_t)item->u.string.len);
     }
     *out = arr;
     *out_count = (uint32_t)count;
@@ -1097,13 +1117,13 @@ static tg3_value tg3__json_to_value(tg3__parse_ctx *ctx, const tg3json_value *j)
             break;
         case TG3JSON_STRING:
             v.type = TG3_VALUE_STRING;
-            v.string_val = tg3__arena_str(ctx->arena, j->u.string.ptr, (uint32_t)j->u.string.len);
+            v.string_val = tg3__ctx_str(ctx, j->u.string.ptr, (uint32_t)j->u.string.len);
             break;
         case TG3JSON_ARRAY:
             v.type = TG3_VALUE_ARRAY;
             if (j->u.array.count > 0 &&
                 tg3__array_count_ok(ctx, j->u.array.count, sizeof(tg3_value), "extras")) {
-                tg3_value *arr = (tg3_value *)tg3__arena_alloc(ctx->arena, j->u.array.count * sizeof(tg3_value));
+                tg3_value *arr = (tg3_value *)tg3__ctx_alloc(ctx, j->u.array.count * sizeof(tg3_value), "extras");
                 if (arr) {
                     for (i = 0; i < j->u.array.count; ++i) arr[i] = tg3__json_to_value(ctx, &j->u.array.items[i]);
                     v.array_data = arr;
@@ -1115,10 +1135,10 @@ static tg3_value tg3__json_to_value(tg3__parse_ctx *ctx, const tg3json_value *j)
             v.type = TG3_VALUE_OBJECT;
             if (j->u.object.count > 0 &&
                 tg3__array_count_ok(ctx, j->u.object.count, sizeof(tg3_kv_pair), "extras")) {
-                tg3_kv_pair *pairs = (tg3_kv_pair *)tg3__arena_alloc(ctx->arena, j->u.object.count * sizeof(tg3_kv_pair));
+                tg3_kv_pair *pairs = (tg3_kv_pair *)tg3__ctx_alloc(ctx, j->u.object.count * sizeof(tg3_kv_pair), "extras");
                 if (pairs) {
                     for (i = 0; i < j->u.object.count; ++i) {
-                        pairs[i].key = tg3__arena_str(ctx->arena, j->u.object.items[i].key,
+                        pairs[i].key = tg3__ctx_str(ctx, j->u.object.items[i].key,
                                                       (uint32_t)j->u.object.items[i].key_len);
                         pairs[i].value = tg3__json_to_value(ctx, j->u.object.items[i].value);
                     }
@@ -1139,7 +1159,7 @@ static void tg3__parse_extras_and_extensions(tg3__parse_ctx *ctx, const tg3json_
     extras_it = tg3__json_get(o, "extras");
     if (extras_it) {
         if (!ctx->opts.skip_extras_values) {
-            tg3_value *ev = (tg3_value *)tg3__arena_alloc(ctx->arena, sizeof(tg3_value));
+            tg3_value *ev = (tg3_value *)tg3__ctx_alloc(ctx, sizeof(tg3_value), "extras");
             if (ev) {
                 *ev = tg3__json_to_value(ctx, extras_it);
                 ee->extras = ev;
@@ -1149,8 +1169,11 @@ static void tg3__parse_extras_and_extensions(tg3__parse_ctx *ctx, const tg3json_
             size_t raw_len = 0;
             char *raw = tg3json_stringify(extras_it, &raw_len);
             if (raw) {
-                ee->extras_json = tg3__arena_str(ctx->arena, raw, (uint32_t)raw_len);
+                ee->extras_json = tg3__ctx_str(ctx, raw, (uint32_t)raw_len);
                 TINYGLTF3_FREE(raw);
+            } else {
+                /* stringify only fails when it cannot allocate */
+                tg3__ctx_out_of_memory(ctx, NULL);
             }
         }
     }
@@ -1159,12 +1182,12 @@ static void tg3__parse_extras_and_extensions(tg3__parse_ctx *ctx, const tg3json_
         size_t count = tg3json_object_size(ext_it);
         size_t i;
         if (count > 0 && tg3__array_count_ok(ctx, count, sizeof(tg3_extension), "extensions")) {
-            tg3_extension *exts = (tg3_extension *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_extension));
+            tg3_extension *exts = (tg3_extension *)tg3__ctx_alloc(ctx, count * sizeof(tg3_extension), "extensions");
             if (exts) {
                 for (i = 0; i < count; ++i) {
                     const tg3json_object_entry *entry = tg3json_object_at(ext_it, i);
                     TINYGLTF3_MEMSET(&exts[i], 0, sizeof(exts[i]));
-                    exts[i].name = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
+                    exts[i].name = tg3__ctx_str(ctx, entry->key, (uint32_t)entry->key_len);
                     if (!ctx->opts.skip_extras_values) {
                         exts[i].value = tg3__json_to_value(ctx, entry->value);
                     } else {
@@ -1179,8 +1202,11 @@ static void tg3__parse_extras_and_extensions(tg3__parse_ctx *ctx, const tg3json_
             size_t raw_len = 0;
             char *raw = tg3json_stringify(ext_it, &raw_len);
             if (raw) {
-                ee->extensions_json = tg3__arena_str(ctx->arena, raw, (uint32_t)raw_len);
+                ee->extensions_json = tg3__ctx_str(ctx, raw, (uint32_t)raw_len);
                 TINYGLTF3_FREE(raw);
+            } else {
+                /* stringify only fails when it cannot allocate */
+                tg3__ctx_out_of_memory(ctx, NULL);
             }
         }
     }
@@ -1188,7 +1214,7 @@ static void tg3__parse_extras_and_extensions(tg3__parse_ctx *ctx, const tg3json_
     {
         const tg3json_value *idv = tg3__json_get(o, "id");
         if (idv && idv->type == TG3JSON_STRING) {
-            ee->id = tg3__arena_str(ctx->arena, idv->u.string.ptr, (uint32_t)idv->u.string.len);
+            ee->id = tg3__ctx_str(ctx, idv->u.string.ptr, (uint32_t)idv->u.string.len);
         }
     }
 }
@@ -1577,7 +1603,7 @@ static int tg3__parse_material(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_
         tg3_str alpha_mode;
         alpha_mode.data = NULL; alpha_mode.len = 0;
         tg3__parse_string(ctx, o, "alphaMode", &alpha_mode, 0, "/material");
-        mat->alpha_mode = alpha_mode.len > 0 ? alpha_mode : tg3__arena_str(ctx->arena, "OPAQUE", 6);
+        mat->alpha_mode = alpha_mode.len > 0 ? alpha_mode : tg3__ctx_str(ctx, "OPAQUE", 6);
     }
     tg3__parse_double(ctx, o, "alphaCutoff", &mat->alpha_cutoff, 0, "/material");
     tg3__parse_bool(ctx, o, "doubleSided", &mat->double_sided, 0, "/material");
@@ -1617,11 +1643,11 @@ static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
         size_t count = tg3json_object_size(attr_it);
         if (count > 0 && tg3__array_count_ok(ctx, count, sizeof(tg3_str_int_pair), "attributes")) {
             size_t i;
-            tg3_str_int_pair *attrs = (tg3_str_int_pair *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_str_int_pair));
+            tg3_str_int_pair *attrs = (tg3_str_int_pair *)tg3__ctx_alloc(ctx, count * sizeof(tg3_str_int_pair), "/primitive/attributes");
             if (attrs) {
                 for (i = 0; i < count; ++i) {
                     const tg3json_object_entry *entry = tg3json_object_at(attr_it, i);
-                    attrs[i].key = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
+                    attrs[i].key = tg3__ctx_str(ctx, entry->key, (uint32_t)entry->key_len);
                     if (!tg3__json_number_to_int32(entry->value, &attrs[i].value)) {
                         TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/attributes",
                                         "Attribute '%s' must be a finite int32-valued number",
@@ -1639,8 +1665,8 @@ static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
         size_t tcount = tg3json_array_size(targets_it);
         if (tcount > 0 && tg3__array_count_ok(ctx, tcount, sizeof(void *), "targets")) {
             size_t ti;
-            const tg3_str_int_pair **target_arrays = (const tg3_str_int_pair **)tg3__arena_alloc(ctx->arena, tcount * sizeof(tg3_str_int_pair *));
-            uint32_t *target_counts = (uint32_t *)tg3__arena_alloc(ctx->arena, tcount * sizeof(uint32_t));
+            const tg3_str_int_pair **target_arrays = (const tg3_str_int_pair **)tg3__ctx_alloc(ctx, tcount * sizeof(tg3_str_int_pair *), "/primitive/targets");
+            uint32_t *target_counts = (uint32_t *)tg3__ctx_alloc(ctx, tcount * sizeof(uint32_t), "/primitive/targets");
             if (target_arrays && target_counts) {
                 for (ti = 0; ti < tcount; ++ti) {
                     const tg3json_value *target_obj = tg3json_array_get(targets_it, ti);
@@ -1659,11 +1685,11 @@ static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
                         target_counts[ti] = 0;
                         continue;
                     }
-                    tattrs = (tg3_str_int_pair *)tg3__arena_alloc(ctx->arena, acount * sizeof(tg3_str_int_pair));
+                    tattrs = (tg3_str_int_pair *)tg3__ctx_alloc(ctx, acount * sizeof(tg3_str_int_pair), "/primitive/targets");
                     if (tattrs) {
                         for (ai = 0; ai < acount; ++ai) {
                             const tg3json_object_entry *entry = tg3json_object_at(target_obj, ai);
-                            tattrs[ai].key = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
+                            tattrs[ai].key = tg3__ctx_str(ctx, entry->key, (uint32_t)entry->key_len);
                             if (!tg3__json_number_to_int32(entry->value, &tattrs[ai].value)) {
                                 TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/targets",
                                                 "Target attribute '%s' must be a finite int32-valued number",
@@ -1673,8 +1699,8 @@ static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
                         }
                     }
                     target_arrays[ti] = tattrs;
-                    /* On arena OOM tattrs may be NULL; keep count consistent so
-                     * the index validator and downstream consumers don't deref. */
+                    /* tattrs is NULL for an empty target or after a failed
+                     * allocation (recorded in ctx); keep the count consistent. */
                     target_counts[ti] = tattrs ? (uint32_t)acount : 0u;
                 }
                 prim->targets = target_arrays;
@@ -1695,7 +1721,7 @@ static int tg3__parse_mesh(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_mesh
         size_t count = tg3json_array_size(prim_it);
         if (count > 0 && tg3__array_count_ok(ctx, count, sizeof(tg3_primitive), "primitives")) {
             size_t i;
-            tg3_primitive *prims = (tg3_primitive *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_primitive));
+            tg3_primitive *prims = (tg3_primitive *)tg3__ctx_alloc(ctx, count * sizeof(tg3_primitive), "/mesh/primitives");
             if (prims) {
                 for (i = 0; i < count; ++i) tg3__parse_primitive(ctx, tg3json_array_get(prim_it, i), &prims[i]);
                 mesh->primitives = prims;
@@ -1754,7 +1780,7 @@ static int tg3__parse_animation(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
         size_t count = tg3json_array_size(ch_it);
         if (count > 0 && tg3__array_count_ok(ctx, count, sizeof(tg3_animation_channel), "channels")) {
             size_t i;
-            tg3_animation_channel *channels = (tg3_animation_channel *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_animation_channel));
+            tg3_animation_channel *channels = (tg3_animation_channel *)tg3__ctx_alloc(ctx, count * sizeof(tg3_animation_channel), "/animation/channels");
             if (channels) {
                 for (i = 0; i < count; ++i) {
                     const tg3json_value *item = tg3json_array_get(ch_it, i);
@@ -1780,7 +1806,7 @@ static int tg3__parse_animation(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
         size_t count = tg3json_array_size(samp_it);
         if (count > 0 && tg3__array_count_ok(ctx, count, sizeof(tg3_animation_sampler), "samplers")) {
             size_t i;
-            tg3_animation_sampler *samplers = (tg3_animation_sampler *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_animation_sampler));
+            tg3_animation_sampler *samplers = (tg3_animation_sampler *)tg3__ctx_alloc(ctx, count * sizeof(tg3_animation_sampler), "/animation/samplers");
             if (samplers) {
                 for (i = 0; i < count; ++i) {
                     const tg3json_value *item = tg3json_array_get(samp_it, i);
@@ -1791,7 +1817,7 @@ static int tg3__parse_animation(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
                     tg3__parse_int(ctx, item, "output", &samplers[i].output, 1, "/animation/sampler");
                     interp.data = NULL; interp.len = 0;
                     tg3__parse_string(ctx, item, "interpolation", &interp, 0, "/animation/sampler");
-                    samplers[i].interpolation = interp.len > 0 ? interp : tg3__arena_str(ctx->arena, "LINEAR", 6);
+                    samplers[i].interpolation = interp.len > 0 ? interp : tg3__ctx_str(ctx, "LINEAR", 6);
                     tg3__parse_extras_and_extensions(ctx, item, &samplers[i].ext);
                 }
                 anim->samplers = samplers;
@@ -1932,9 +1958,8 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
             size_t _count = tg3json_array_size(_arr); \
             if (_count > 0 && tg3__array_count_ok((ctx), _count, sizeof(Type), (json_key))) { \
                 size_t _i, _n = 0; \
-                Type *_items = (Type *)tg3__arena_alloc((ctx)->arena, _count * sizeof(Type)); \
+                Type *_items = (Type *)tg3__ctx_alloc((ctx), _count * sizeof(Type), (json_key)); \
                 if (!_items) { \
-                    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY, "OOM allocating top-level array", (json_key)); \
                     return TG3_ERR_OUT_OF_MEMORY; \
                 } else { \
                     for (_i = 0; _i < _count; ++_i) { \
@@ -1949,6 +1974,8 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
                     } \
                     (model_field) = _items; \
                     (count_field) = (uint32_t)_n; \
+                    /* never hand incomplete elements to stream callbacks */ \
+                    if ((ctx)->out_of_memory) return TG3_ERR_OUT_OF_MEMORY; \
                 } \
             } \
         } \
@@ -1961,9 +1988,8 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
             size_t _count = tg3json_array_size(_arr); \
             if (_count > 0 && tg3__array_count_ok((ctx), _count, sizeof(Type), (json_key))) { \
                 size_t _i, _n = 0; \
-                Type *_items = (Type *)tg3__arena_alloc((ctx)->arena, _count * sizeof(Type)); \
+                Type *_items = (Type *)tg3__ctx_alloc((ctx), _count * sizeof(Type), (json_key)); \
                 if (!_items) { \
-                    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY, "OOM allocating top-level array", (json_key)); \
                     return TG3_ERR_OUT_OF_MEMORY; \
                 } else { \
                     for (_i = 0; _i < _count; ++_i) { \
@@ -1978,6 +2004,8 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
                     } \
                     (model_field) = _items; \
                     (count_field) = (uint32_t)_n; \
+                    /* never hand incomplete elements to stream callbacks */ \
+                    if ((ctx)->out_of_memory) return TG3_ERR_OUT_OF_MEMORY; \
                 } \
             } \
         } \
@@ -3087,6 +3115,7 @@ static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_va
                        "Missing required 'asset' property", "/");
         return TG3_ERR_MISSING_REQUIRED;
     }
+    if (ctx->out_of_memory) return TG3_ERR_OUT_OF_MEMORY;
     if (ctx->opts.stream && ctx->opts.stream->on_asset) {
         tg3_stream_action sa = ctx->opts.stream->on_asset(&model->asset, ctx->opts.stream->user_data);
         if (sa == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED;
@@ -3143,6 +3172,7 @@ static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_va
         }
     }
     tg3__parse_extras_and_extensions(ctx, json_doc, &model->ext);
+    if (ctx->out_of_memory) return TG3_ERR_OUT_OF_MEMORY;
     {
         tg3_error_code verr = tg3__validate_model(ctx, model);
         if (verr != TG3_OK) return verr;
