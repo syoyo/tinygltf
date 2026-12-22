@@ -176,14 +176,15 @@ def Iter (w : World) {α : Type} (C : Nat → Nat → α → Mem → Prop) (b eo
   (out = .ret (some r0) ∧ ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c')
 
 theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b o vi vn : Nat} {r0 : Val}
-    {specs : Nat → Option α} {body : Stmt} {L : Nat → Nat → Locals → Prop}
+    {specs : Nat → Option α} {body : Stmt} {L M : Nat → Nat → Locals → Prop}
     (hn : n < 18446744073709551616)
     (hi : ∀ i k lc, L i k lc → lc vi = some (.int IntTy.u64 i))
     (hv : ∀ i k lc, L i k lc → lc vn = some (.int IntTy.u64 n))
-    (hstep : ∀ i k lc, L i k lc → L (i + 1) k (lc.upd vi (.int IntTy.u64 (i + 1))))
+    (hi' : ∀ i k lc, M i k lc → lc vi = some (.int IntTy.u64 i))
+    (hstep : ∀ i k lc, M i k lc → L (i + 1) k (lc.upd vi (.int IntTy.u64 (i + 1))))
     (hbody : ∀ i k lc m A c, i < n → k ≤ i → L i k lc → w.St m A c → w.Out m A b (o + k * sz) sz →
       ∃ out lc' m', ExS Gen.prog ⟨lc, m, false⟩ body out ⟨lc', m', false⟩ ∧
-        Iter w C b (o + k * sz) sz (L i) k (specs i) m A c r0 out lc' m')
+        Iter w C b (o + k * sz) sz (M i) k (specs i) m A c r0 out lc' m')
     {m0 : Mem} {A0 : Arena} {c0 : Block} {lc0 : Locals} (S0 : w.St m0 A0 c0)
     (O0 : w.Out m0 A0 b o (n * sz)) (hL : L 0 0 lc0) :
     ∃ out lc' m' A' c', ExS Gen.prog ⟨lc0, m0, false⟩ (forS vi vn body) out ⟨lc', m', false⟩ ∧
@@ -237,7 +238,7 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
       fun T' => hH.mono (fun x j _ _ h => h) |>.step T'.step (fun x j ho hold h => ?_) T'.st.env.nodup
     have next : ∀ {A' c'} (items' : List α), (out = .normal ∨ out = .cont) →
         w.To m A c m' A' c' (Reg b (o + items.length * sz) sz) → items'.length ≤ i + 1 →
-        L i items'.length lc' →
+        M i items'.length lc' →
         Holds w.ap w.cb m' A' (Rest m0 A0 b o (items'.length * sz)) (Elems sz C b o items') →
         (¬ hasErr c' → items'.length = i + 1 ∧ ∀ j, j < i + 1 → specs j = items'[j]?) →
         ∃ out lc' m' A' c', ExS Gen.prog ⟨lc, m, false⟩ (forS vi vn body) out ⟨lc', m', false⟩ ∧
@@ -248,7 +249,7 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
            (out = .ret (some r0) ∧ hasErr c')) := by
       intro A' c' items' ho T' hk' hL' hH' hs'
       have hinc :=
-        ExS.set (p := Gen.prog) (i := vi) (evIncU64Var lc' m' false vi i (by omega) (hi _ _ _ hL'))
+        ExS.set (p := Gen.prog) (i := vi) (evIncU64Var lc' m' false vi i (by omega) (hi' _ _ _ hL'))
       obtain ⟨out2, lc2, m2, A2, c2, hx2, hT2, hr2⟩ := ih (i + 1) items' _ m' A' c' (by omega) (by omega)
         hk' (hstep _ _ _ hL') (T.trans T' fun x j _ _ => hsub x j) hH' hs'
       exact ⟨out2, lc2, m2, A2, c2, ExS.loop_next hx' ho hinc hx2, hT2, hr2⟩

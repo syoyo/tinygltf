@@ -76,27 +76,30 @@ private theorem guard_ev {lc : Locals} {m : Mem} {ro : Bool} {p : Val} {ov : Opt
       (truthy_boolVal _)
     simpa using this
 
+theorem array_size_exs {m : Mem} {ro : Bool} {p : Val} {ov : Option Value} (h : OptValAt m p ov) :
+    ∃ l', ExS Gen.prog ⟨frameLocals [0] [p], m, ro⟩ Gen.tg3json_array_size.body
+      (.ret (some (.int IntTy.u64 ((ov.map arrItems).getD []).length))) ⟨l', m, ro⟩ := by
+  change ∃ l', ExS Gen.prog _ (.seq (.ite (.lor (.un .lnot IntTy.i32 (.var 0)) (notType 5))
+    (.ret (some (.cast IntTy.u64 (.const (.int IntTy.i32 0))))) .skip) (.ret (some vfCountE))) _ ⟨l', m, ro⟩
+  have hg := guard_ev (ro := ro) (lc := frameLocals [0] [p]) rfl h 5 (by omega)
+  have hz : EvE Gen.prog ⟨frameLocals [0] [p], m, ro⟩
+      (.cast IntTy.u64 (.const (.int IntTy.i32 0))) (.int IntTy.u64 0) :=
+    EvE.cast (EvE.const _) vfree_cast_u64_i32_zero
+  cases ov with
+  | none => exact ⟨_, ExS.seq_ret (ExS.ite (bc := true) hg rfl (ExS.ret hz))⟩
+  | some v =>
+    cases v with
+    | array vs =>
+      obtain ⟨b, o, ids, rfl, hv⟩ := h
+      obtain ⟨blk, hm, hlen, h16, _⟩ := valAt_array hv
+      exact ⟨_, ExS.seq (ExS.ite (bc := false) hg rfl ExS.skip)
+        (ExS.ret (vfree_evCount rfl hm hlen h16))⟩
+    | _ => exact ⟨_, ExS.seq_ret (ExS.ite (bc := true) hg rfl (ExS.ret hz))⟩
+
 theorem array_size_ev {s : State} {a : Expr} {p : Val} {ov : Option Value}
     (ha : EvE Gen.prog s a p) (h : OptValAt s.mem p ov) :
     EvE Gen.prog s (.call 122 [a]) (.int IntTy.u64 ((ov.map arrItems).getD []).length) := by
-  have hbod : ∃ s', ExS Gen.prog ⟨frameLocals [0] [p], s.mem, true⟩ Gen.tg3json_array_size.body
-      (.ret (some (.int IntTy.u64 ((ov.map arrItems).getD []).length))) s' := by
-    change ∃ s', ExS Gen.prog _ (.seq (.ite (.lor (.un .lnot IntTy.i32 (.var 0)) (notType 5))
-      (.ret (some (.cast IntTy.u64 (.const (.int IntTy.i32 0))))) .skip) (.ret (some vfCountE))) _ s'
-    have hg := guard_ev (ro := true) (lc := frameLocals [0] [p]) rfl h 5 (by omega)
-    have hz : EvE Gen.prog ⟨frameLocals [0] [p], s.mem, true⟩
-        (.cast IntTy.u64 (.const (.int IntTy.i32 0))) (.int IntTy.u64 0) :=
-      EvE.cast (EvE.const _) vfree_cast_u64_i32_zero
-    cases ov with
-    | none => exact ⟨_, ExS.seq_ret (ExS.ite (bc := true) hg rfl (ExS.ret hz))⟩
-    | some v =>
-      cases v with
-      | array vs =>
-        obtain ⟨b, o, ids, rfl, hv⟩ := h
-        obtain ⟨blk, hm, hlen, h16, _⟩ := valAt_array hv
-        exact ⟨_, ExS.seq (ExS.ite (bc := false) hg rfl ExS.skip)
-          (ExS.ret (vfree_evCount rfl hm hlen h16))⟩
-      | _ => exact ⟨_, ExS.seq_ret (ExS.ite (bc := true) hg rfl (ExS.ret hz))⟩
+  have hbod := array_size_exs (ro := true) h
   obtain ⟨s', hs⟩ := hbod
   exact EvE.call (fn := Gen.tg3json_array_size) (EvArgs.cons ha EvArgs.nil) rfl rfl hs
 
