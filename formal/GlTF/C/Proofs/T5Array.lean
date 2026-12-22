@@ -338,15 +338,15 @@ theorem arrTail_exs {α : Type} {sz : Nat} {C : Nat → Nat → α → Mem → P
       (k = i ∧ w.ALoc q qo vs.length b o it kv par i lc) → w.St m A c → w.Out m A b (o + k * sz) sz →
       ∃ out lc' m', ExS Gen.prog ⟨lc, m, false⟩ body out ⟨lc', m', false⟩ ∧
         w.Iter C b (o + k * sz) sz (fun k lc => k = i + 1 ∧ w.ALoc q qo vs.length b o it kv par i lc) k (vs[i]?.bind el) m A c
-          (boolVal false) out lc' m' := by
+          (some (boolVal false)) out lc' m' := by
     rintro i k lc m A c hi _ ⟨rfl, hl⟩ S' O'
     obtain ⟨out, lc', m', hx, h⟩ := hel hl S' O' hv (List.getElem?_eq_getElem hi) (by omega)
     refine ⟨out, lc', m', hx, ?_⟩
     rcases h with ⟨h1, h2, h3⟩ | ⟨h1, h2⟩
     · exact Or.inl ⟨h1, ⟨rfl, h2⟩, by simpa [List.getElem?_eq_getElem hi] using h3⟩
-    · exact Or.inr (Or.inr ⟨h1, h2⟩)
+    · exact Or.inr (Or.inr ⟨⟨_, rfl, h1⟩, h2⟩)
   obtain ⟨out, l3, m3, A3, c3, x8, T3, hout⟩ := fill_loop (w := w) (C := C) (sz := sz) (n := vs.length)
-    (b := b) (o := o) (vi := 9) (vn := 8) (r0 := boolVal false) (specs := fun i => vs[i]?.bind el)
+    (b := b) (o := o) (vi := 9) (vn := 8) (r0 := some (boolVal false)) (specs := fun i => vs[i]?.bind el)
     (body := body) (L := fun i k lc => k = i ∧ w.ALoc q qo vs.length b o it kv par i lc)
     (M := fun i k lc => k = i + 1 ∧ w.ALoc q qo vs.length b o it kv par i lc) hn64
     (fun _ _ _ h => h.2.h9) (fun _ _ _ h => h.2.h8) (fun _ _ _ h => h.2.h9)
@@ -360,7 +360,7 @@ theorem arrTail_exs {α : Type} {sz : Nat} {C : Nat → Nat → α → Mem → P
         (.ret (some (.const (.int IntTy.i32 1)))))) o' s') (h' : out = .normal) =>
     ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq x5 (ExS.seq x6
       (ExS.seq (ExS.seq x7 (h' ▸ x8)) h))))))
-  rcases hout with ⟨rfl, items, hle, ⟨hk, hL⟩, hH, hsp⟩ | ⟨rfl, he⟩
+  rcases hout with ⟨rfl, items, hle, ⟨hk, hL⟩, hH, hsp⟩ | ⟨⟨_, h, rfl⟩, he⟩
   · have O3 := O.next T123
     obtain ⟨m4, x9, T4, b1, b2⟩ := store_arr (pE := .var 10) (nE := .cast IntTy.u32 (.var 8)) (p := .ptr b o)
       (n := vs.length) T3.st O3 hL.h3 hL.h4 (fun _ => EvE.var hL.h10)

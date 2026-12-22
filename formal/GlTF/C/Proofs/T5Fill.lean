@@ -169,13 +169,13 @@ def Elems {α : Type} (sz : Nat) (C : Nat → Nat → α → Mem → Prop) (b o 
     record an error, or give up with an error. -/
 def Iter (w : World) {α : Type} (C : Nat → Nat → α → Mem → Prop) (b eo sz : Nat)
     (L : Nat → Locals → Prop) (k : Nat) (spec : Option α) (m : Mem) (A : Arena) (c : Block)
-    (r0 : Val) (out : Outcome) (lc' : Locals) (m' : Mem) : Prop :=
+    (r0 : Option Val) (out : Outcome) (lc' : Locals) (m' : Mem) : Prop :=
   ((out = .normal ∨ out = .cont) ∧ L (k + 1) lc' ∧ w.Res m A c m' b eo sz C spec) ∨
   ((out = .normal ∨ out = .cont) ∧ L k lc' ∧
     ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c') ∨
-  (out = .ret (some r0) ∧ ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c')
+  ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c')
 
-theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b o vi vn : Nat} {r0 : Val}
+theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b o vi vn : Nat} {r0 : Option Val}
     {specs : Nat → Option α} {body : Stmt} {L M : Nat → Nat → Locals → Prop}
     (hn : n < 18446744073709551616)
     (hi : ∀ i k lc, L i k lc → lc vi = some (.int IntTy.u64 i))
@@ -192,7 +192,7 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
       ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
           Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
           (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
-       (out = .ret (some r0) ∧ hasErr c')) := by
+       ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) := by
   -- generalised over the elements already stored
   suffices H : ∀ r i (items : List α) lc m A c, n - i = r → i ≤ n → items.length ≤ i →
       L i items.length lc → w.To m0 A0 c0 m A c (Reg b o (n * sz)) →
@@ -203,7 +203,7 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
         ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
             Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
             (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
-         (out = .ret (some r0) ∧ hasErr c')) by
+         ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) by
     exact H _ 0 [] lc0 m0 A0 c0 rfl (Nat.zero_le _) (Nat.le_refl _) hL (S0.refl _)
       (fun _ _ _ _ i h => absurd h (Nat.not_lt_zero _)) (fun _ => ⟨rfl, fun j h => absurd h (Nat.not_lt_zero _)⟩)
   intro r
@@ -246,14 +246,14 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
           ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
               Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
               (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
-           (out = .ret (some r0) ∧ hasErr c')) := by
+           ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) := by
       intro A' c' items' ho T' hk' hL' hH' hs'
       have hinc :=
         ExS.set (p := Gen.prog) (i := vi) (evIncU64Var lc' m' false vi i (by omega) (hi' _ _ _ hL'))
       obtain ⟨out2, lc2, m2, A2, c2, hx2, hT2, hr2⟩ := ih (i + 1) items' _ m' A' c' (by omega) (by omega)
         hk' (hstep _ _ _ hL') (T.trans T' fun x j _ _ => hsub x j) hH' hs'
       exact ⟨out2, lc2, m2, A2, c2, ExS.loop_next hx' ho hinc hx2, hT2, hr2⟩
-    rcases hI with ⟨ho, hL', A', c', x, T', hC, hsp⟩ | ⟨ho, hL', A', c', T', he⟩ | ⟨rfl, A', c', T', he⟩
+    rcases hI with ⟨ho, hL', A', c', x, T', hC, hsp⟩ | ⟨ho, hL', A', c', T', he⟩ | ⟨⟨v, hv0, rfl⟩, A', c', T', he⟩
     · refine next (items ++ [x]) ho T' (by simpa using hk) (by simpa using hL') ?_ ?_
       · have g1 := keep T'
         intro m2 A2 h1 h2 j hj
@@ -276,7 +276,7 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
         · obtain rfl : j = i := by omega
           rw [List.getElem?_append_right (by omega), h1]; simpa using hsp he
     · exact next items ho T' (by omega) hL' (keep T') (fun h => absurd he h)
-    · exact ⟨_, lc', m', A', c', ExS.loop_ret hx', T.trans T' fun x j _ _ => hsub x j, Or.inr ⟨rfl, he⟩⟩
+    · exact ⟨_, lc', m', A', c', ExS.loop_ret hx', T.trans T' fun x j _ _ => hsub x j, Or.inr ⟨⟨v, hv0, rfl⟩, he⟩⟩
     · obtain ⟨rfl, h1, h2⟩ := h
       exact ⟨O0.old (by omega) (by omega), fun hr => by have := hr.2.2; omega⟩
 
