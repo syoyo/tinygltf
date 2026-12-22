@@ -224,7 +224,7 @@ theorem attr_step {op : Val} {tgt : Bool} {es : List (Bytes × Value)} {n b o i 
 
 /-- The array returned by `tg3__parse_attributes`: null for no attributes and after errors. -/
 def AttrR (w : World) (m : Mem) (A : Arena) (ov : Value) (r : Val) (m' : Mem) (A' : Arena) (xs : List (Bytes × Int32)) : Prop :=
-  (r = .null ∧ xs = []) ∨ ∃ b o es, ov = .object es ∧ r = .ptr b o ∧ b < 4294967295 ∧ o + xs.length * 24 < 4294967296 ∧
+  (r = .null ∧ xs = []) ∨ ∃ b o es, ov = .object es ∧ xs ≠ [] ∧ r = .ptr b o ∧ b < 4294967295 ∧ o + xs.length * 24 < 4294967296 ∧
     xs.length < 4294967296 ∧ xs.length = es.length ∧ Holds w.ap w.cb m' A' (Old m A) (Elems 24 PairC b o xs)
 
 theorem cond_ev {t : Bool} {j : Nat} {a b : Val} (h : lc j = some (boolVal t)) :
@@ -271,7 +271,7 @@ theorem attributes_call {args : List Expr} {op : Val} {tgt : Bool} {es : List (B
     obtain ⟨out, l', m', hx, rfl, hl', hr⟩ := attr_step hv hi hlen hi hl S O
     exact ⟨_, _, m', hx, Or.inl ⟨Or.inl rfl, ⟨rfl, hl'⟩, by simpa [List.getElem?_eq_getElem hi] using hr⟩⟩
   · rintro b o l' m' A' c' items T hb hn ho hle ⟨hk', hl⟩ hH hsp
-    refine ⟨_, _, ExS.ret (EvE.var hl.h5), _, rfl, A', c', items, T, Or.inr ⟨b, o, es, rfl, rfl, hb, by rw [hk']; exact ho,
+    refine ⟨_, _, ExS.ret (EvE.var hl.h5), _, rfl, A', c', items, T, Or.inr ⟨b, o, es, rfl, by rintro rfl; simp at hk'; omega, rfl, hb, by rw [hk']; exact ho,
       by omega, hk', hH⟩, fun he => ?_⟩
     obtain ⟨h1, h2⟩ := hsp he
     exact mapM_get h1 h2
@@ -346,7 +346,7 @@ theorem slots_loop {α : Type} [Inhabited α] {C : Nat → α → Mem → Prop} 
 /-- Target `j`: pointer in the array at `(tb, t)`, count in the array at `(cb, d)`. -/
 def SlotC (tb t cb d j : Nat) (xs : List (Bytes × Int32)) (m : Mem) : Prop :=
   At m cb (d + j * 4) (encodeLE 4 xs.length) ∧ xs.length < 4294967296 ∧
-    ((xs = [] ∧ At m tb (t + j * 8) (encodeLE 8 0)) ∨ ∃ b o, b < 4294967295 ∧ o + xs.length * 24 < 4294967296 ∧
+    ((xs = [] ∧ At m tb (t + j * 8) (encodeLE 8 0)) ∨ ∃ b o, xs ≠ [] ∧ b < 4294967295 ∧ o + xs.length * 24 < 4294967296 ∧
       At m tb (t + j * 8) (encodeLE 8 (ptrPack (.ptr b o))) ∧ Elems 24 PairC b o xs m)
 
 /-- `targets`, `target_attribute_counts` and `targets_count` of a primitive. -/
@@ -420,7 +420,7 @@ theorem target_step {p : Val} {vs : List Value} {n tb t cb d i : Nat} (hv : w.JV
   have O22 := (O2.next T1).next T2
   have hcount : EvE Gen.prog ⟨l1, m2, false⟩ (.cond (.var 9) (.cast IntTy.u32 (.call 143 [(.var 8)])) (.const (.int IntTy.u32 0)))
       (.int IntTy.u32 xs.length) ∧ xs.length < 4294967296 := by
-    rcases hr with ⟨rfl, rfl⟩ | ⟨b, o, es, hes, rfl, h1, h2, h3, h4, h5⟩
+    rcases hr with ⟨rfl, rfl⟩ | ⟨b, o, es, hes, hne, rfl, h1, h2, h3, h4, h5⟩
     · exact ⟨EvE.cond (bc := false) (EvE.var hr9) rfl (EvE.const _), by simp⟩
     · rw [hes] at hu
       refine ⟨EvE.cond (bc := true) (EvE.var hr9) rfl (EvE.cast (object_size_ev T2.st (EvE.var hr8) hu) ?_), h3⟩
@@ -440,14 +440,14 @@ theorem target_step {p : Val} {vs : List Value} {n tb t cb d i : Nat} (hv : w.JV
     (O2.holds T a3 (Nat.le_refl _) (by simp)).mono fun x a _ _ h => ⟨h.1, fun h' => h.2 (Or.inr h')⟩
   refine ⟨l1, m3, A1, c1, xs, ExS.seq (ExS.set h1) (ExS.seq (ExS.set (EvE.const _)) (ExS.seq x3 (ExS.seq x4 x5))), hl, T, ?_,
     fun he => by rw [hgi]; exact hs he⟩
-  rcases hr with ⟨rfl, rfl⟩ | ⟨b, o, es, hes, rfl, h1, h2, h3, h4, h5⟩
+  rcases hr with ⟨rfl, rfl⟩ | ⟨b, o, es, hes, hne, rfl, h1, h2, h3, h4, h5⟩
   · exact (H1.and H2).imp fun m h => ⟨h.2, by simp, Or.inl ⟨rfl, h.1⟩⟩
   · have H3 := (h5.step T23.step (fun x a _ _ h => by
       rcases h with ⟨rfl, h1, h2⟩ | ⟨rfl, h1, h2⟩
       · exact O1.old h1 h2
       · exact O2.old h1 h2) T23.st.env.nodup).mono (W' := fun x a => Old m A x a ∧ ¬ (Reg tb (t + i * 8) 8 x a ∨ Reg cb (d + i * 4) 4 x a))
         fun x a _ _ h => h.1
-    exact (H3.and (H1.and H2)).imp fun m h => ⟨h.2.2, h3, Or.inr ⟨b, o, h1, h2, h.2.1, h.1⟩⟩
+    exact (H3.and (H1.and H2)).imp fun m h => ⟨h.2.2, h3, Or.inr ⟨b, o, hne, h1, h2, h.2.1, h.1⟩⟩
 
 theorem targets_call {args : List Expr} {p : Val} {vs : List Value} (S : w.St m A c) (O : w.Out m A q qo 120)
     (hz : TargZ q (qo + 24) m) (hv : w.JV p (some (.array vs)))
@@ -615,7 +615,7 @@ theorem prim_attrs {p : Val} {lc : Locals} (S : w.St m A c) (O : w.Out m A q qo 
     (a := (.seq (.call (some 5) 171 [.var 0, .var 3, .const (.int IntTy.i32 0)])
         (.ite (.var 5) (.seq (.store .ptr (.field (.var 2) 0) (.var 5))
           (.store (.int IntTy.u32) (.field (.var 2) 8) (.cast IntTy.u32 (.call 143 [.var 3])))) .skip)))
-  rcases hr with ⟨rfl, rfl⟩ | ⟨b, o, es', hes', rfl, h1, h2', h3', h4, h5⟩
+  rcases hr with ⟨rfl, rfl⟩ | ⟨b, o, es', hes', hne, rfl, h1, h2', h3', h4, h5⟩
   · exact ⟨_, m1, o1 _ (ExS.seq x1 (ExS.ite (bc := false) (EvE.var (v := .null) rfl) rfl ExS.skip)), hl, A1, c1, [], T1.any,
       arrZ_holds O12 T1 (hz.keep O12 T1), fun he => by rw [hsp]; exact hs he⟩
   · cases hes'

@@ -318,7 +318,7 @@ theorem material_mask_calls (m : Mem) (mp mq : Nat) (ab : Loc) (mblk ablk : Bloc
 structure MeshMaskArrayAt (m : Mem) (base : Loc) (blk : Block) (meshes : List Mesh)
     (pbase : Nat → Loc) (pblk : Nat → Block) where
   hm : m base.b = some blk
-  hbnd : ∀ i (hi : i < meshes.length), base.o + i * 120 + 32 ≤ blk.length
+  hbnd : ∀ i (hi : i < meshes.length), base.o + i * 120 + 28 ≤ blk.length
   hprim : ∀ i (hi : i < meshes.length),
     0 < meshes[i].primitives.length → List.take 8 (List.drop (base.o + i * 120 + 16) blk) = encodeLE 8 (ptrPack (.ptr (pbase i).b (pbase i).o))
   hpbase : ∀ i (hi : i < meshes.length), (pbase i).Ok
@@ -353,7 +353,7 @@ structure AnimMaskArrayAt (m : Mem) (base : Loc) (blk : Block) (anms : List Anim
     (cbase : Nat → Loc) (cblk : Nat → Block)
     (sbase : Nat → Loc) (sblk : Nat → Block) where
   hm : m base.b = some blk
-  hbnd : ∀ i (hi : i < anms.length), base.o + i * 120 + 48 ≤ blk.length
+  hbnd : ∀ i (hi : i < anms.length), base.o + i * 120 + 44 ≤ blk.length
   hchptr : ∀ i (hi : i < anms.length),
     0 < anms[i].channels.length → List.take 8 (List.drop (base.o + i * 120 + 16) blk) = encodeLE 8 (ptrPack (.ptr (cbase i).b (cbase i).o))
   hcb : ∀ i (hi : i < anms.length), (cbase i).Ok
@@ -369,11 +369,11 @@ structure AnimMaskArrayAt (m : Mem) (base : Loc) (blk : Block) (anms : List Anim
   hchlen : ∀ i (hi : i < anms.length), (anms[i]).channels.length < 4294967296
   hsmlen : ∀ i (hi : i < anms.length), (anms[i]).samplers.length < 4294967296
   hchq : ∀ i (hi : i < anms.length) j (hj : j < (anms[i]).channels.length),
-    (cbase i).o + j * 176 + 16 + 16 ≤ (cblk i).length
+    (cbase i).o + j * 176 + 16 + 12 ≤ (cblk i).length
   hchstr : ∀ i (hi : i < anms.length) j (hj : j < (anms[i]).channels.length),
     StrAt m (cblk i) ((cbase i).o + j * 176 + 16) ((anms[i]).channels[j]'hj).path
   hsmq : ∀ i (hi : i < anms.length) j (hj : j < (anms[i]).samplers.length),
-    (sbase i).o + j * 96 + 8 + 16 ≤ (sblk i).length
+    (sbase i).o + j * 96 + 8 + 12 ≤ (sblk i).length
   hsmstr : ∀ i (hi : i < anms.length) j (hj : j < (anms[i]).samplers.length),
     StrAt m (sblk i) ((sbase i).o + j * 96 + 8) ((anms[i]).samplers[j]'hj).interpolation
 
@@ -414,11 +414,11 @@ structure ModelMaskAt (m : Mem) (mp mq : Nat) (blk reqblk usedblk : Block)
   hreqlen : mo.extensionsRequired.length < 4294967296
   husedlen : mo.extensionsUsed.length < 4294967296
   hreqq : ∀ i (hi : i < mo.extensionsRequired.length),
-    reqb.o + i * 16 + 16 ≤ reqblk.length
+    reqb.o + i * 16 + 12 ≤ reqblk.length
   hreqstr : ∀ i (hi : i < mo.extensionsRequired.length),
     StrAt m reqblk (reqb.o + i * 16) (mo.extensionsRequired[i]'hi)
   husedq : ∀ j (hj : j < mo.extensionsUsed.length),
-    usedb.o + j * 16 + 16 ≤ usedblk.length
+    usedb.o + j * 16 + 12 ≤ usedblk.length
   husedstr : ∀ j (hj : j < mo.extensionsUsed.length),
     StrAt m usedblk (usedb.o + j * 16) (mo.extensionsUsed[j]'hj)
 

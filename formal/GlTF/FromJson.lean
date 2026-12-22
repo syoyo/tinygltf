@@ -1,7 +1,7 @@
 /-
   Specification of the conversion from a JSON tree to a glTF model
-  (`tg3__parse_from_json`). So far: the value queries and number narrowing
-  rules that every object parser is built from.
+  (`tg3__parse_from_json`): value queries and number narrowing, the object
+  parsers, and `fromJson` for a whole document.
 -/
 import GlTF.JsonTree
 

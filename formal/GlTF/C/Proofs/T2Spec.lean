@@ -895,7 +895,7 @@ theorem varLoadAt (loc : Locals) (m : Mem) (ro : Bool) (i bf q : Nat) (fblk : Bl
 theorem evStrDataPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (da : Loc) (i : Nat)
     (ablk : Block)
     (h0 : loc i = some (.ptr pa q)) (hma : m pa = some ablk)
-    (hab : q + 16 ≤ ablk.length)
+    (hab : q + 12 ≤ ablk.length)
     (hda : List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da.b da.o)))
     (hda_lt : da.Ok) :
     EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var i) 0)) (.ptr da.b da.o) := by
@@ -911,7 +911,7 @@ theorem evStrDataPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (da : L
 
 theorem evStrLenAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (ablk : Block) (x : Bytes)
     (i : Nat) (h0 : loc i = some (.ptr pa q)) (hma : m pa = some ablk)
-    (hab : q + 16 ≤ ablk.length) (hxlen : x.length < 4294967296)
+    (hab : q + 12 ≤ ablk.length) (hxlen : x.length < 4294967296)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 x.length) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.load (Ty.int IntTy.u32) (.field (.var i) 8)) (.int IntTy.u32 x.length) :=
@@ -920,7 +920,7 @@ theorem evStrLenAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (ablk : Blo
 
 theorem evStrLenZeroAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (ablk : Block)
     (x : Bytes) (h0 : loc 0 = some (.ptr pa q)) (hma : m pa = some ablk)
-    (hab : q + 16 ≤ ablk.length) (hxlen : x.length < 4294967296)
+    (hab : q + 12 ≤ ablk.length) (hxlen : x.length < 4294967296)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 x.length) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.bin .eq (some IntTy.u32)
@@ -936,7 +936,7 @@ theorem evStrLenZeroAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (ablk :
 
 theorem evStrLen64At (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (ablk : Block)
     (x : Bytes) (h0 : loc 0 = some (.ptr pa q)) (hma : m pa = some ablk)
-    (hab : q + 16 ≤ ablk.length) (hxlen : x.length < 4294967296)
+    (hab : q + 12 ≤ ablk.length) (hxlen : x.length < 4294967296)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 x.length) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.cast IntTy.u64 (.load (Ty.int IntTy.u32) (.field (.var 0) 8)))
@@ -1014,7 +1014,7 @@ theorem strEqCstrPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob : Nat) (
     (ablk cblk adblk : Block) (a cs : Bytes)
     (h0 : loc 0 = some (.ptr pa q)) (h1 : loc 1 = some (.ptr cb ob))
     (hma : m pa = some ablk) (hcb : m cb = some cblk)
-    (hab : q + 16 ≤ ablk.length)
+    (hab : q + 12 ≤ ablk.length)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 a.length)
     (ha_lt : a.length < 4294967296)
     (hda : 0 < a.length → List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da.b da.o)))
@@ -1155,7 +1155,7 @@ theorem evStrEqCstr (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob : Nat) (da 
     (ablk cblk adblk : Block) (a cs : Bytes) (a1 : Expr)
     (ha1 : EvE Gen.prog ⟨loc, m, ro⟩ a1 (.ptr pa q))
     (hma : m pa = some ablk) (hcb : m cb = some cblk)
-    (hab : q + 16 ≤ ablk.length)
+    (hab : q + 12 ≤ ablk.length)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 a.length)
     (ha_lt : a.length < 4294967296)
     (hda : 0 < a.length → List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da.b da.o)))
@@ -1350,7 +1350,7 @@ theorem not_decide_eq_bne' {α : Type} [BEq α] [LawfulBEq α] [DecidableEq α] 
 theorem evStrEqCstrField (loc : Locals) (m : Mem) (ro : Bool) (lp : Nat) (blk litblk : Block)
     (base q cb ob : Nat) (a cs : Bytes)
     (h0 : loc 0 = some (.ptr lp base)) (hm : m lp = some blk)
-    (hq : base + q + 16 ≤ blk.length) (ha : StrAt m blk (base + q) a)
+    (hq : base + q + 12 ≤ blk.length) (ha : StrAt m blk (base + q) a)
     (hml : m cb = some litblk) (hcs : CStrAt litblk ob cs) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.call 26 [(.field (.var 0) q), (.const (.ptr cb ob))])
@@ -1365,7 +1365,7 @@ theorem evStrEqCstrField (loc : Locals) (m : Mem) (ro : Bool) (lp : Nat) (blk li
 theorem evStrNeField (loc : Locals) (m : Mem) (ro : Bool) (lp : Nat) (blk litblk : Block)
     (base q cb ob : Nat) (a cs : Bytes)
     (h0 : loc 0 = some (.ptr lp base)) (hm : m lp = some blk)
-    (hq : base + q + 16 ≤ blk.length) (ha : StrAt m blk (base + q) a)
+    (hq : base + q + 12 ≤ blk.length) (ha : StrAt m blk (base + q) a)
     (hml : m cb = some litblk) (hcs : CStrAt litblk ob cs) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.un .lnot IntTy.i32 (.call 26 [(.field (.var 0) q), (.const (.ptr cb ob))]))
@@ -3668,7 +3668,7 @@ theorem evLoadPtrAt (loc : Locals) (m : Mem) (ro : Bool) (i bf base o : Nat) (bl
 theorem evLoadModeAt (loc : Locals) (m : Mem) (ro : Bool) (j : Nat)
     (mp q : Nat) (blk pblk : Block) (pb : Loc) (mode : Nat)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
-    (hblk : q + 32 ≤ blk.length)
+    (hblk : q + 28 ≤ blk.length)
     (hprim : List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
     (hpb : pb.Ok) (hmpb : m pb.b = some pblk)
     (hj : loc 2 = some (.int IntTy.u32 j))
@@ -3774,7 +3774,7 @@ def meshLoopStmt : Stmt :=
 
 theorem meshLoop_exs (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Block) (pb : Loc)
     (prims : List Primitive) (r0 : Nat) (b0 : Bool)
-    (hm : m mp = some blk) (hblk : q + 32 ≤ blk.length)
+    (hm : m mp = some blk) (hblk : q + 28 ≤ blk.length)
     (hprim : 0 < prims.length → List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
     (hpb : pb.Ok) (hmpb : m pb.b = some pblk)
     (hcount : List.take 4 (List.drop (q + 24) blk) = encodeLE 4 prims.length)
@@ -4009,7 +4009,7 @@ theorem meshLoop_exs (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Bloc
 theorem mesh_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Block)
     (me : Mesh) (pb : Loc)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
-    (hblk : q + 32 ≤ blk.length)
+    (hblk : q + 28 ≤ blk.length)
     (hprim : 0 < me.primitives.length → List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
     (hpb : pb.Ok) (hmpb : m pb.b = some pblk)
     (hcount : List.take 4 (List.drop (q + 24) blk) = encodeLE 4 me.primitives.length)
@@ -4110,7 +4110,7 @@ theorem not_isEmpty_eq_length_bne (s : Bytes) :
 theorem evStrNeVar (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob : Nat)
     (blk litblk : Block) (a cs : Bytes) (i : Nat)
     (hi : loc i = some (.ptr pa q)) (hm : m pa = some blk)
-    (hq : q + 16 ≤ blk.length) (ha : StrAt m blk q a)
+    (hq : q + 12 ≤ blk.length) (ha : StrAt m blk q a)
     (hml : m cb = some litblk) (hcs : CStrAt litblk ob cs) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.un .lnot IntTy.i32 (.call 26 [(.var i), (.const (.ptr cb ob))]))
@@ -4424,7 +4424,7 @@ def animInterpCond : Expr :=
 
 theorem animPathCond_evE (loc : Locals) (m : Mem) (ro : Bool) (cb q : Nat) (chblk : Block)
     (p : Bytes) (h3 : loc 3 = some (.ptr cb q)) (hm : m cb = some chblk)
-    (hq : q + 16 ≤ chblk.length) (hstr : StrAt m chblk q p)
+    (hq : q + 12 ≤ chblk.length) (hstr : StrAt m chblk q p)
     (hml : m 4096 = some Gen.literals) :
     EvE Gen.prog ⟨loc, m, ro⟩ animPathCond (boolVal (Validate.pathBad p)) := by
   have hT : CStrAt Gen.literals 72 (str "translation") :=
@@ -4455,7 +4455,7 @@ theorem animPathCond_evE (loc : Locals) (m : Mem) (ro : Bool) (cb q : Nat) (chbl
 
 theorem animInterpCond_evE (loc : Locals) (m : Mem) (ro : Bool) (sb q : Nat) (smblk : Block)
     (p : Bytes) (h4 : loc 4 = some (.ptr sb q)) (hm : m sb = some smblk)
-    (hq : q + 16 ≤ smblk.length) (hstr : StrAt m smblk q p)
+    (hq : q + 12 ≤ smblk.length) (hstr : StrAt m smblk q p)
     (hml : m 4096 = some Gen.literals) :
     EvE Gen.prog ⟨loc, m, ro⟩ animInterpCond (boolVal (Validate.interpBad p)) := by
   have hlenload : EvE Gen.prog ⟨loc, m, ro⟩
@@ -4498,7 +4498,7 @@ theorem animLoop1_eq : Gen.tg3__spec_animation_mask_loop1 =
 theorem animation_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
     (blk chblk smblk : Block) (a : Animation) (cb sb : Loc)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
-    (hblk : q + 48 ≤ blk.length)
+    (hblk : q + 44 ≤ blk.length)
     (hchptr : 0 < a.channels.length → List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr cb.b cb.o)))
     (hcb : cb.Ok) (hmcb : m cb.b = some chblk)
     (hsmptr : 0 < a.samplers.length → List.take 8 (List.drop (q + 32) blk) = encodeLE 8 (ptrPack (.ptr sb.b sb.o)))
@@ -4508,11 +4508,11 @@ theorem animation_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro
     (hchlen : a.channels.length < 4294967296)
     (hsmlen : a.samplers.length < 4294967296)
     (hchq : ∀ j (hj : j < a.channels.length),
-       cb.o + j * 176 + 16 + 16 ≤ chblk.length)
+       cb.o + j * 176 + 16 + 12 ≤ chblk.length)
     (hchstr : ∀ j (hj : j < a.channels.length),
        StrAt m chblk (cb.o + j * 176 + 16) (a.channels[j]'hj).path)
     (hsmq : ∀ j (hj : j < a.samplers.length),
-       sb.o + j * 96 + 8 + 16 ≤ smblk.length)
+       sb.o + j * 96 + 8 + 12 ≤ smblk.length)
     (hsmstr : ∀ j (hj : j < a.samplers.length),
        StrAt m smblk (sb.o + j * 96 + 8) (a.samplers[j]'hj).interpolation)
     (hmlit : m 4096 = some Gen.literals) :
@@ -4709,7 +4709,7 @@ theorem evStrLenNeAt (loc : Locals) (m : Mem) (ro : Bool) (pa pb qa qb : Nat)
     (ablk bblk : Block) (x y : Bytes)
     (h0 : loc 0 = some (.ptr pa qa)) (h1 : loc 1 = some (.ptr pb qb))
     (hma : m pa = some ablk) (hmb : m pb = some bblk)
-    (hqa : qa + 16 ≤ ablk.length) (hqb : qb + 16 ≤ bblk.length)
+    (hqa : qa + 12 ≤ ablk.length) (hqb : qb + 12 ≤ bblk.length)
     (hx : StrAt m ablk qa x) (hy : StrAt m bblk qb y) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.bin .ne (some IntTy.u32)
@@ -4724,7 +4724,7 @@ theorem str_eq_at_correct (loc : Locals) (m : Mem) (ro : Bool)
     (pa pb qa qb : Nat) (ablk bblk : Block) (x y : Bytes)
     (h0 : loc 0 = some (.ptr pa qa)) (h1 : loc 1 = some (.ptr pb qb))
     (hma : m pa = some ablk) (hmb : m pb = some bblk)
-    (hqa : qa + 16 ≤ ablk.length) (hqb : qb + 16 ≤ bblk.length)
+    (hqa : qa + 12 ≤ ablk.length) (hqb : qb + 12 ≤ bblk.length)
     (hx : StrAt m ablk qa x) (hy : StrAt m bblk qb y) :
     ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__str_eq.body
       (.ret (some (.int IntTy.i32 (if x = y then 1 else 0)))) ⟨loc, m, ro⟩ := by
@@ -4806,7 +4806,7 @@ theorem evStrEqCallAt (loc : Locals) (m : Mem) (ro : Bool)
     (ha1 : EvE Gen.prog ⟨loc, m, ro⟩ a1 (.ptr pa qa))
     (ha2 : EvE Gen.prog ⟨loc, m, ro⟩ a2 (.ptr pb qb))
     (hma : m pa = some ablk) (hmb : m pb = some bblk)
-    (hqa : qa + 16 ≤ ablk.length) (hqb : qb + 16 ≤ bblk.length)
+    (hqa : qa + 12 ≤ ablk.length) (hqb : qb + 12 ≤ bblk.length)
     (hx : StrAt m ablk qa x) (hy : StrAt m bblk qb y) :
     EvE Gen.prog ⟨loc, m, ro⟩ (.call 25 [a1, a2])
       (.int IntTy.i32 (if x = y then 1 else 0)) := by
@@ -4850,8 +4850,8 @@ theorem evModelStrEqAt (loc : Locals) (m : Mem) (ro : Bool)
     (husedb : usedb.Ok) (hmusedb : m usedb.b = some usedblk)
     (hloc2 : loc 2 = some (.int IntTy.u32 i))
     (hloc3 : loc 3 = some (.int IntTy.u32 j))
-    (hreqq : reqb.o + i * 16 + 16 ≤ reqblk.length) (hx : StrAt m reqblk (reqb.o + i * 16) x)
-    (husedq : usedb.o + j * 16 + 16 ≤ usedblk.length) (hy : StrAt m usedblk (usedb.o + j * 16) y) :
+    (hreqq : reqb.o + i * 16 + 12 ≤ reqblk.length) (hx : StrAt m reqblk (reqb.o + i * 16) x)
+    (husedq : usedb.o + j * 16 + 12 ≤ usedblk.length) (hy : StrAt m usedblk (usedb.o + j * 16) y) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.call 25 [
         (.index (.load .ptr (.field (.var 0) 312)) (.var 2) 16),
@@ -4935,8 +4935,8 @@ theorem modelInner_exs (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
     (hloc2 : loc 2 = some (.int IntTy.u32 i))
     (hloc3 : loc 3 = some (.int IntTy.u32 0))
     (hloc4 : loc 4 = some (boolVal false))
-    (hreqq : reqb.o + i * 16 + 16 ≤ reqblk.length) (hx : StrAt m reqblk (reqb.o + i * 16) x)
-    (husedq : ∀ j (hj : j < used.length), usedb.o + j * 16 + 16 ≤ usedblk.length)
+    (hreqq : reqb.o + i * 16 + 12 ≤ reqblk.length) (hx : StrAt m reqblk (reqb.o + i * 16) x)
+    (husedq : ∀ j (hj : j < used.length), usedb.o + j * 16 + 12 ≤ usedblk.length)
     (husedstr : ∀ j (hj : j < used.length),
        StrAt m usedblk (usedb.o + j * 16) (used[j]'hj)) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_model_mask_loop0 .normal s' ∧
@@ -5237,9 +5237,9 @@ theorem modelOuter_exs (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
     (husedcount : List.take 4 (List.drop (q + 304) blk) = encodeLE 4 used.length)
     (hreqlen : req.length < 4294967296)
     (husedlen : used.length < 4294967296)
-    (hreqq : ∀ i (hi : i < req.length), reqb.o + i * 16 + 16 ≤ reqblk.length)
+    (hreqq : ∀ i (hi : i < req.length), reqb.o + i * 16 + 12 ≤ reqblk.length)
     (hreqstr : ∀ i (hi : i < req.length), StrAt m reqblk (reqb.o + i * 16) (req[i]'hi))
-    (husedq : ∀ j (hj : j < used.length), usedb.o + j * 16 + 16 ≤ usedblk.length)
+    (husedq : ∀ j (hj : j < used.length), usedb.o + j * 16 + 12 ≤ usedblk.length)
     (husedstr : ∀ j (hj : j < used.length), StrAt m usedblk (usedb.o + j * 16) (used[j]'hj))
     (hloc2 : loc 2 = some (.int IntTy.u32 0))
     (hloc1 : loc 1 = some (.int IntTy.u32 0)) :
@@ -5489,11 +5489,11 @@ theorem model_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : B
     (hreqlen : mo.extensionsRequired.length < 4294967296)
     (husedlen : mo.extensionsUsed.length < 4294967296)
     (hreqq : ∀ i (hi : i < mo.extensionsRequired.length),
-      reqb.o + i * 16 + 16 ≤ reqblk.length)
+      reqb.o + i * 16 + 12 ≤ reqblk.length)
     (hreqstr : ∀ i (hi : i < mo.extensionsRequired.length),
       StrAt m reqblk (reqb.o + i * 16) (mo.extensionsRequired[i]'hi))
     (husedq : ∀ j (hj : j < mo.extensionsUsed.length),
-      usedb.o + j * 16 + 16 ≤ usedblk.length)
+      usedb.o + j * 16 + 12 ≤ usedblk.length)
     (husedstr : ∀ j (hj : j < mo.extensionsUsed.length),
       StrAt m usedblk (usedb.o + j * 16) (mo.extensionsUsed[j]'hj)) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_model_mask.body

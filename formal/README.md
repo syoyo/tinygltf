@@ -19,6 +19,39 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-23** -- T5 complete: `tg3__parse_from_json`.
+  * `FromJson.fromJson` specifies the model of a JSON document, or `none` if
+    the input is at fault. It covers the fields the validator reads; the
+    contents of extras, extensions and buffer payloads are not specified, only
+    proved safe to build.
+  * C changes, needed by the translator, behaviour unchanged: object, array and
+    section parsers assign call results to locals first. One fix: a data-URI
+    buffer with `byteLength` 0 whose decoding runs out of memory is now
+    reported instead of accepted with an empty payload.
+  * `World.from_json_ok` (`T5Model`): for any JSON tree the call terminates
+    without UB. Either it returns a nonzero code with an error recorded, or
+    `fromJson` gives a model, the output struct holds it (`ModelC`) and the
+    code is `Validate.validate` of it. In both cases only the output struct,
+    the arena and the error state of the context change.
+  * `World.modelLayout` (`T5Layout`): such an output has the `ModelLayout` of
+    the T2 theorems. `World.DocR.ok` combines them for a return value of 0, and
+    `World.model_init_ok` proves the initial state of the struct.
+  * T2 hypotheses relaxed to what a parsed model provides: strings need 12
+    readable bytes instead of 16 (the rest is padding), and meshes and
+    animations 28 and 44 instead of 32 and 48.
+  * Assumptions: no file, stream or original-JSON callbacks (`fs.read_file` and
+    `stream` null, `store_original_json` 0), strings below 4 GiB, an arena
+    budget below 4 GiB, and a JSON tree and BIN chunk in blocks separate from
+    the arena, the context and the output. T6 has to establish them.
+  * Not proved: that a document `fromJson` accepts is accepted by the C code. A
+    failure records an error, but the theorem does not say whether the input,
+    a limit or memory was the cause.
+  * Known leniencies the specification reproduces: string arrays that are not
+    arrays are ignored and non-string entries become empty strings; non-numbers
+    in fixed-size number arrays read as 0; members of the wrong container type
+    are ignored.
+  * `cdiff.py` compares whole documents field by field (`mdl`, `mdlspec`).
+
 - **2026-12-22** -- T5: model strings and allocations.
   * C rewrites, behaviour unchanged: `tg3__ctx_str` writes through an output
     pointer instead of returning a struct (`tg3__arena_str` is gone), and the
@@ -1149,7 +1182,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T2 | `tg3__spec_*_mask`, `tg3__indices_ok`, `tg3__ranges_ok`, `tg3__spec_ok`, `tg3__validate_code`, the reporting passes `tg3__validate_indices` / `tg3__validate_resources` / `tg3__validate_spec`, and `tg3__validate_model` | verdicts equal `Validate.*`; reporting passes are UB-free, terminate and do not change the verdict | **done**: all eleven `*_mask_correct`, **`ranges_ok_correct`**, **`indices_ok_correct`**, **`spec_ok_correct`**, **`validate_code_correct_layout`**, the reporting passes (**`validate_indices_call`**, **`validate_resources_call`**, **`validate_spec_call`**, with **`spec_report_call`** = `Report.specReport`), and **`validate_model_call`**: the real wrapper returns `Validate.validate o mo`. Only the sink's message text is unverified. `ModelLayout` locates arrays by block and offset and allows null pointers for empty arrays (`modelLayout_empty`) | **done** |
 | T3 | base64, data-URI, `tg3_component_size`, `tg3_num_components`, `tg3_accessor_byte_stride`, the arena (`tg3__arena_init/new_block/alloc/strdup/destroy`) | `GlTF/B64.lean`, `GlTF/Arena.lean`, `GlTF/DataUri.lean`; **`component_size_correct`**, **`num_components_correct`**, **`b64_decoded_len_correct`**, **`b64_decode_char_correct`**, **`accessor_byte_stride_correct`**, **`b64_decode_into_correct`**, **`b64_trim_len_correct`**, **`is_data_uri_ptr/null_correct`**, **`parse_data_uri_ptr/null_correct`**, **`decode_trimPad`** / **`decode_fits`**; arena: **`arena_init_call`**, **`new_block_call`**, **`arena_alloc_call`**, **`strdup_body`**, **`destroy_body`** with the invariant `ArenaAt` and `ArenaKeep` for T5; glue over the arena: **`b64_decode_arena`**, **`decode_data_uri_arena`**. `tg3__arena_create` (allocator selection) stays unverified | **done** |
 | T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | **done**: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. `tg3json__parse_impl` and the public wrappers are verified in the same sense (`parse_impl_call`, `parse_n_opts_correct`, `parse_n_correct`, `parse_correct`). Valid input is accepted unless the depth limit or a resource limit is reached (`DocPost.accept`) |
-| T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | in progress: queries, number narrowing and scalar and string field parsers verified; arrays (translated and tested), extras, object parsers and `tg3__parse_from_json` open |
+| T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | **done**, without file, stream and original-JSON callbacks: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`**, **`World.model_init_ok`** |
 | T6 | `tg3_parse` / `tg3_parse_glb` | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`) | todo |
 | T7 | serializer | `parse (write m) ≈ m` | optional |
 
