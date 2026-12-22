@@ -79,7 +79,7 @@ variable {m0 m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V0 V V1 : PV} {k0 e 
 
 theorem Stat.run (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
     RunAt m0 m0 pp pb sp ob inp V0 V0 k0 [] :=
-  ⟨S.lex, S.eok, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, S.bz, fun _ => rfl, S.cur,
+  ⟨S.lex, S.eok, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, S.bz, fun _ => rfl, S.cur,
     Nat.le_trans S.hke S.he, S.spx, fun _ _ _ _ => rfl, fun _ h => by simp at h, fun _ h _ _ => h, fun _ h => by simp at h⟩
 
 theorem Stat.live (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
@@ -120,9 +120,9 @@ theorem RunAt.live0 (R : RunAt m0 m pp pb sp ob inp V0 V k own) {x : Nat}
 
 theorem ParserFixed.trans {A B C : PV} (h1 : ParserFixed A B) (h2 : ParserFixed B C) :
     ParserFixed A C := by
-  obtain ⟨a1, a2, a3, a4, a5, a6⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6⟩ := h2
-  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6⟩
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
+  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7⟩
 
 /-- Generic step: everything live at the start except parser and scratch block
     is untouched, and the owned set is updated to `own1`. -/
@@ -149,7 +149,7 @@ theorem RunAt.upd_own (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
   obtain ⟨n1, n2, n3, n4, n5⟩ := S.dead_ne hd
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := R.lex
   refine R.step ⟨by simp [Mem.upd, n1.symm, a1], a2, by simp [Mem.upd, n2.symm, a3], a4, a5, a6, a7,
-    a8, sbA_AI_upd a9 hl hM⟩ R.eok ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ R.bz (fun _ => rfl) R.cur R.hk
+    a8, sbA_AV_upd a9 hl hM⟩ R.eok ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ R.bz (fun _ => rfl) R.cur R.hk
     (by simpa [Mem.upd, n3.symm] using R.spx) ?_ R.fresh ?_ ?_
   · intro x _ _ _ hs
     have : x ≠ b := by rintro rfl; simp [hd] at hs
@@ -168,7 +168,7 @@ theorem RunAt.upd_cur (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
       { V with cur := ptrPack (.ptr pb k1) } k1 own := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := R.lex
   refine R.step ⟨by simp, psr_WF_cur a2 a7 (by omega), by simp [Mem.upd, a4.symm, a3], a4, a5, a6, a7,
-    a8, sbA_AI_upd a9 (by simp [a1]) a5⟩ R.eok ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ R.bz (fun _ => rfl) rfl
+    a8, sbA_AV_upd a9 (by simp [a1]) a5⟩ R.eok ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ R.bz (fun _ => rfl) rfl
     h1 (by simpa [Mem.upd, S.pp_sp.symm] using R.spx) ?_ R.fresh ?_ ?_
   · intro x h _ _ _; simp [Mem.upd, h]
   · intro x hx hxM hxo
@@ -320,7 +320,7 @@ theorem RunAt.ctx (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     TreeCtx m pp pb sp b inp V k e q f32 := by
   obtain ⟨hM, hd⟩ := R.fresh b hb
   obtain ⟨n1, n2, n3, n4, n5⟩ := S.dead_ne hd
-  exact ⟨R.lex, R.eok, R.bz, by rw [R.fixed.2.2.2.2.2]; exact S.pf, R.cur, R.endp S, hke, S.he, R.spx,
+  exact ⟨R.lex, R.eok, R.bz, by rw [R.fixed.2.2.2.2.2.1]; exact S.pf, R.cur, R.endp S, hke, S.he, R.spx,
     ⟨blk, hm, hq⟩, S.pp_sp, S.pb_sp, n3, S.spM, n1.symm, n2.symm, hM, R.lit S, S.l_pp, S.l_pb, S.l_sp,
     n5.symm⟩
 
@@ -399,16 +399,16 @@ def tsErr : Stmt := .call none 74 [.var 0, psCUR]
 theorem RunAt.set_error {lc : Locals} (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (R : RunAt m0 m pp pb sp ob inp V0 V k []) (h0 : lc 0 = some (.ptr pp 0)) :
     ∃ m1 V1, ExS Gen.prog ⟨lc, m, false⟩ tsErr .normal ⟨lc, m1, false⟩ ∧
-      TreeFailFrame m0 m1 pp pb sp ob inp V0 V1 := by
+      TreeFailFrame m0 m1 pp pb sp ob inp V0 V1 ∧ readAllocMeta m1 = readAllocMeta m := by
   have hk4 : k < 4294967296 := Nat.lt_of_le_of_lt R.hk S.hil
   have hx := set_error_call lc m [.var 0, psCUR] pp V pb k R.lex.1 R.lex.2.1 R.eok S.hpb hk4
     (EvArgs.cons (EvE.var h0) (EvArgs.cons (R.evCur h0) EvArgs.nil))
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := R.lex
   obtain ⟨sb, hs, hsl⟩ := R.spx
   have hpk := ptrPack_ne_zero pb k
-  refine ⟨_, { V with err := if V.err = 0 then ptrPack (.ptr pb k) else V.err }, hx, ⟨by simp, ⟨a2.1, a2.2.1, ?_, a2.2.2.2⟩, by simp [Mem.upd, a4.symm, a3], a4, a5, a6,
-    a7, a8, sbA_AI_upd a9 (by simp [a1]) a5⟩, ⟨R.fixed, R.bz, ?_, ?_⟩, ?_, ?_, ⟨sb, ?_, hsl⟩, ?_, ?_, ?_,
-    ?_, k, R.hk, R.cur⟩
+  refine ⟨_, { V with err := if V.err = 0 then ptrPack (.ptr pb k) else V.err }, hx, ⟨⟨by simp, ⟨a2.1, a2.2.1, ?_, a2.2.2.2⟩, by simp [Mem.upd, a4.symm, a3], a4, a5, a6,
+    a7, a8, sbA_AV_upd a9 (by simp [a1]) a5⟩, ⟨R.fixed, R.bz, ?_, ?_⟩, ?_, ?_, ⟨sb, ?_, hsl⟩, ?_, ?_, ?_,
+    ?_, k, R.hk, R.cur⟩, readAllocMeta_upd a5⟩
   · show W64 (if V.err = 0 then ptrPack (.ptr pb k) else V.err)
     split
     · exact ptrPack_lt2 S.hpb hk4
@@ -442,7 +442,7 @@ theorem RunAt.finish (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     TreeOutFrame m0 (m.upd ob B) pp pb sp ob inp V0 V oo v own := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := R.lex
   refine ⟨⟨by rw [Mem.upd_ne _ _ S.pp_ob]; exact a1, a2, by rw [Mem.upd_ne _ _ S.pb_ob]; exact a3, a4,
-    a5, a6, a7, a8, sbA_AI_upd a9 (by rw [R.ob_eq S, ho]; rfl) S.obM⟩, ⟨R.fixed, herr, R.bz⟩,
+    a5, a6, a7, a8, sbA_AV_upd a9 (by rw [R.ob_eq S, ho]; rfl) S.obM⟩, ⟨R.fixed, herr, R.bz⟩,
     by rw [Mem.upd_ne _ _ S.pb_ob, a3, S.lex.2.2.1],
     by rw [Mem.upd_ne _ _ S.ob_sp.symm]; exact R.spx, hv, R.fresh, ?_, ?_,
     by rw [Mem.upd_ne _ _ S.l_ob]; exact R.lit S, oblk, B, ho, by simp, hBl, hBt⟩

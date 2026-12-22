@@ -1562,8 +1562,8 @@ private theorem np_fail_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V 
     · assumption
   subst hm1
   refine ⟨⟨by simp, ?_, by simp [Mem.upd, hppb.symm, hpbsp, hmI], hppb, hpM, hbM, hpb, hil,
-    sbA_AI_upd (sbA_AI_upd hAI (by simp [hsb0]) hspM) (by simp [Mem.upd, hpsp, hmP]) hpM⟩,
-    ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, hBZ, hverr, fun h => by simp [npErrV, h]⟩,
+    sbA_AV_upd (V := V) (sbA_AV_upd hAI (by simp [hsb0]) hspM) (by simp [Mem.upd, hpsp, hmP]) hpM⟩,
+    ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, hBZ, hverr, fun h => by simp [npErrV, h]⟩,
     by simp [Mem.upd, hppb.symm, hpbsp], by simp [Mem.upd, hpob.symm, hobsp],
     ⟨sblk, by simp [Mem.upd, hpsp.symm], hsl⟩, ?_, ?_, by simp [Mem.upd, l1, l3, hlit], ?_, k0, by omega, hCur⟩
   · exact PV.WF_err hW (by split; exact hEpk; exact hW.2.2.1)
@@ -1606,12 +1606,12 @@ private theorem np_ok_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V : 
   have hf2 : Fld B (oo + 8) w := by
     rw [← hB]; exact hf1.splice_other (by rw [encodeLE_length]; omega) (by rw [encodeLE_length]; omega)
   have hf3 : Fld32 B oo k := by rw [← hB]; exact Fld32.splice_same (by omega) hk4
-  have hA1 := sbA_AI_upd (blk := sblk) hAI (by simp [hsb0]) hspM
-  have hA2 := sbA_AI_upd (b := ob) (blk := B) hA1 (by simp [Mem.upd, hobsp, hmO]) hobM
-  have hA3 := sbA_AI_upd (b := pp) (blk := ({ V with cur := ptrPack (.ptr pb q) } : PV).enc) hA2
+  have hA1 := sbA_AV_upd (V' := V) (blk := sblk) hAI (by simp [hsb0]) hspM
+  have hA2 := sbA_AV_upd (V' := V) (b := ob) (blk := B) hA1 (by simp [Mem.upd, hobsp, hmO]) hobM
+  have hA3 := sbA_AV_upd (V' := { V with cur := ptrPack (.ptr pb q) }) (b := pp) (blk := ({ V with cur := ptrPack (.ptr pb q) } : PV).enc) hA2
     (by simp [Mem.upd, hpsp, hpob, hmP]) hpM
   refine ⟨⟨by simp, PV.WF_cur hW (ptrPack_lt2 hpb hq), by simp [Mem.upd, hppb.symm, hpbsp, hpbob, hmI],
-    hppb, hpM, hbM, hpb, hil, hA3⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hBZ⟩,
+    hppb, hpM, hbM, hpb, hil, hA3⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hBZ⟩,
     by simp [Mem.upd, hppb.symm, hpbsp, hpbob], ⟨sblk, by simp [Mem.upd, hpsp.symm, hobsp.symm], hsl⟩,
     hv _ B (by simp [Mem.upd, hpob.symm]) hobM (by omega) hf3 hf2, by intro x hx; simp at hx, ?_, ?_,
     by simp [Mem.upd, l1, l3, l4, hlit], oblk, B, hmO, by simp [Mem.upd, hpob.symm], hl2, ?_⟩

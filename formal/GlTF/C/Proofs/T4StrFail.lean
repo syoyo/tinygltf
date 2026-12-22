@@ -46,15 +46,18 @@ theorem set_error_call (lc : Locals) (m : Mem) (args : List Expr) (pp : Nat) (V 
 theorem sf_post {m m' : Mem} {pp pb : Nat} {inp : Bytes} {V V' : PV} (S : List Nat)
     (hC : LexCtx m pp pb inp V) (hW' : V'.WF)
     (hpbS : pb ∉ S) (hppS : pp ∉ S) (hmS : allocMetaBlockId ∉ S)
-    (hm' : ∀ x, m' x = if x = pp then some V'.enc else if x ∈ S then none else m x) :
-    LexCtx m' pp pb inp V' ∧ Keep m m' (pp :: S) ∧ NoNew m m' [] ∧ (∀ x ∈ S, m' x = none) := by
-  obtain ⟨hpp, hW, hpb, hne, hppm, hpbm, hpbl, hinl, nx, rm, hra, hnx, hfree⟩ := hC
+    (hm' : ∀ x, m' x = if x = pp then some V'.enc else if x ∈ S then none else m x)
+    (ha : V'.alloc = V.alloc := by rfl) (ht : V'.tot = V.tot := by rfl) :
+    LexCtx m' pp pb inp V' ∧ Keep m m' (pp :: S) ∧ NoNew m m' [] ∧ (∀ x ∈ S, m' x = none) ∧
+      readAllocMeta m' = readAllocMeta m := by
+  obtain ⟨hpp, hW, hpb, hne, hppm, hpbm, hpbl, hinl, ⟨nx, rm, hra, hnx, hfree⟩, hAc⟩ := hC
   have hmeta : m' allocMetaBlockId = m allocMetaBlockId := by
     rw [hm']; simp [Ne.symm hppm, hmS]
   have hra' : readAllocMeta m' = readAllocMeta m := by
     unfold readAllocMeta; rw [hmeta]
   refine ⟨⟨by rw [hm']; simp, hW', by rw [hm']; simp [Ne.symm hne, hpbS, hpb], hne, hppm, hpbm,
-      hpbl, hinl, nx, rm, by rw [hra']; exact hra, hnx, ?_⟩, ?_, ?_, ?_⟩
+      hpbl, hinl, ⟨nx, rm, by rw [hra']; exact hra, hnx, ?_⟩,
+      fun a r h => by rw [ha, ht]; exact hAc a r (hra' ▸ h)⟩, ?_, ?_, ?_, hra'⟩
   · intro x hx hxm
     have := hfree x hx hxm
     rw [hm']
@@ -102,7 +105,8 @@ theorem str_fail_call (lc : Locals) (m : Mem) (args : List Expr) (pp pb : Nat) (
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 80 args) .normal ⟨lc, m', false⟩ ∧
       LexCtx m' pp pb inp
         { V with err := (if V.err = 0 then V.cur else V.err), sbuf := 0, slen := 0, scap := 0 } ∧
-      Keep m m' (pp :: sbId V) ∧ NoNew m m' [] ∧ (∀ x ∈ sbId V, m' x = none) := by
+      Keep m m' (pp :: sbId V) ∧ NoNew m m' [] ∧ (∀ x ∈ sbId V, m' x = none) ∧
+      readAllocMeta m' = readAllocMeta m := by
   have hC0 := hC
   obtain ⟨hpp, hW, hpb, hne, hppm, hpbm, hpbl, hinl, _⟩ := hC0
   let l := frameLocals [0] [Val.ptr pp 0]

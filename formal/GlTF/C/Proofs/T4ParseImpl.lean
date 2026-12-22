@@ -44,6 +44,26 @@ def DocPost (m m' : Mem) (pb ob oo : Nat) (ev : Val) (src : Bytes) (f32 : Bool) 
    (r = 0 ∧ ValAt m' ob oo .null [] ∧
       ∀ x, x ∉ ob :: errIds ev → x ≠ allocMetaBlockId → m' x = m x))
 
+/-- A resource ran out during a call from `m` to `m'` on a text in a block of
+    `N` bytes.  With `rm0` and `rm` the allocator's remaining bytes before and
+    after, `rm0 - rm` is what the call drew.  Either the allocator is nearly
+    empty (or out of block ids), or `max_single_alloc` or `max_string_length`
+    is small for `N`, or the bytes drawn come within one largest request
+    (`reqMax N = 48 N + 192`) of `memory_budget`. -/
+def DocLow (m m' : Mem) (bud maxs maxstr N : Nat) : Prop :=
+  ∃ n0 rm0 nx rm, readAllocMeta m = some (n0, rm0) ∧ readAllocMeta m' = some (nx, rm) ∧
+    (rm < reqMax N + 3168 ∨ 4294967295 ≤ nx ∨ (maxs ≠ 0 ∧ maxs < reqMax N) ∨
+     (bud ≠ 0 ∧ bud + rm + 3168 < rm0 + reqMax N) ∨ (maxstr ≠ 0 ∧ maxstr < N))
+
+/-- Why a document parse may return 0: `src` is not a valid document, a
+    resource ran out, or the document nests deeper than the depth limit. -/
+def DocWhy (m m' : Mem) (dl bud maxs maxstr N : Nat) (src : Bytes) (f32 : Bool) : Prop :=
+  parseDocument f32 src = none ∨ DocLow m m' bud maxs maxstr N ∨
+    ∃ v, parseDocument f32 src = some v ∧ (if dl = 0 then 256 else dl) < v.height
+
+theorem meta_of_eq {m m' : Mem} (h : m' allocMetaBlockId = m allocMetaBlockId) :
+    readAllocMeta m' = readAllocMeta m := by simp only [readAllocMeta, h]
+
 /-! ### Frames of the tree calls -/
 
 theorem TreeOutFrame.same {m m' : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V V' : PV} {oo : Nat}
@@ -125,7 +145,7 @@ theorem ip_ev {o k : Nat} (h9 : lc 9 = some (.ptr pp 0)) (hm : m pp = some V.enc
 theorem ip_skip {st : Stmt} (T : TreeCtx m pp pb sp ob inp V k e oo f32) (h9 : lc 9 = some (.ptr pp 0)) :
     ∃ v m1 V1, (∀ {o s'}, ExS Gen.prog ⟨lc.upd 11 v, m1, false⟩ st o s' →
         ExS Gen.prog ⟨lc, m, false⟩ (ipSkip st) o s') ∧
-      TreeCtx m1 pp pb sp ob inp V1 (wsPos inp k e) e oo f32 ∧ V1.err = V.err ∧
+      TreeCtx m1 pp pb sp ob inp V1 (wsPos inp k e) e oo f32 ∧ ParserFixed V V1 ∧ V1.err = V.err ∧
       (∀ x, x ≠ pp → m1 x = m x) := by
   have S := T.stat
   have hil := S.hil
@@ -143,7 +163,7 @@ theorem ip_skip {st : Stmt} (T : TreeCtx m pp pb sp ob inp V k e oo f32) (h9 : l
     (by simp [Locals.upd, h9]) S.lex.1 (by simp) (EvE.var (by simp))
   rw [PV.splice_cur] at hst
   exact ⟨_, _, _, fun h => ExS.seq hcall (ExS.seq hst h),
-    (S.run.upd_cur S (Nat.le_trans hw3 S.he)).ctx0 S hw3, rfl, fun x hx => by simp [Mem.upd, hx]⟩
+    (S.run.upd_cur S (Nat.le_trans hw3 S.he)).ctx0 S hw3, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, fun x hx => by simp [Mem.upd, hx]⟩
 
 theorem ErrArg.init {ev : Val} (h : ErrArg m pb ob ev) (h8 : lc 8 = some ev) :
     ∃ m1, ExS Gen.prog ⟨lc, m, false⟩ (ipErrSet (.const .null)) .normal ⟨lc, m1, false⟩ ∧
@@ -187,22 +207,24 @@ theorem ip_free {r : Nat} {b1 b2 : Block} (h9 : lc 9 = some (.ptr pp 0)) (h10 : 
     (show (m.erase pp) sp = some b2 by simp [Mem.erase, hne.symm, h2])) (ExS.ret (EvE.const _)))
 
 /-- The parser state `tg3json__parse_impl` sets up. -/
-def ipV (pb d e dl bud maxs maxstr pf : Nat) : PV :=
+def ipV (pb d e dl bud maxs maxstr pf tot : Nat) : PV :=
   { cur := ptrPack (.ptr pb d), endp := ptrPack (.ptr pb e), err := 0,
     dl := if dl = 0 then 256 else dl, bud := bud, maxs := maxs, maxstr := maxstr, alloc := 0, pf := pf,
-    sbuf := 0, slen := 0, scap := 0, ucp := 0, pad := 0 }
+    sbuf := 0, slen := 0, scap := 0, ucp := 0, pad := 0, tot := tot }
 
-theorem ip_init {st : Stmt} {d len dl bud maxs maxstr pf : Nat} (hm : m pp = some (List.replicate 104 0))
+theorem ip_init {st : Stmt} {d len dl bud maxs maxstr pf tot : Nat} (hm : m pp = some (List.replicate 104 0))
     (hpb : m pb = some inp) (hd : d + len ≤ inp.length)
     (h9 : lc 9 = some (.ptr pp 0)) (hne : pp ≠ pb) (hlen : len < 4294967296)
     (h0 : lc 0 = some (.ptr pb d)) (h1 : lc 1 = some (.int IntTy.u64 len))
     (h2 : lc 2 = some (.int IntTy.u64 dl)) (h3 : lc 3 = some (.int IntTy.u64 bud))
     (h4 : lc 4 = some (.int IntTy.u64 maxs)) (h5 : lc 5 = some (.int IntTy.u64 maxstr))
     (h6 : lc 6 = some (.int IntTy.i32 pf)) (hpf : pf < 4294967296) {o : Outcome} {s' : State}
-    (hx : ExS Gen.prog ⟨lc, m.upd pp (ipV pb d (d + len) dl bud maxs maxstr pf).enc, false⟩ st o s') :
+    (hx : ExS Gen.prog ⟨lc, m.upd pp (ipV pb d (d + len) dl bud maxs maxstr pf tot).enc, false⟩ st o s') :
     ExS Gen.prog ⟨lc, m, false⟩ (ipInit st) o s' := by
-  let Z : PV := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
-  have hz : (List.replicate 104 0 : Block) = Z.enc := by decide
+  let Z : PV := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, tot⟩
+  have hz : (List.replicate 104 0 : Block) = Z.enc := by
+    show _ = (⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩ : PV).enc
+    decide
   rw [hz] at hm
   have a8 : ∀ (W W' : PV) (o v : Nat) (ve : Expr), o + 8 ≤ 104 →
       splice W.enc o (encodeLE 8 v) = W'.enc → EvE Gen.prog ⟨lc, m.upd pp W.enc, false⟩ ve (.int IntTy.u64 v) →
@@ -297,7 +319,8 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
     (hpo : pb ≠ ob) (hlit : m 4096 = some Gen.literals) (l_pb : 4096 ≠ pb) (l_ob : 4096 ≠ ob)
     (hA : AllocInv m) (hev : ErrArg m pb ob ev) :
     ∃ r lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__parse_impl.body (.ret (some (.int IntTy.i32 r)))
-        ⟨lc', m', false⟩ ∧ DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 r := by
+        ⟨lc', m', false⟩ ∧ DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 r ∧
+      (r = 0 → DocWhy m m' dl bud maxs maxstr inp.length (valueSlice inp d (d + len)) f32) := by
   have heM : ∀ x ∈ errIds ev, x ≠ allocMetaBlockId ∧ x ≠ pb ∧ x ≠ ob ∧ x ≠ 4096 ∧ (m x).isSome := by
     rcases hev with rfl | ⟨eb, eo, blk, rfl, a1, a2, a3, a4, a5, a6⟩
     · simp [errIds]
@@ -313,6 +336,8 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
   have hob2 : m2 ob = some b2 := by subst hm2; simp
   have n2 : ∀ x, x ≠ ob → m2 x = m1 x := fun x hx => by subst hm2; exact Mem.upd_ne _ _ hx
   have A2 : AllocInv m2 := by subst hm2; exact sbA_AI_upd (A1 hA) (by simp [hob1]) hobM
+  have hmt2 : readAllocMeta m2 = readAllocMeta m := by
+    rw [← hm2, readAllocMeta_upd hobM]; exact meta_of_eq (n1 _ fun h => (heM _ h).1 rfl)
   have E2 : ErrSlot m m2 pb ev := E1.congr fun x hx => n2 x (heM x hx).2.2.1
   have g2 : ∀ x, x ∉ ob :: errIds ev → x ≠ allocMetaBlockId → m2 x = m x := fun x hx _ => by
     simp only [List.mem_cons, not_or] at hx; rw [n2 x hx.1, n1 x hx.2]
@@ -326,11 +351,13 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
   have hlit2 : m2 4096 = some Gen.literals := by
     rw [g2 4096 (by simp only [List.mem_cons, not_or]; exact ⟨l_ob, fun h => (heM 4096 h).2.2.2.1 rfl⟩)
       (by decide)]; exact hlit
-  rcases allocStep_cases A2 104 with hst | ⟨pp, m3, hst, hpl, hpM, hp2, hp3, o3, A3⟩
+  rcases allocStep_cases A2 104 with ⟨hst, nx, rm, hal, hf⟩ |
+    ⟨pp, m3, hst, hpl, hpM, hp2, hp3, o3, A3, n0, rm0, hal, hs104, hmt3⟩
   · have x4 := exs_alloc_dst (d := 9) (EvE.const (s := ⟨lc, m2, false⟩) (.int IntTy.u64 104)) hst
     exact ⟨0, _, m2, ExS.seq x1 (ExS.seq x0 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq_ret
       (ExS.ite (bc := true) (evLnotNull (EvE.var (by simp))) (truthy_boolVal true)
-        (ExS.ret (EvE.const _)))))))), A2, E2, ⟨oblk, b2, hob, hob2, bl2, bt2⟩, Or.inr ⟨rfl, hnull, g2⟩⟩
+        (ExS.ret (EvE.const _)))))))), ⟨A2, E2, ⟨oblk, b2, hob, hob2, bl2, bt2⟩, Or.inr ⟨rfl, hnull, g2⟩⟩,
+      fun _ => Or.inr (Or.inl ⟨nx, rm, nx, rm, hmt2.symm.trans hal, hal, by omega⟩)⟩
   have x4 := exs_alloc_dst (d := 9) (EvE.const (s := ⟨lc, m2, false⟩) (.int IntTy.u64 104)) hst
   dsimp only at x4
   have x5 : ExS Gen.prog ⟨lc.upd 9 (.ptr pp 0), m3, false⟩ (.ite (.un .lnot ⟨32, true⟩ (.var 9)) tcRet0 .skip)
@@ -346,7 +373,8 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
     simp only [List.mem_cons, not_or]
     exact ⟨(dead_pp ob (by simp [hob2])).symm, fun h => dead_pp pp (hE2 pp h) rfl⟩
   -- the scratch block
-  rcases allocStep_cases A3 3064 with hst2 | ⟨sp, m4, hst2, hsl, hsM, hs3, hs4, o4, A4⟩
+  rcases allocStep_cases A3 3064 with ⟨hst2, nx, rm, hal2, hf⟩ |
+    ⟨sp, m4, hst2, hsl, hsM, hs3, hs4, o4, A4, n1', rm1, hal2, hs3064, hmt4⟩
   · have x6 := exs_alloc_dst (d := 10) (EvE.const (s := ⟨lc.upd 9 (.ptr pp 0), m3, false⟩)
       (.int IntTy.u64 3064)) hst2
     have hke : ∀ x, x ≠ pp → x ≠ allocMetaBlockId → (m3.erase pp) x = m2 x := fun x h h' => by
@@ -355,9 +383,11 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
       (ExS.seq x6 (ExS.seq_ret (ExS.ite (bc := true) (evLnotNull (EvE.var (by simp))) (truthy_boolVal true)
         (ExS.seq (ExS.freeAny (b := pp) (EvE.var (by simp [Locals.upd])) rfl hpM hp3)
           (ExS.ret (EvE.const _)))))))))))
-      , vfree_AllocInv_erase A3 hpM, E2.congr fun x hx => hke x (dead_pp x (hE2 x hx)) (heM x hx).1,
+      , ⟨vfree_AllocInv_erase A3 hpM, E2.congr fun x hx => hke x (dead_pp x (hE2 x hx)) (heM x hx).1,
       ⟨oblk, b2, hob, (hke ob (dead_pp ob (by simp [hob2])) hobM).trans hob2, bl2, bt2⟩,
-      Or.inr ⟨rfl, hnull.congr (hke ob (dead_pp ob (by simp [hob2])) hobM) (by simp), ?_⟩⟩
+      Or.inr ⟨rfl, hnull.congr (hke ob (dead_pp ob (by simp [hob2])) hobM) (by simp), ?_⟩⟩, fun _ => Or.inr (Or.inl
+        ⟨n0, rm0, nx, rm, hmt2.symm.trans hal, (sbA_meta_erase hpM).trans hal2, by
+          rw [hmt3] at hal2; cases hal2; omega⟩)⟩
     intro x hx hM
     by_cases h : x = pp
     · subst h; simp [Mem.erase, hpm]
@@ -392,7 +422,8 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
   have opl := dead_pp 4096 (by simp [hlit2])
   have osl := dead_sp 4096 (by simp [hlit2]) (by decide)
   have hpb4 : m4 pb = some inp := (g3 pb opb osb hpbM).trans hpb2
-  generalize hV0 : ipV pb d (d + len) dl bud maxs maxstr (if f32 then 1 else 0) = V0
+  generalize hV0 : ipV pb d (d + len) dl bud maxs maxstr (if f32 then 1 else 0)
+    (rm0 - 3168) = V0
   have x8 : ∀ {st o s'}, ExS Gen.prog ⟨l2, m4.upd pp V0.enc, false⟩ st o s' →
       ExS Gen.prog ⟨l2, m4, false⟩ (ipInit st) o s' := fun h =>
     ip_init (pb := pb) (inp := inp) hp4 hpb4 hd w9 opb.symm (by omega) ((u2 0 (by omega)).trans h0)
@@ -413,19 +444,36 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
       split <;> omega
     · show (if f32 then 1 else 0) < 18446744073709551616
       split <;> omega
+  have hmt5 : readAllocMeta m5 = some (n0 + 1 + 1, rm0 - 104 - 3064) := by
+    rw [hmt3] at hal2; cases hal2
+    rw [← hm5, readAllocMeta_upd hpM]; exact hmt4
+  have hs2 : 3168 ≤ rm0 := by rw [hmt3] at hal2; cases hal2; omega
+  have hal0 : readAllocMeta m = some (n0, rm0) := hmt2.symm.trans hal
+  have low : ∀ {mx m' : Mem}, Low mx V0 inp.length → readAllocMeta m' = readAllocMeta mx →
+      DocLow m m' bud maxs maxstr inp.length := by
+    rintro mx m' ⟨nx, rm, h1, h2⟩ h3
+    refine ⟨n0, rm0, nx, rm, hal0, h3.trans h1, ?_⟩
+    subst hV0
+    change rm < reqMax inp.length ∨ 4294967295 ≤ nx ∨ (maxs ≠ 0 ∧ maxs < reqMax inp.length) ∨
+      (bud ≠ 0 ∧ bud + rm < rm0 - 3168 + reqMax inp.length) ∨ (maxstr ≠ 0 ∧ maxstr < inp.length) at h2
+    omega
   have T5 : TreeCtx m5 pp pb sp ob inp V0 d (d + len) oo f32 := by
     refine ⟨⟨by subst hm5; simp, hW0, (n5 pb opb).trans hpb4, opb.symm, hpM, hpbM, hpbl, hil, ?_⟩,
       Or.inl (by subst hV0; rfl), by subst hV0; exact ⟨rfl, rfl, rfl⟩, by subst hV0; rfl, by subst hV0; rfl,
       by subst hV0; rfl, by omega, hd, ⟨_, (n5 sp hps.symm).trans hs4, by simp⟩, ⟨b2, hob5, by omega⟩,
       hps, osb, oso, hsM, opo.symm, hpo, hobM, ?_, opl, l_pb, osl, l_ob⟩
-    · subst hm5; exact sbA_AI_upd A4 (by simp [hp4]) hpM
+    · refine ⟨by subst hm5; exact sbA_AI_upd A4 (by simp [hp4]) hpM, fun nx rm h => ?_⟩
+      rw [hmt5] at h; cases h
+      subst hV0
+      have := (readAllocMeta_lt hal).2
+      exact ⟨by show 0 + (rm0 - 104 - 3064) ≤ rm0 - 3168; omega, by show rm0 - 3168 < _; omega⟩
     · rw [n5 4096 opl, g3 4096 opl osl (by decide)]; exact hlit2
   have hV0e : V0.err = 0 := by subst hV0; rfl
   have pre : ∀ {r s'}, ExS Gen.prog ⟨l2, m5, false⟩ ipBody3 (.ret r) s' →
       ExS Gen.prog ⟨lc, m, false⟩ ipBody (.ret r) s' := fun h =>
     ExS.seq x1 (ExS.seq x0 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq x5 (ExS.seq x6 (ExS.seq x7 (x8 h))))))))
   -- leading white space
-  obtain ⟨v6, m6, V6, x9, T6, e6, o6⟩ := ip_skip (st := .seq (.ite (.bin .ge none ipCUR ipEND)
+  obtain ⟨v6, m6, V6, x9, T6, hfx6, e6, o6⟩ := ip_skip (st := .seq (.ite (.bin .ge none ipCUR ipEND)
     (.seq (ipErrSet (.var 0)) (ipFree 0)) .skip) (.seq (.call (some 12) 109 [.var 9, ipZ, .var 7, .var 10])
     (.seq (.ite (.un .lnot ⟨32, true⟩ (.var 12)) (.seq (ipErrSet (.cond ipERR ipERR ipCUR))
       (.seq (.call none 110 [.var 7]) (ipFree 0))) .skip)
@@ -458,10 +506,10 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
       (∀ x, x ≠ pp → x ≠ sp → x ∉ ob :: (errIds ev ++ ids) → x ≠ allocMetaBlockId → m7 x = m2 x) →
       ∃ m', ExS Gen.prog ⟨l, m7, false⟩ (.seq (.call none 110 [.var 7]) (ipFree 0))
           (.ret (some (.int IntTy.i32 0))) ⟨l, m', false⟩ ∧
-        DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 0 := by
+        DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 0 ∧ readAllocMeta m' = readAllocMeta m7 := by
     intro l mi m7 V7 v ids blk a7 a9 a10 hp hs hAI hES hv hfr hob7 hbl hbt hk
     obtain ⟨sb, hs⟩ := hs
-    obtain ⟨m8, y1, hv8, ⟨c0, c1, hc0, hc1, hcl, _, hct⟩, her, hke, _, hAI8⟩ :=
+    obtain ⟨m8, y1, hv8, ⟨c0, c1, hc0, hc1, hcl, _, hct⟩, her, hke, hmt8, hAI8⟩ :=
       value_free_call l m7 ob oo v ids (.var 7) (EvE.var a7) hobM hv
     rw [hob7] at hc0; cases hc0
     have hpi : pp ∉ ids := fun h => by have := (hfr pp h).2; rw [S6.lex.1] at this; cases this
@@ -473,8 +521,9 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
       have h2 := hE2 x hx; rw [this] at h2; simp at h2
     have hp8 := (hke pp opo.symm hpi).trans hp
     have hs8 := (hke sp oso.symm hsi).trans hs
-    refine ⟨_, ExS.seq y1 (ip_free a9 a10 hp8 hs8 hps hpM hsM), vfree_AllocInv_erase
-      (vfree_AllocInv_erase (hAI8 hAI) hpM) hsM, ?_, ⟨oblk, c1, hob, ?_, ?_, ?_⟩, Or.inr ⟨rfl, ?_, ?_⟩⟩
+    refine ⟨_, ExS.seq y1 (ip_free a9 a10 hp8 hs8 hps hpM hsM), ⟨vfree_AllocInv_erase
+      (vfree_AllocInv_erase (hAI8 hAI) hpM) hsM, ?_, ⟨oblk, c1, hob, ?_, ?_, ?_⟩, Or.inr ⟨rfl, ?_, ?_⟩⟩,
+      (sbA_meta_erase hsM).trans ((sbA_meta_erase hpM).trans hmt8)⟩
     · refine hES.congr fun x hx => ?_
       rw [Mem.erase2_ne (hEne x hx).1 (hEne x hx).2]; exact hke x (heM x hx).2.2.1 (hei x hx)
     · rw [Mem.erase2_ne opo oso]; exact hc1
@@ -501,8 +550,10 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
     have y2 := ip_free (r := 0) y9 y10 ((hne7 pp (Or.inl rfl)).trans S6.lex.1) ((hne7 sp (Or.inr rfl)).trans hz)
       hps hpM hsM
     refine ⟨0, _, _, pre (x9 (ExS.seq_ret (ExS.ite (bc := true) (gcond ipge hqe) (truthy_boolVal true)
-      (ExS.seq y1 y2)))), vfree_AllocInv_erase (vfree_AllocInv_erase (A7 S6.lex.2.2.2.2.2.2.2.2) hpM) hsM, ?_,
-      ⟨oblk, b2, hob, ?_, bl2, bt2⟩, Or.inr ⟨rfl, ?_, ?_⟩⟩
+      (ExS.seq y1 y2)))), ⟨vfree_AllocInv_erase (vfree_AllocInv_erase (A7 S6.lex.2.2.2.2.2.2.2.2.1) hpM) hsM, ?_,
+      ⟨oblk, b2, hob, ?_, bl2, bt2⟩, Or.inr ⟨rfl, ?_, ?_⟩⟩, fun _ => Or.inl (by
+        have h : skipWs (valueSlice inp d (d + len)) = [] := by rw [← hw1]; exact slice_nil hqe
+        unfold parseDocument; simp only [h])⟩
     · exact E7.congr fun x hx => Mem.erase2_ne (hEne x hx).1 (hEne x hx).2
     · rw [Mem.erase2_ne opo oso, hob7]; exact hob6
     · exact hnull6.congr ((Mem.erase2_ne opo oso).trans hob7) (by simp)
@@ -519,10 +570,23 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
       (EvArgs.cons (EvE.var y10) EvArgs.nil)))
   have hsl := slice_len (inp := inp) (k := d) hd
   have hslq := slice_len (inp := inp) (k := q) hd
+  have hq0 : skipWs (valueSlice inp d (d + len)) ≠ [] := by
+    rw [← hw1]; intro h
+    have := congrArg List.length h; rw [hslq] at this; simp at this; omega
+  have hdocE : ∀ g, parseValue (3 * (valueSlice inp d (d + len)).length + 1) f32 (valueSlice inp q (d + len)) = g →
+      parseDocument f32 (valueSlice inp d (d + len)) = (match g with
+        | none => none
+        | some (v, rest) => if skipWs rest = [] then some v else none) := by
+    rintro _ rfl
+    unfold parseDocument
+    split
+    · rename_i h; exact absurd h hq0
+    · rw [← hw1]
+      cases parseValue (3 * (valueSlice inp d (d + len)).length + 1) f32 (valueSlice inp q (d + len)) <;> rfl
   rcases value_claim_all (d + len - q) (frameLocals [0, 1, 2, 3] [.ptr pp 0, .int IntTy.u64 0, .ptr ob oo,
       .ptr sp 0]) m6 pp pb sp ob inp V6 q (d + len) oo f32 (3 * (valueSlice inp d (d + len)).length + 1) 0 rfl
       T6 (by decide) rfl rfl rfl rfl (by omega) with
-    ⟨l', m7, V7, hx, hF⟩ | ⟨l', m7, V7, v, rest, ids, hp, hx, hF, hcur⟩
+    ⟨l', m7, V7, hx, hF, hwhy⟩ | ⟨l', m7, V7, v, rest, ids, hp, hx, hF, hcur⟩
   · -- rejected
     have hsame := hF.same
     obtain ⟨hlex, ⟨_, _, hne, _⟩, _, hob7, ⟨z, hz, _⟩, _, _, _, heok, _⟩ := hF
@@ -540,16 +604,25 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
     obtain ⟨m8, y1, E8, o8, A8⟩ := E7.set (e := .cond ipERR ipERR ipCUR) (k := o)
       ((z4 8 (by omega)).trans y8) (fun x hx => (heM x hx).1) (EvE.cond (bc := true) herr rfl herr) hpbl ho
     have hob8 : m8 ob = m7 ob := o8 ob fun h => (heM ob h).2.2.1 rfl
-    obtain ⟨m9, y2, hD⟩ := fail l4 m7 m8 V7 .null [] b2 ((z4 7 (by omega)).trans y7) z9
+    obtain ⟨m9, y2, hD, hmt9⟩ := fail l4 m7 m8 V7 .null [] b2 ((z4 7 (by omega)).trans y7) z9
       ((z4 10 (by omega)).trans y10) ((o8 pp fun h => (hEne pp h).1 rfl).trans hlex.1)
-      ⟨z, (o8 sp fun h => (hEne sp h).2 rfl).trans hz⟩ (A8 hlex.2.2.2.2.2.2.2.2) E8
+      ⟨z, (o8 sp fun h => (hEne sp h).2 rfl).trans hz⟩ (A8 hlex.2.2.2.2.2.2.2.2.1) E8
       (hnull6.congr (hob8.trans hob7) (by simp)) (by intro x hx; simp at hx) (hob8.trans (hob7.trans hob6)) rfl rfl
       (fun x a b c hM => by
         simp only [List.append_nil, List.mem_cons, not_or] at c
         rw [o8 x c.2, hsame x (by simp [a, b]) hM]; exact g6 x a b hM)
-    exact ⟨0, l4, m9, pre (x9 (ExS.seq x10 (ExS.seq (ExS.call_dst (d := 12)
+    refine ⟨0, l4, m9, pre (x9 (ExS.seq x10 (ExS.seq (ExS.call_dst (d := 12)
       (fn := Gen.tg3json__parse_value) hargs rfl rfl hx) (ExS.seq_ret (ExS.ite (bc := true)
-        (evLnotI32 (r := 0) (by simp) (Or.inl rfl)) (truthy_boolVal true) (ExS.seq y1 y2)))))), hD⟩
+        (evLnotI32 (r := 0) (by simp) (Or.inl rfl)) (truthy_boolVal true) (ExS.seq y1 y2)))))), hD, fun _ => ?_⟩
+    have hmt8 : readAllocMeta m8 = readAllocMeta m7 := meta_of_eq (o8 _ fun h => (heM _ h).1 rfl)
+    rcases hwhy.of_fixed hfx6 with h | h | ⟨v, rest, h, h1, h2⟩
+    · exact Or.inl (hdocE _ h)
+    · exact Or.inr (Or.inl (low h (hmt9.trans hmt8)))
+    · by_cases hr : skipWs rest = []
+      · refine Or.inr (Or.inr ⟨v, by rw [hdocE _ h]; simp [hr], ?_⟩)
+        have hdlE : V0.dl = if dl = 0 then 256 else dl := by subst hV0; rfl
+        rw [← hdlE]; omega
+      · exact Or.inl (by rw [hdocE _ h]; simp [hr])
   -- accepted: trailing white space
   have hrl := parseValue_rest_lt hp
   obtain ⟨hs1, hk1, hk1e⟩ := rest_pos (s := []) hd hw3 (parseValue_isSuffix hp) hrl
@@ -561,10 +634,10 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
   have z4 : ∀ i, i ≠ 12 → l4 i = l3 i := fun i hi => by simp [l4, Locals.upd, hi]
   have z9 := (z4 9 (by omega)).trans y9
   have T7 : TreeCtx m7 pp pb sp ob inp V7 kr (d + len) oo f32 :=
-    ⟨hlex, Or.inl (by rw [herr, e6, hV0e]), hbz, by rw [hfix.2.2.2.2.2]; exact S6.pf, hcur,
+    ⟨hlex, Or.inl (by rw [herr, e6, hV0e]), hbz, by rw [hfix.2.2.2.2.2.1]; exact S6.pf, hcur,
       by unfold EndAt; rw [hfix.1]; exact S6.endp, hk1e, hd, hsp7, ⟨c1, hc1, by omega⟩, S6.pp_sp, S6.pb_sp,
       S6.ob_sp, S6.spM, S6.pp_ob, S6.pb_ob, S6.obM, hlit7, S6.l_pp, S6.l_pb, S6.l_sp, S6.l_ob⟩
-  obtain ⟨v8, m8, V8, x12, T8, e8, o8⟩ := ip_skip (st := .seq (.ite (.bin .ne none ipCUR ipEND)
+  obtain ⟨v8, m8, V8, x12, T8, _, e8, o8⟩ := ip_skip (st := .seq (.ite (.bin .ne none ipCUR ipEND)
     (.seq (ipErrSet ipCUR) (.seq (.call none 110 [.var 7]) (ipFree 0))) .skip) (ipFree 1)) T7 z9
   obtain ⟨hr1, hr2, hr3⟩ := wsPos_spec (inp := inp) (k := kr) hd hk1e
   rw [hs1] at hr1
@@ -609,33 +682,31 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
   · -- trailing garbage
     obtain ⟨m9, y1, E9, o9, A9⟩ := E8.set (e := ipCUR) (k := qr) t8 (fun x hx => (heM x hx).1) hcurE hpbl (by omega)
     have hob9 : m9 ob = m8 ob := o9 ob fun h => (heM ob h).2.2.1 rfl
-    obtain ⟨m10, y2, hD⟩ := fail l5 m8 m9 V8 v ids c1 t7 t9 t10
+    obtain ⟨m10, y2, hD, _⟩ := fail l5 m8 m9 V8 v ids c1 t7 t9 t10
       ((o9 pp fun h => (hEne pp h).1 rfl).trans S8.lex.1)
-      ⟨z8, (o9 sp fun h => (hEne sp h).2 rfl).trans hz8⟩ (A9 S8.lex.2.2.2.2.2.2.2.2) E9
+      ⟨z8, (o9 sp fun h => (hEne sp h).2 rfl).trans hz8⟩ (A9 S8.lex.2.2.2.2.2.2.2.2.1) E9
       (hval8.congr hob9 fun x hx => o9 x (hidn x hx).2.2.2.1) hfr (hob9.trans hob8) hcl hct
       (fun x a b c hM => by
         simp only [List.mem_append, List.mem_cons, not_or] at c
         rw [o9 x c.2.1]; exact g8 x a b (by simp [c]) hM)
     exact ⟨0, l5, m10, pre2 (ExS.seq_ret (ExS.ite (bc := true) (gcond hne hqr2) (truthy_boolVal true)
-      (ExS.seq y1 y2))), hD⟩
+      (ExS.seq y1 y2))), hD, fun _ => Or.inl (by
+        have : skipWs rest ≠ [] := by
+          rw [← hr1]; intro h
+          have := congrArg List.length h; rw [slice_len hd] at this; simp at this; omega
+        rw [hdocE _ hp]; simp [this])⟩
   -- success
   have hqe2 : qr = d + len := by omega
   have hrest : skipWs rest = [] := by rw [← hr1, slice_nil (by omega)]
   have hdoc : parseDocument f32 (valueSlice inp d (d + len)) = some v := by
-    have hq0 : skipWs (valueSlice inp d (d + len)) ≠ [] := by
-      rw [← hw1]; intro h
-      have := congrArg List.length h; rw [hslq] at this; simp at this; omega
-    unfold parseDocument
-    split
-    · rename_i h; exact absurd h hq0
-    · rw [← hw1, hp]; simp [hrest]
+    rw [hdocE _ hp]; simp [hrest]
   have y2 := ip_free (r := 1) t9 t10 S8.lex.1 hz8 hps hpM hsM
   refine ⟨1, l5, _, pre2 (ExS.seq (ExS.ite (bc := false) (gcond' hne hqr2) (truthy_boolVal false) ExS.skip) y2),
-    vfree_AllocInv_erase (vfree_AllocInv_erase S8.lex.2.2.2.2.2.2.2.2 hpM) hsM,
+    ⟨vfree_AllocInv_erase (vfree_AllocInv_erase S8.lex.2.2.2.2.2.2.2.2.1 hpM) hsM,
     E8.congr fun x hx => Mem.erase2_ne (hEne x hx).1 (hEne x hx).2,
     ⟨oblk, c1, hob, (Mem.erase2_ne opo oso).trans hob8, hcl.trans bl2, hct.trans bt2⟩,
     Or.inl ⟨rfl, v, ids, hdoc, hval8.congr (Mem.erase2_ne opo oso) fun x hx =>
-      Mem.erase2_ne (hidn x hx).1 (hidn x hx).2.1, fun x hx => ⟨(hfr x hx).1, ?_⟩, ?_⟩⟩
+      Mem.erase2_ne (hidn x hx).1 (hidn x hx).2.1, fun x hx => ⟨(hfr x hx).1, ?_⟩, ?_⟩⟩, fun h => by cases h⟩
   · rw [← g2 x (by simp only [List.mem_cons, not_or]; exact ⟨(hidn x hx).2.2.1, (hidn x hx).2.2.2.1⟩) (hfr x hx).1]
     exact (hidn x hx).2.2.2.2
   · refine Mem.erase2_same hpm hsm fun x a b c hM => ?_
@@ -677,7 +748,8 @@ theorem parse_impl_call (A : DocArgs m pb d len ob oo inp ev) {i : Nat} {args : 
       .int IntTy.i32 (if f32 then 1 else 0), .ptr ob oo, ev]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 111 args) .normal
         ⟨lc.upd i (.int IntTy.i32 r), m', false⟩ ∧
-      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 r := by
+      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 r ∧
+      (r = 0 → DocWhy m m' dl bud maxs maxstr inp.length (valueSlice inp d (d + len)) f32) := by
   obtain ⟨oblk, hob, hoo⟩ := A.hob
   obtain ⟨r, l', m', hx, hD⟩ := parse_impl_body (lc := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8]
     [.ptr pb d, .int IntTy.u64 len, .int IntTy.u64 dl, .int IntTy.u64 bud, .int IntTy.u64 maxs,
@@ -693,7 +765,8 @@ theorem parse_n_correct (A : DocArgs m pb d len ob oo inp ev) {i : Nat} {args : 
       .ptr ob oo, ev]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 113 args) .normal
         ⟨lc.upd i (.int IntTy.i32 r), m', false⟩ ∧
-      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) false r := by
+      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) false r ∧
+      (r = 0 → DocWhy m m' dl 0 0 0 inp.length (valueSlice inp d (d + len)) false) := by
   let fl := frameLocals [0, 1, 2, 3, 4] [.ptr pb d, .int IntTy.u64 len, .int IntTy.u64 dl, .ptr ob oo, ev]
   have z : EvE Gen.prog ⟨fl, m, false⟩ (.cast ⟨64, false⟩ (.const (.int ⟨32, true⟩ 0)))
       (.int IntTy.u64 0) := sbA_c64 _ 0 (by decide)
@@ -712,7 +785,8 @@ theorem parse_correct (A : DocArgs m pb d len ob oo inp ev) {i : Nat} {args : Li
       .ptr ob oo, ev]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 114 args) .normal
         ⟨lc.upd i (.int IntTy.i32 r), m', false⟩ ∧
-      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) false r := by
+      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) false r ∧
+      (r = 0 → DocWhy m m' dl 0 0 0 inp.length (valueSlice inp d (d + len)) false) := by
   have hd := A.hd
   have hil := A.hil
   let fl := frameLocals [0, 1, 2, 3, 4] [.ptr pb d, .ptr pb (d + len), .int IntTy.u64 dl, .ptr ob oo, ev]
@@ -754,7 +828,8 @@ theorem parse_n_opts_correct (A : DocArgs m pb d len ob oo inp ev) {i xb xo : Na
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pb d, .int IntTy.u64 len, .ptr xb xo, .ptr ob oo, ev]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 112 args) .normal
         ⟨lc.upd i (.int IntTy.i32 r), m', false⟩ ∧
-      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 r := by
+      DocPost m m' pb ob oo ev (valueSlice inp d (d + len)) f32 r ∧
+      (r = 0 → DocWhy m m' dl bud maxs maxstr inp.length (valueSlice inp d (d + len)) f32) := by
   have hl := f32'.1
   let fl := frameLocals [0, 1, 2, 3, 4] [.ptr pb d, .int IntTy.u64 len, .ptr xb xo, .ptr ob oo, ev]
   have ld : ∀ (l : Locals) (o v : Nat), l 2 = some (.ptr xb xo) → Fld xblk (xo + o) v →
@@ -779,6 +854,19 @@ theorem parse_n_opts_correct (A : DocArgs m pb d len ob oo inp ev) {i xb xo : Na
       (ExS.seq (ExS.set (ld fl 0 dl rfl f0)) (ExS.seq (ExS.set (ld l1 8 bud rfl f8))
         (ExS.seq (ExS.set (ld l2 16 maxs rfl f16)) (ExS.seq (ExS.set (ld l3 24 maxstr rfl f24))
           (ExS.set hpf)))))) (ExS.seq hy (ExS.ret (EvE.var (by simp))))), hD⟩
+
+/-- Acceptance: a valid document within the depth limit is parsed to its value
+    unless a resource runs out during the call. -/
+theorem DocPost.accept {m' : Mem} {r N : Nat} {src : Bytes} {v : Value}
+    (h : DocPost m m' pb ob oo ev src f32 r) (hw : r = 0 → DocWhy m m' dl bud maxs maxstr N src f32)
+    (hv : parseDocument f32 src = some v) (hd : v.height ≤ if dl = 0 then 256 else dl)
+    (hr : ¬ DocLow m m' bud maxs maxstr N) : r = 1 ∧ ∃ ids, ValAt m' ob oo v ids := by
+  rcases h.2.2.2 with ⟨h1, w, ids, h2, h3, _⟩ | ⟨h1, _⟩
+  · rw [hv] at h2; cases h2; exact ⟨h1, ids, h3⟩
+  · rcases hw h1 with h | h | ⟨w, h, h'⟩
+    · rw [hv] at h; cases h
+    · exact absurd h hr
+    · rw [hv] at h; cases h; omega
 
 end
 

@@ -37,6 +37,9 @@ structure PV where
   scap : Nat
   ucp : Nat
   pad : Nat
+  /-- Ghost (not in memory): `allocated` plus the allocator's remaining bytes
+      never exceeds this. -/
+  tot : Nat
 
 def PV.enc (V : PV) : Block :=
   encodeLE 8 V.cur ++ encodeLE 8 V.endp ++ encodeLE 8 V.err ++ encodeLE 8 V.dl ++
@@ -172,6 +175,59 @@ def AllocInv (m : Mem) : Prop :=
   ∃ nx rm, readAllocMeta m = some (nx, rm) ∧ nx ≤ 4294967295 ∧
     ∀ k, nx ≤ k → k ≠ allocMetaBlockId → m k = none
 
+/-- Accounting: what the parser counted as allocated came out of the
+    allocator's budget. -/
+def AccV (m : Mem) (V : PV) : Prop :=
+  ∀ nx rm, readAllocMeta m = some (nx, rm) → V.alloc + rm ≤ V.tot ∧ V.tot < 18446744073709551616
+
+def AllocV (m : Mem) (V : PV) : Prop := AllocInv m ∧ AccV m V
+
+theorem AllocV.congr {m m' : Mem} {V V' : PV} (h : AllocV m V) (hI : AllocInv m')
+    (hm : readAllocMeta m' = readAllocMeta m) (ha : V'.alloc = V.alloc := by rfl)
+    (ht : V'.tot = V.tot := by rfl) : AllocV m' V' :=
+  ⟨hI, fun nx rm h1 => by rw [ha, ht]; exact h.2 nx rm (hm ▸ h1)⟩
+
+/-- Size of the largest single request made for an input of `N` bytes. -/
+def reqMax (N : Nat) : Nat := 48 * N + 192
+
+/-- Some resource is used up for an input of `N` bytes: the allocator has
+    less than one largest request left (or no block ids), a request may exceed
+    `max_single_alloc`, the bytes taken from the allocator since the start
+    plus one largest request exceed `memory_budget`, or a string may exceed
+    `max_string_length`. -/
+def Low (m : Mem) (V : PV) (N : Nat) : Prop :=
+  ∃ nx rm, readAllocMeta m = some (nx, rm) ∧
+    (rm < reqMax N ∨ 4294967295 ≤ nx ∨ (V.maxs ≠ 0 ∧ V.maxs < reqMax N) ∨
+     (V.bud ≠ 0 ∧ V.bud + rm < V.tot + reqMax N) ∨ (V.maxstr ≠ 0 ∧ V.maxstr < N))
+
+theorem Low.congr {m m' : Mem} {V V' : PV} {N : Nat} (h : Low m V N)
+    (hm : readAllocMeta m' = readAllocMeta m) (h1 : V'.maxs = V.maxs := by rfl)
+    (h2 : V'.bud = V.bud := by rfl) (h3 : V'.maxstr = V.maxstr := by rfl)
+    (h4 : V'.tot = V.tot := by rfl) : Low m' V' N := by
+  obtain ⟨nx, rm, a, b⟩ := h
+  exact ⟨nx, rm, hm.trans a, by rw [h1, h2, h3, h4]; exact b⟩
+
+/-- A refused limit check or a failed allocation of `sz` bytes. -/
+theorem Low.of_alloc {m : Mem} {V : PV} {N nx rm sz : Nat} (ha : readAllocMeta m = some (nx, rm))
+    (hsz : sz ≤ reqMax N) (h : sz > rm ∨ 4294967295 ≤ nx) : Low m V N :=
+  ⟨nx, rm, ha, by omega⟩
+
+theorem Low.of_max {m : Mem} {V : PV} {N sz : Nat} (hA : AllocV m V) (hsz : sz ≤ reqMax N)
+    (h0 : V.maxs ≠ 0) (h : sz > V.maxs) : Low m V N := by
+  obtain ⟨⟨nx, rm, ha, _⟩, _⟩ := hA
+  exact ⟨nx, rm, ha, by omega⟩
+
+theorem Low.of_bud {m : Mem} {V : PV} {N sz : Nat} (hA : AllocV m V) (hsz : sz ≤ reqMax N)
+    (h0 : V.bud ≠ 0) (h : sz > V.bud ∨ V.alloc > V.bud - sz) : Low m V N := by
+  obtain ⟨⟨nx, rm, ha, _⟩, hB⟩ := hA
+  have := (hB nx rm ha).1
+  exact ⟨nx, rm, ha, by omega⟩
+
+theorem Low.of_str {m : Mem} {V : PV} {N : Nat} (hA : AllocV m V) (h0 : V.maxstr ≠ 0)
+    (h : V.maxstr < N) : Low m V N := by
+  obtain ⟨⟨nx, rm, ha, _⟩, hB⟩ := hA
+  exact ⟨nx, rm, ha, by omega⟩
+
 /-- The string scratch buffer of `V` holds `acc` (NUL-terminated), in a block
     distinct from the parser block `pp` and the input block `pb`. -/
 def BufAt (m : Mem) (pp pb : Nat) (V : PV) (acc : Bytes) : Prop :=
@@ -198,7 +254,7 @@ def NoNew (m m' : Mem) (ys : List Nat) : Prop :=
 def LexCtx (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) : Prop :=
   m pp = some V.enc ∧ V.WF ∧ m pb = some inp ∧ pp ≠ pb ∧
   pp ≠ allocMetaBlockId ∧ pb ≠ allocMetaBlockId ∧ pb < 4294967295 ∧
-  inp.length < 4294967296 ∧ AllocInv m
+  inp.length < 4294967296 ∧ AllocV m V
 
 /-- The parser's `end` slot is `ptr pb e`. -/
 def EndAt (V : PV) (pb e : Nat) : Prop := V.endp = ptrPack (.ptr pb e)

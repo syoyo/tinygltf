@@ -45,12 +45,12 @@ theorem sbA_loop (m : Mem) (needed : Nat) (hn : needed < 18446744073709551616) :
       lc 1 = some (.int IntTy.u64 needed) → lc 3 = some (.int IntTy.u64 nc) →
       ∃ nc', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__sbuf_reserve_loop0 .normal
           ⟨lc.upd 3 (.int IntTy.u64 nc'), m, false⟩ ∧ needed ≤ nc' ∧ nc ≤ nc' ∧
-          nc' < 18446744073709551616 := by
+          nc' < 18446744073709551616 ∧ nc' ≤ max nc (2 * needed) := by
   intro k
   induction k with
   | zero =>
     intro nc lc hk h0 hnc h1 h3
-    refine ⟨nc, ?_, by omega, Nat.le_refl _, hnc⟩
+    refine ⟨nc, ?_, by omega, Nat.le_refl _, hnc, by omega⟩
     rw [sbA_upd_self lc 3 _ h3, sbA_loop_eq]
     refine ExS.loop_brk (ExS.ite (bc := false) ?_ (truthy_boolVal false) ExS.brk)
     exact gcond' (aevLtU64 (EvE.var (s := ⟨lc, m, false⟩) (i := 3) h3)
@@ -60,14 +60,14 @@ theorem sbA_loop (m : Mem) (needed : Nat) (hn : needed < 18446744073709551616) :
     have hlt := aevLtU64 (EvE.var (s := ⟨lc, m, false⟩) (i := 3) h3)
       (EvE.var (s := ⟨lc, m, false⟩) (i := 1) h1) hnc hn
     by_cases hge : needed ≤ nc
-    · refine ⟨nc, ?_, hge, Nat.le_refl _, hnc⟩
+    · refine ⟨nc, ?_, hge, Nat.le_refl _, hnc, by omega⟩
       rw [sbA_upd_self lc 3 _ h3, sbA_loop_eq]
       exact ExS.loop_brk (ExS.ite (bc := false) (gcond' hlt (by omega)) (truthy_boolVal false)
         ExS.brk)
     · have hgt := aevGtU64 (EvE.var (s := ⟨lc, m, false⟩) (i := 3) h3) (sbA_evdiv _) hnc
         (by decide)
       by_cases hbig : nc > 9223372036854775807
-      · refine ⟨needed, ?_, Nat.le_refl _, by omega, hn⟩
+      · refine ⟨needed, ?_, Nat.le_refl _, by omega, hn, by omega⟩
         rw [sbA_loop_eq]
         refine ExS.loop_brk (ExS.ite (bc := true) (gcond hlt (by omega)) (truthy_boolVal true) ?_)
         refine ExS.seq_brk (ExS.ite (bc := true) (gcond hgt hbig) (truthy_boolVal true) ?_)
@@ -90,7 +90,7 @@ theorem sbA_loop (m : Mem) (needed : Nat) (hn : needed < 18446744073709551616) :
               (ExS.set hmul))
         obtain ⟨nc', hx, h1', h2', h3'⟩ := ih (nc * 2) (lc.upd 3 (.int IntTy.u64 (nc * 2)))
           (by omega) (by omega) (by omega) (by simp [Locals.upd, h1]) (by simp [Locals.upd])
-        refine ⟨nc', ?_, h1', by omega, h3'⟩
+        refine ⟨nc', ?_, h1', by omega, h3'.1, by have := h3'.2; omega⟩
         rw [sbA_loop_eq]
         refine ExS.loop_next hbody (Or.inl rfl) ExS.skip ?_
         rw [← sbA_loop_eq]
@@ -176,11 +176,11 @@ def sbA_RPost (m m' : Mem) (pp pb : Nat) (inp : Bytes) (V V' : PV) (acc : Bytes)
     (needed r : Nat) : Prop :=
   LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc ∧ BufOnly V V' ∧ V'.slen = V.slen ∧
   Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧
-  (r = 0 ∨ (r = 1 ∧ needed ≤ V'.scap)) ∧ BufFresh m m' V V'
+  ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ needed ≤ V'.scap)) ∧ BufFresh m m' V V'
 
 theorem sbA_RPost_refl {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes}
     {needed r : Nat} (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hr : r = 0 ∨ (r = 1 ∧ needed ≤ V.scap)) : sbA_RPost m m pp pb inp V V acc needed r :=
+    (hr : (r = 0 ∧ Low m V inp.length) ∨ (r = 1 ∧ needed ≤ V.scap)) : sbA_RPost m m pp pb inp V V acc needed r :=
   ⟨hC, hB, rfl, rfl, fun _ _ _ _ => rfl, fun _ h _ _ => h, hr, fun x hx h => absurd hx h, fun x hx h => absurd hx h⟩
 
 def sbA_Vn (V : PV) (a nx nc : Nat) : PV :=
@@ -231,7 +231,8 @@ theorem sbA_rpost_succ {m m3 : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : 
     (hnbt : List.take (acc.length + 1) nb = acc ++ [0])
     (h3al : readAllocMeta m3 = some (nx + 1, rm))
     (h3o : ∀ x, x ≠ nx → x ≠ allocMetaBlockId → x ∉ sbId V → m3 x = m x)
-    (h3old : ∀ x ∈ sbId V, x ≠ nx → m3 x = none) :
+    (h3old : ∀ x ∈ sbId V, x ≠ nx → m3 x = none)
+    (hacc : a + rm ≤ V.tot ∧ V.tot < 18446744073709551616) :
     sbA_RPost m (m3.upd pp (sbA_Vn V a nx nc).enc) pp pb inp V (sbA_Vn V a nx nc) acc
       needed 1 := by
   obtain ⟨hpp, hW, hpbm, hppb, hppM, hpbM, hpbl, hinl, hAI⟩ := hC
@@ -253,7 +254,8 @@ theorem sbA_rpost_succ {m m3 : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : 
   · exact ⟨w1, w2, w3, w4, w5, w6, w7, ha, w9, ptrPack_lt2 hnx (by decide), w11, hnc, w13, w14⟩
   · simp only [Mem.upd, if_neg (fun h : pb = pp => hppb h.symm)]
     rw [h3o pb (by omega) hpbM hpbS]; exact hpbm
-  · refine ⟨nx + 1, rm, by rw [readAllocMeta_upd hppM]; exact h3al, by omega, fun k hk hkM => ?_⟩
+  · refine ⟨⟨nx + 1, rm, by rw [readAllocMeta_upd hppM]; exact h3al, by omega, fun k hk hkM => ?_⟩,
+      fun a1 r1 h1 => by rw [readAllocMeta_upd hppM, h3al] at h1; cases h1; exact hacc⟩
     simp only [Mem.upd, if_neg (show k ≠ pp by omega)]
     by_cases hkS : k ∈ sbId V
     · exfalso; have h1 := hlive k hkS; have := hlt k h1.1 hkM; omega
@@ -285,16 +287,18 @@ theorem sbA_tail (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (a
     (needed nc : Nat) (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
     (h0 : lc 0 = some (.ptr pp 0)) (h3 : lc 3 = some (.int IntTy.u64 nc))
     (h4 : lc 4 = some (.int IntTy.u64 (nc - V.scap)))
-    (hnc : nc < 18446744073709551616) (hsc : V.scap < nc) (hneed : needed ≤ nc) :
+    (hnc : nc < 18446744073709551616) (hsc : V.scap < nc) (hneed : needed ≤ nc)
+    (hrq : nc ≤ reqMax inp.length) :
     ∃ r lc' m' V', ExS Gen.prog ⟨lc, m, false⟩ sbA_rtail (.ret (some (.int IntTy.i32 r)))
       ⟨lc', m', false⟩ ∧ sbA_RPost m m' pp pb inp V V' acc needed r := by
   have hC' := hC
-  obtain ⟨hpp, hW, hpbm, hppb, hppM, hpbM, hpbl, hinl, nx, rm, hal, hnxle, hfr⟩ := hC'
+  obtain ⟨hpp, hW, hpbm, hppb, hppM, hpbM, hpbl, hinl, ⟨nx, rm, hal, hnxle, hfr⟩, hAc⟩ := hC'
+  obtain ⟨hAc1, hAc2⟩ := hAc nx rm hal
   have hstep := allocStep_meta (size := nc) hal hfr
   by_cases hf : nc > rm ∨ 4294967295 ≤ nx
   · rw [if_pos hf] at hstep
     have ha := exs_alloc_dst (d := 2) (EvE.var (s := ⟨lc, m, false⟩) (i := 3) h3) hstep
-    refine ⟨0, lc.upd 2 .null, m, V, ?_, sbA_RPost_refl hC hB (Or.inl rfl)⟩
+    refine ⟨0, lc.upd 2 .null, m, V, ?_, sbA_RPost_refl hC hB (Or.inl ⟨rfl, Low.of_alloc hal hrq hf⟩)⟩
     unfold sbA_rtail
     exact ExS.seq ha (sbA_gret (evLnotNull (EvE.var (by simp [Locals.upd]))))
   · rw [if_neg hf] at hstep
@@ -339,6 +343,7 @@ theorem sbA_tail (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (a
         hneed (nb := [] ++ List.replicate (nc - 0) 0) (by simpa using hm1nx) (by simp)
         (sbA_nbt [] nc (by simp; omega)) hm1al (fun x hx hxM _ => hm1o x hx hxM)
         (fun x hx => by simp [sbId, hsb0] at hx)
+        ⟨by rw [Nat.mod_eq_of_lt (by omega)]; omega, hAc2⟩
     · have hmsb' := hmsb
       have hsbnx : sb ≠ nx := by intro e; rw [e, hmnx] at hmsb'; cases hmsb'
       have hm1sb : m1 sb = some sblk := by rw [hm1o sb hsbnx hsbM]; exact hmsb
@@ -382,6 +387,7 @@ theorem sbA_tail (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (a
       refine ⟨1, l2, _, sbA_Vn V ((V.alloc + (nc - V.scap)) % 18446744073709551616) nx nc, ExS.seq hhh (ExS.seq hG3 (ExS.seq hMC (ExS.seq hFR hST))), ?_⟩
       refine sbA_rpost_succ hC (Or.inr ⟨sb, sblk, hsbuf, hsblt, hmsb, hsbpp, hsbpb, hsbM, hsbl, hsll,
         htk⟩) hfr hnx hnc (Nat.mod_lt _ (by decide)) hneed (rm := rm - nc) ?_ hnbl ?_ ?_ ?_ ?_
+        ⟨by rw [Nat.mod_eq_of_lt (by omega)]; omega, hAc2⟩
       · simp [Mem.erase, Mem.upd, hsbnx.symm]
       · rw [← hnb]; exact sbA_nbt acc nc (by omega)
       · rw [sbA_meta_erase hsbM, readAllocMeta_upd hnxM, hm1al]
@@ -397,11 +403,13 @@ theorem sbA_tail (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (a
 
 theorem sbA_reserve_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV)
     (acc : Bytes) (needed : Nat) (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hn : W64 needed) (h0 : lc 0 = some (.ptr pp 0)) (h1 : lc 1 = some (.int IntTy.u64 needed)) :
+    (hnN : needed ≤ inp.length + 5) (h0 : lc 0 = some (.ptr pp 0)) (h1 : lc 1 = some (.int IntTy.u64 needed)) :
     ∃ r lc' m' V', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__sbuf_reserve.body
       (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ ∧ sbA_RPost m m' pp pb inp V V' acc needed r := by
   have hW := hC.2.1
   have hpp := hC.1
+  have hAV := hC.2.2.2.2.2.2.2.2
+  have hn : needed < 18446744073709551616 := by have := hC.2.2.2.2.2.2.2.1; omega
   have wsc : V.scap < 18446744073709551616 := hW.2.2.2.2.2.2.2.2.2.2.2.1
   have wmx : V.maxs < 18446744073709551616 := hW.2.2.2.2.2.1
   have wbd : V.bud < 18446744073709551616 := hW.2.2.2.2.1
@@ -429,11 +437,14 @@ theorem sbA_reserve_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V 
   have hnc0l : nc0 < 18446744073709551616 := by subst hnc0; split <;> omega
   have hnc0s : V.scap ≤ nc0 := by subst hnc0; split <;> omega
   have hs3 := ExS.set (i := 3) hcond
-  obtain ⟨nc, hlp, hneed, hle0, hnc⟩ := sbA_loop m needed hn (needed - nc0) nc0
+  obtain ⟨nc, hlp, hneed, hle0, hnc, hncq⟩ := sbA_loop m needed hn (needed - nc0) nc0
     (lc.upd 3 (.int IntTy.u64 nc0)) (Nat.le_refl _) hnc0p hnc0l (by simp [Locals.upd, h1])
     (by simp [Locals.upd])
   rw [Locals.upd_upd_same] at hlp
   have hsc : V.scap < nc := by omega
+  have hrq : nc ≤ reqMax inp.length := by
+    have : nc0 ≤ needed + 8 := by rw [← hnc0]; split <;> omega
+    unfold reqMax; omega
   have k0 : (lc.upd 3 (.int IntTy.u64 nc)) 0 = some (.ptr pp 0) := by simp [Locals.upd, h0]
   have hs4 := ExS.set (i := 4) (aevSubU64 (EvE.var (s := ⟨lc.upd 3 (.int IntTy.u64 nc), m, false⟩)
     (i := 3) (by simp [Locals.upd])) (sbA_ld k0 hpp (PV.fld_scap hW)) hnc wsc (by omega))
@@ -461,20 +472,29 @@ theorem sbA_reserve_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V 
     have hg2 := evLandU64 (sbA_ld (rr := false) j0 hpp (PV.fld_bud hW)) (sbA_lor
       (aevGtU64 (EvE.var (s := ⟨l5, m, false⟩) (i := 4) j4) (sbA_ld j0 hpp (PV.fld_bud hW)) hdl wbd)
       (aevGtU64 (sbA_ld j0 hpp (PV.fld_alloc hW)) hsub wal hw))
-    generalize (decide (V.bud ≠ 0) && (decide (nc - V.scap > V.bud) || decide (V.alloc > _))) = b2
+    generalize hb2 : (decide (V.bud ≠ 0) && (decide (nc - V.scap > V.bud) || decide (V.alloc > _))) = b2
       at hg2
     cases b2
     · obtain ⟨r, lc', m', V', hx, hpost⟩ := sbA_tail l5 m pp pb inp V acc needed nc hC hB j0 j3 j4
-        hnc hsc hneed
+        hnc hsc hneed hrq
       exact ⟨r, lc', m', V', pre _ _ _ (sbA_gskip hg1 (sbA_gskip hg2 hx)), hpost⟩
     · exact ⟨0, l5, m, V, pre _ _ _ (sbA_gskip hg1 (sbA_gret hg2)),
-        sbA_RPost_refl hC hB (Or.inl rfl)⟩
+        sbA_RPost_refl hC hB (Or.inl ⟨rfl, by
+          simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hb2
+          refine Low.of_bud hAV (sz := nc - V.scap) (by omega) hb2.1 ?_
+          rcases hb2.2 with h | h
+          · exact Or.inl h
+          · by_cases hc : nc - V.scap ≤ V.bud
+            · rw [if_pos hc] at h; exact Or.inr h
+            · exact Or.inl (by omega)⟩)⟩
   · rw [hb1] at hg1
-    exact ⟨0, l5, m, V, pre _ _ _ (sbA_gret hg1), sbA_RPost_refl hC hB (Or.inl rfl)⟩
+    exact ⟨0, l5, m, V, pre _ _ _ (sbA_gret hg1), sbA_RPost_refl hC hB (Or.inl ⟨rfl, by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hb1
+      exact Low.of_max hAV hrq hb1.1 hb1.2⟩)⟩
 
 theorem sbA_reserve_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (needed : Nat)
-    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hn : W64 needed)
+    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hn : needed ≤ inp.length + 5)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .int IntTy.u64 needed]) :
     ∃ r m' V', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 75 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧ sbA_RPost m m' pp pb inp V V' acc needed r := by
@@ -485,13 +505,13 @@ theorem sbA_reserve_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
 
 theorem sbuf_reserve_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (needed : Nat)
-    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hn : W64 needed)
+    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hn : needed ≤ inp.length + 5)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .int IntTy.u64 needed]) :
     ∃ r m' V', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 75 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc ∧ BufOnly V V' ∧ V'.slen = V.slen ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ needed ≤ V'.scap)) := by
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ needed ≤ V'.scap)) := by
   obtain ⟨r, m', V', hx, h1, h2, h3, h4, h5, h6, h7, h8⟩ :=
     sbA_reserve_call lc m d args pp pb inp V acc needed hC hB hn hargs
   exact ⟨r, m', V', hx, h1, h2, h3, h4, h5, h6, h8, h7⟩
@@ -565,12 +585,17 @@ theorem sbA_AI_upd {m : Mem} {b : Nat} {blk : Block} (h : AllocInv m) (hb : (m b
   have hkb : k ≠ b := by intro e; subst e; rw [hfr k hk hkM] at hb; simp at hb
   simp only [Mem.upd, if_neg hkb]; exact hfr k hk hkM
 
+theorem sbA_AV_upd {m : Mem} {b : Nat} {blk : Block} {V V' : PV} (h : AllocV m V)
+    (hb : (m b).isSome) (hbM : b ≠ allocMetaBlockId) (ha : V'.alloc = V.alloc := by rfl)
+    (ht : V'.tot = V.tot := by rfl) : AllocV (m.upd b blk) V' :=
+  h.congr (sbA_AI_upd h.1 hb hbM) (readAllocMeta_upd hbM) ha ht
+
 theorem sbA_BufOnly_slen {V V1 : PV} (h : BufOnly V V1) (x : Nat) :
     BufOnly V { V1 with slen := x } := by
   cases V; cases V1
   simp only [BufOnly, PV.mk.injEq] at h ⊢
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14⟩ := h
-  subst h1 h2 h3 h4 h5 h6 h7 h9 h13 h14
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩ := h
+  subst h1 h2 h3 h4 h5 h6 h7 h9 h13 h14 h15
   simp
 
 theorem sbA_take_splice (acc bs : Bytes) (blk : Block) (htk : List.take (acc.length + 1) blk = acc ++ [0])
@@ -618,7 +643,7 @@ theorem sbA_wpost {m m1 : Mem} {pp pb : Nat} {inp : Bytes} {V V1 : PV} {acc bs :
   refine ⟨⟨by simp [Mem.upd, hsbpp.symm], hW', ?_, hppb, hppM, hpbM, hpbl, hinl, ?_⟩, ?_,
     sbA_BufOnly_slen hBO _, ?_, ?_, ?_, ?_⟩
   · simp [Mem.upd, hsbpb.symm, hppb.symm, hpbm]
-  · exact sbA_AI_upd (sbA_AI_upd hAI (by simp [hpp]) hppM) (by simp [Mem.upd, hsbpp, hm1sb]) hsbM
+  · exact sbA_AV_upd (V := V1) (sbA_AV_upd hAI (by simp [hpp]) hppM) (by simp [Mem.upd, hsbpp, hm1sb]) hsbM
   · refine Or.inr ⟨sb, splice blk acc.length (bs ++ [0]), hsbuf, hsblt, by simp [Mem.upd], hsbpp,
       hsbpb, hsbM, by rw [splice_length _ _ _ hl3, hbl], by simp, sbA_take_splice acc bs blk htk
       (by omega)⟩
@@ -670,17 +695,18 @@ theorem sbA_needArgs {lc : Locals} {m : Mem} {pp j k : Nat} {V : PV} (hW : V.WF)
 
 theorem sbA_append_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes)
     (s len : Nat) (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hs : s + len ≤ inp.length) (hov : acc.length + len + 1 < 18446744073709551616)
+    (hs : s + len ≤ inp.length) (hov : acc.length + len ≤ inp.length)
     (h0 : lc 0 = some (.ptr pp 0)) (h1 : lc 1 = some (.ptr pb s))
     (h2 : lc 2 = some (.int IntTy.u64 len)) :
     ∃ r lc' m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__sbuf_append.body
         (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ List.take len (List.drop s inp))) := by
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ List.take len (List.drop s inp))) := by
   have hpp := hC.1
   have hW := hC.2.1
   have hsl := sbA_slen hB
+  have hinl := hC.2.2.2.2.2.2.2.1
   rw [sbA_app_eq]
   have heq := EvE.bin (op := .eq) (t := some ⟨64, false⟩) (EvE.var (s := ⟨lc, m, false⟩) (i := 2) h2)
     (sbA_c64 _ 0 (by decide)) (evalBin_eq_u64_lit len 0 (by omega) (by decide))
@@ -693,16 +719,16 @@ theorem sbA_append_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V :
   have hargs := sbA_needArgs hW hpp h0 h2 (by omega)
   rw [hsl] at hargs
   obtain ⟨r1, m1, V1, hx, hR⟩ := sbA_reserve_call lc m 3 _ pp pb inp V acc (acc.length + len + 1)
-    hC hB (by unfold W64; omega) hargs
+    hC hB (by omega) hargs
   have hR' := hR
   obtain ⟨hC1, hB1, hBO1, hsl1, hK1, hNN1, hr1, hX1⟩ := hR'
   have k0 : (lc.upd 3 (.int IntTy.i32 r1)) 0 = some (.ptr pp 0) := by simp [Locals.upd, h0]
   have k1 : (lc.upd 3 (.int IntTy.i32 r1)) 1 = some (.ptr pb s) := by simp [Locals.upd, h1]
   have k2 : (lc.upd 3 (.int IntTy.i32 r1)) 2 = some (.int IntTy.u64 len) := by simp [Locals.upd, h2]
   have k3 : (lc.upd 3 (.int IntTy.i32 r1)) 3 = some (.int IntTy.i32 r1) := by simp [Locals.upd]
-  rcases hr1 with rfl | ⟨rfl, hneed⟩
+  rcases hr1 with ⟨rfl, hlow⟩ | ⟨rfl, hneed⟩
   · exact ⟨0, _, m1, V1, acc, ExS.seq g0 (ExS.seq hx (sbA_gret (EvE.un (EvE.var k3) rfl))),
-      hC1, hB1, hBO1, hK1, hNN1, hX1, Or.inl rfl⟩
+      hC1, hB1, hBO1, hK1, hNN1, hX1, Or.inl ⟨rfl, hlow⟩⟩
   rcases hB1 with ⟨-, -, hsc0, -⟩ | ⟨sb, blk, hsbuf, hsblt, hm1sb, hsbpp, hsbpb, hsbM, hbl, hsl1',
     htk⟩
   · exfalso; omega
@@ -742,13 +768,13 @@ theorem sbA_append_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V :
 theorem sbuf_append_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (s len : Nat)
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hs : s + len ≤ inp.length) (hov : acc.length + len + 1 < 18446744073709551616)
+    (hs : s + len ≤ inp.length) (hov : acc.length + len ≤ inp.length)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .ptr pb s, .int IntTy.u64 len]) :
     ∃ r m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 76 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ List.take len (List.drop s inp))) := by
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ List.take len (List.drop s inp))) := by
   obtain ⟨r, lc', m', V', acc', hx, hp⟩ := sbA_append_body
     (frameLocals [0, 1, 2] [.ptr pp 0, .ptr pb s, .int IntTy.u64 len]) m pp pb inp V acc s len
     hC hB hs hov rfl rfl rfl
@@ -829,7 +855,7 @@ theorem sbA_opt_ev (lc : Locals) (m1 : Mem) (pp sb : Nat) (V : PV) (blk : Block)
 
 theorem sbA_put_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes)
     (b0 b1 b2 b3 n : Nat) (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hn1 : 1 ≤ n) (hn4 : n ≤ 4) (hov : acc.length + 5 < 18446744073709551616)
+    (hn1 : 1 ≤ n) (hn4 : n ≤ 4) (hov : acc.length ≤ inp.length)
     (h0 : lc 0 = some (.ptr pp 0)) (h1 : lc 1 = some (.int IntTy.u32 b0))
     (h2 : lc 2 = some (.int IntTy.u32 b1)) (h3 : lc 3 = some (.int IntTy.u32 b2))
     (h4 : lc 4 = some (.int IntTy.u32 b3)) (h5 : lc 5 = some (.int IntTy.u64 n)) :
@@ -837,16 +863,17 @@ theorem sbA_put_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV
         (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ List.take n
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ List.take n
         [UInt8.ofNat b0, UInt8.ofNat b1, UInt8.ofNat b2, UInt8.ofNat b3])) := by
   have hpp := hC.1
   have hW := hC.2.1
   have hsl := sbA_slen hB
+  have hinl := hC.2.2.2.2.2.2.2.1
   rw [sbA_put_eq]
   have hargs := sbA_needArgs hW hpp h0 h5 (by omega)
   rw [hsl] at hargs
   obtain ⟨r1, m1, V1, hx, hR⟩ := sbA_reserve_call lc m 6 _ pp pb inp V acc (acc.length + n + 1)
-    hC hB (by unfold W64; omega) hargs
+    hC hB (by omega) hargs
   have hR' := hR
   obtain ⟨hC1, hB1, hBO1, hsl1, hK1, hNN1, hr1, hX1⟩ := hR'
   generalize hl6 : lc.upd 6 (.int IntTy.i32 r1) = l6 at hx
@@ -857,9 +884,9 @@ theorem sbA_put_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV
   have k4 : l6 4 = some (.int IntTy.u32 b3) := by subst hl6; simp [Locals.upd, h4]
   have k5 : l6 5 = some (.int IntTy.u64 n) := by subst hl6; simp [Locals.upd, h5]
   have k6 : l6 6 = some (.int IntTy.i32 r1) := by subst hl6; simp [Locals.upd]
-  rcases hr1 with rfl | ⟨rfl, hneed⟩
+  rcases hr1 with ⟨rfl, hlow⟩ | ⟨rfl, hneed⟩
   · exact ⟨0, _, m1, V1, acc, ExS.seq hx (sbA_gret (EvE.un (EvE.var k6) rfl)),
-      hC1, hB1, hBO1, hK1, hNN1, hX1, Or.inl rfl⟩
+      hC1, hB1, hBO1, hK1, hNN1, hX1, Or.inl ⟨rfl, hlow⟩⟩
   rcases hB1 with ⟨-, -, hsc0, -⟩ | ⟨sb, blk, hsbuf, hsblt, hm1sb, hsbpp, hsbpb, hsbM, hbl, hsl1',
     htk⟩
   · exfalso; omega
@@ -905,7 +932,7 @@ theorem sbA_put_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV
 theorem sbuf_put_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (b0 b1 b2 b3 n : Nat)
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hn1 : 1 ≤ n) (hn4 : n ≤ 4) (hov : acc.length + 5 < 18446744073709551616)
+    (hn1 : 1 ≤ n) (hn4 : n ≤ 4) (hov : acc.length ≤ inp.length)
     (h0 : b0 < 4294967296) (h1 : b1 < 4294967296) (h2 : b2 < 4294967296) (h3 : b3 < 4294967296)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args
       [.ptr pp 0, .int IntTy.u32 b0, .int IntTy.u32 b1, .int IntTy.u32 b2, .int IntTy.u32 b3,
@@ -914,7 +941,7 @@ theorem sbuf_put_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ List.take n
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ List.take n
         [UInt8.ofNat b0, UInt8.ofNat b1, UInt8.ofNat b2, UInt8.ofNat b3])) := by
   obtain ⟨r, lc', m', V', acc', hx, hp⟩ := sbA_put_body
     (frameLocals [0, 1, 2, 3, 4, 5] [.ptr pp 0, .int IntTy.u32 b0, .int IntTy.u32 b1,
@@ -980,25 +1007,25 @@ theorem sbA_u0_ev {s : State} : EvE Gen.prog s sbA_u0 (.int IntTy.u32 0) :=
 
 theorem sbA_utf8_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes)
     (cp : Nat) (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hcp : cp ≤ 0x10FFFF) (hov : acc.length + 5 < 18446744073709551616)
+    (hcp : cp ≤ 0x10FFFF) (hov : acc.length ≤ inp.length)
     (h0 : lc 0 = some (.ptr pp 0)) (h1 : lc 1 = some (.int IntTy.u32 cp)) :
     ∃ r lc' m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__sbuf_utf8.body
         (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ utf8Encode cp)) := by
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ utf8Encode cp)) := by
   rw [sbA_utf8_eq]
   have hcp' : cp < 4294967296 := by omega
   have fin : ∀ (c : Stmt) (bs : List UInt8), bs = utf8Encode cp →
       (∃ r m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ c .normal ⟨lc.upd 2 (.int IntTy.i32 r), m', false⟩ ∧
         LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
         Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-        (r = 0 ∨ (r = 1 ∧ acc' = acc ++ bs))) →
+        ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ bs))) →
       ∃ r lc' m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ (.seq c (.ret (some (.var 2))))
         (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ ∧
         LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
         Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-        (r = 0 ∨ (r = 1 ∧ acc' = acc ++ utf8Encode cp)) := by
+        ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ utf8Encode cp)) := by
     intro c bs hbs ⟨r, m', V', acc', hx, a1, a2, a3, a4, a5, a7, a6⟩
     exact ⟨r, _, m', V', acc', ExS.seq hx (ExS.ret (EvE.var (by simp [Locals.upd]))),
       a1, a2, a3, a4, a5, a7, hbs ▸ a6⟩
@@ -1073,13 +1100,13 @@ theorem sbA_utf8_body (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : P
 theorem sbuf_utf8_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (cp : Nat)
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
-    (hcp : cp ≤ 0x10FFFF) (hov : acc.length + 5 < 18446744073709551616)
+    (hcp : cp ≤ 0x10FFFF) (hov : acc.length ≤ inp.length)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .int IntTy.u32 cp]) :
     ∃ r m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 78 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ utf8Encode cp)) := by
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ utf8Encode cp)) := by
   obtain ⟨r, lc', m', V', acc', hx, hp⟩ := sbA_utf8_body
     (frameLocals [0, 1] [.ptr pp 0, .int IntTy.u32 cp]) m pp pb inp V acc cp hC hB hcp hov rfl rfl
   exact ⟨r, m', V', acc', ExS.call_dst (fn := Gen.tg3json__sbuf_utf8) hargs rfl rfl hx, hp⟩

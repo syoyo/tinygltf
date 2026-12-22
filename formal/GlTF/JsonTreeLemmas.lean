@@ -741,4 +741,44 @@ theorem parseDocument_spec (f32 : Bool) (input : Bytes) (v : Value) :
           subst hrest
           exact False.elim (ht hws)
 
+/-! ## Nesting height -/
+
+mutual
+/-- Container levels below a value: how much deeper than the value itself its
+    recursive descent goes (0 for scalars and empty containers). -/
+def Value.height : Value → Nat
+  | .array vs => heightVals vs
+  | .object es => heightEntries es
+  | _ => 0
+def heightVals : List Value → Nat
+  | [] => 0
+  | v :: vs => max (v.height + 1) (heightVals vs)
+def heightEntries : List (Bytes × Value) → Nat
+  | [] => 0
+  | (_, v) :: es => max (v.height + 1) (heightEntries es)
+end
+
+theorem height_array {vs : List Value} {v : Value} (h : v ∈ vs) :
+    v.height + 1 ≤ (Value.array vs).height := by
+  rw [Value.height]
+  induction vs with
+  | nil => simp at h
+  | cons w vs ih =>
+    rw [heightVals]
+    rcases List.mem_cons.mp h with rfl | h
+    · omega
+    · have := ih h; omega
+
+theorem height_object {es : List (Bytes × Value)} {x : Bytes × Value} (h : x ∈ es) :
+    x.2.height + 1 ≤ (Value.object es).height := by
+  rw [Value.height]
+  induction es with
+  | nil => simp at h
+  | cons w es ih =>
+    obtain ⟨k, v⟩ := w
+    rw [heightEntries]
+    rcases List.mem_cons.mp h with rfl | h
+    · dsimp only; omega
+    · have := ih h; omega
+
 end GlTF.Json

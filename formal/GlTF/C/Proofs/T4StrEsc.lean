@@ -501,18 +501,21 @@ def EscPost (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (k e r 
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
       CurAt V' pb k' ∧ k ≤ k' ∧ k' < e ∧
       (escDecode (List.drop k (List.take e inp)) = none → r = 0) ∧
-      (r = 0 ∨ (r = 1 ∧ ∃ out, escDecode (List.drop k (List.take e inp)) =
+      ((r = 0 ∧ (escDecode (List.drop k (List.take e inp)) = none ∨ Low m' V' inp.length)) ∨
+       (r = 1 ∧ ∃ out, escDecode (List.drop k (List.take e inp)) =
           some (out, List.drop (k' + 1) (List.take e inp)) ∧ acc' = acc ++ out ∧
           out.length ≤ k' + 1 - k))
 
 theorem esc_frame {m : Mem} {pp pb : Nat} {inp : Bytes} {V W : PV} {acc : Bytes} (xs : List Nat)
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hW : W.WF)
-    (h1 : W.sbuf = V.sbuf) (h2 : W.slen = V.slen) (h3 : W.scap = V.scap) :
+    (h1 : W.sbuf = V.sbuf) (h2 : W.slen = V.slen) (h3 : W.scap = V.scap)
+    (h4 : W.alloc = V.alloc) (h5 : W.tot = V.tot) :
     LexCtx (m.upd pp W.enc) pp pb inp W ∧ BufAt (m.upd pp W.enc) pp pb W acc ∧
       Keep m (m.upd pp W.enc) (pp :: xs) ∧ NoNew m (m.upd pp W.enc) [] := by
-  obtain ⟨hpp, hV, hpb, hne, hpm, hbm, hpbl, hil, nx, rm, hal, hnx, hfr⟩ := hC
+  obtain ⟨hpp, hV, hpb, hne, hpm, hbm, hpbl, hil, ⟨nx, rm, hal, hnx, hfr⟩, hAc⟩ := hC
   refine ⟨⟨by simp, hW, by rw [Mem.upd_ne _ _ (Ne.symm hne)]; exact hpb, hne, hpm, hbm, hpbl,
-    hil, nx, rm, by rw [readAllocMeta_upd hpm]; exact hal, hnx, ?_⟩, ?_, ?_, ?_⟩
+    hil, ⟨nx, rm, by rw [readAllocMeta_upd hpm]; exact hal, hnx, ?_⟩,
+    fun a r h => by rw [h4, h5]; exact hAc a r (by rwa [readAllocMeta_upd hpm] at h)⟩, ?_, ?_, ?_⟩
   · intro x hx hxm
     have hxp : x ≠ pp := by intro h; subst h; have := hfr x hx hxm; rw [hpp] at this; cases this
     rw [Mem.upd_ne _ _ hxp]; exact hfr x hx hxm
@@ -532,36 +535,38 @@ theorem esc_sbId_eq {V W : PV} (h : W.sbuf = V.sbuf) : sbId W = sbId V := by
 
 theorem esc_fail {m : Mem} {pp pb : Nat} {inp : Bytes} {V W : PV} {acc : Bytes} {k e : Nat}
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hW : W.WF)
-    (hEO : EscOnly V W) (h1 : W.sbuf = V.sbuf) (h2 : W.slen = V.slen) (h3 : W.scap = V.scap)
-    (hcur : CurAt W pb k) (hk : k < e) :
+    (hEO : EscOnly V W) (h1 : W.sbuf = V.sbuf) (h2 : W.slen = V.slen) (h3 : W.scap = V.scap) (h4 : W.alloc = V.alloc) (h5 : W.tot = V.tot)
+    (hcur : CurAt W pb k) (hk : k < e)
+    (hbad : escDecode (List.drop k (List.take e inp)) = none) :
     EscPost m pp pb inp V acc k e 0 (m.upd pp W.enc) := by
-  obtain ⟨A, B, C, D⟩ := esc_frame (sbId V) hC hB hW h1 h2 h3
+  obtain ⟨A, B, C, D⟩ := esc_frame (sbId V) hC hB hW h1 h2 h3 h4 h5
   have hsb := esc_sbId_eq h1
-  refine ⟨W, acc, k, A, B, hEO, C, ?_, ?_, hcur, Nat.le_refl _, hk, fun _ => rfl, Or.inl rfl⟩
+  refine ⟨W, acc, k, A, B, hEO, C, ?_, ?_, hcur, Nat.le_refl _, hk, fun _ => rfl, Or.inl ⟨rfl, Or.inl hbad⟩⟩
   · intro x hx hxm _; exact D x hx hxm (by simp)
   · refine ⟨fun x hx hx' => ?_, fun x hx hx' => ?_⟩
     · rw [hsb] at hx; exact absurd hx hx'
     · rw [hsb] at hx'; exact absurd hx hx'
 
 theorem esc_fail0 {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k e : Nat}
-    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hcur : CurAt V pb k) (hk : k < e) :
+    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hcur : CurAt V pb k) (hk : k < e)
+    (hbad : escDecode (List.drop k (List.take e inp)) = none) :
     EscPost m pp pb inp V acc k e 0 m := by
-  have := esc_fail (W := V) hC hB hC.2.1 (by cases V; rfl) rfl rfl rfl hcur hk
+  have := esc_fail (W := V) hC hB hC.2.1 (by cases V; rfl) rfl rfl rfl rfl rfl hcur hk hbad
   rwa [Mem.upd_same_val _ _ _ hC.1] at this
 
 theorem esc_succ {m m' : Mem} {pp pb : Nat} {inp : Bytes} {V W V' : PV} {acc acc' out : Bytes}
     {k k' e r : Nat}
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hW : W.WF)
-    (hEO : EscOnly V W) (h1 : W.sbuf = V.sbuf) (h2 : W.slen = V.slen) (h3 : W.scap = V.scap)
+    (hEO : EscOnly V W) (h1 : W.sbuf = V.sbuf) (h2 : W.slen = V.slen) (h3 : W.scap = V.scap) (h4 : W.alloc = V.alloc) (h5 : W.tot = V.tot)
     (hcur : CurAt W pb k')
     (hC' : LexCtx m' pp pb inp V') (hB' : BufAt m' pp pb V' acc') (hBO : BufOnly W V')
     (hK : Keep (m.upd pp W.enc) m' (pp :: sbId W)) (hN : NoNew (m.upd pp W.enc) m' (sbId V'))
     (hF : BufFresh (m.upd pp W.enc) m' W V')
-    (hr : r = 0 ∨ (r = 1 ∧ acc' = acc ++ out))
+    (hr : (r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ out))
     (hdec : escDecode (List.drop k (List.take e inp)) = some (out, List.drop (k' + 1) (List.take e inp)))
     (hlen : out.length ≤ k' + 1 - k) (hkk : k ≤ k') (hke : k' < e) :
     EscPost m pp pb inp V acc k e r m' := by
-  obtain ⟨A, B, C, D⟩ := esc_frame (sbId V) hC hB hW h1 h2 h3
+  obtain ⟨A, B, C, D⟩ := esc_frame (sbId V) hC hB hW h1 h2 h3 h4 h5
   have hsb := esc_sbId_eq h1
   refine ⟨V', acc', k', hC', hB', ?_, ?_, ?_, ?_, ?_, hkk, hke, ?_, ?_⟩
   · unfold EscOnly at hEO ⊢; unfold BufOnly at hBO
@@ -580,8 +585,8 @@ theorem esc_succ {m m' : Mem} {pp pb : Nat} {inp : Bytes} {V W V' : PV} {acc acc
     · rw [← hsb] at hx; exact hF.2 x hx hx'
   · unfold CurAt at hcur ⊢; rw [hBO]; exact hcur
   · intro h; rw [hdec] at h; cases h
-  · rcases hr with h | ⟨h, h'⟩
-    · exact Or.inl h
+  · rcases hr with ⟨h, h'⟩ | ⟨h, h'⟩
+    · exact Or.inl ⟨h, Or.inr h'⟩
     · exact Or.inr ⟨h, out, hdec, h', hlen⟩
 
 /-! ## Spec side of one escape -/
@@ -727,7 +732,7 @@ structure EscCtx (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (k
   hend : EndAt V pb e
   hk : k < e
   he : e ≤ inp.length
-  hov : acc.length + 5 < 18446744073709551616
+  hov : acc.length ≤ inp.length
 
 /-- An intermediate parser value: only `cur`/`ucp` changed. -/
 structure EscW (V W : PV) : Prop where
@@ -737,26 +742,29 @@ structure EscW (V W : PV) : Prop where
   sl : W.slen = V.slen
   sc : W.scap = V.scap
   en : W.endp = V.endp
+  al : W.alloc = V.alloc
+  tt : W.tot = V.tot
 
 theorem EscW.refl {V : PV} (h : V.WF) : EscW V V :=
-  ⟨h, by cases V; rfl, rfl, rfl, rfl, rfl⟩
+  ⟨h, by cases V; rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem EscW.cur {V W : PV} (h : EscW V W) {x : Nat} (hx : x < 18446744073709551616) :
     EscW V { W with cur := x } :=
-  ⟨esc_WF_cur h.wf hx, esc_EO_cur h.eo x, h.sb, h.sl, h.sc, h.en⟩
+  ⟨esc_WF_cur h.wf hx, esc_EO_cur h.eo x, h.sb, h.sl, h.sc, h.en, h.al, h.tt⟩
 
 theorem EscW.ucp {V W : PV} (h : EscW V W) {x : Nat} (hx : x < 4294967296) :
     EscW V { W with ucp := x } :=
-  ⟨esc_WF_ucp h.wf hx, esc_EO_ucp h.eo x, h.sb, h.sl, h.sc, h.en⟩
+  ⟨esc_WF_ucp h.wf hx, esc_EO_ucp h.eo x, h.sb, h.sl, h.sc, h.en, h.al, h.tt⟩
 
 theorem EscCtx.pbm {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k e : Nat}
     (X : EscCtx m pp pb inp V acc k e) (W : PV) : (m.upd pp W.enc) pb = some inp := by
   rw [Mem.upd_ne _ _ (Ne.symm X.hC.2.2.2.1)]; exact X.hC.2.2.1
 
 theorem EscCtx.fail {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k e : Nat}
-    (X : EscCtx m pp pb inp V acc k e) {W : PV} (hW : EscW V W) (hc : CurAt W pb k) :
+    (X : EscCtx m pp pb inp V acc k e) {W : PV} (hW : EscW V W) (hc : CurAt W pb k)
+    (hbad : escDecode (List.drop k (List.take e inp)) = none) :
     EscPost m pp pb inp V acc k e 0 (m.upd pp W.enc) :=
-  esc_fail X.hC X.hB hW.wf hW.eo hW.sb hW.sl hW.sc hc X.hk
+  esc_fail X.hC X.hB hW.wf hW.eo hW.sb hW.sl hW.sc hW.al hW.tt hc X.hk hbad
 
 theorem esc_tail {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k e : Nat}
     (X : EscCtx m pp pb inp V acc k e) {l : Locals} (h0 : l 0 = some (.ptr pp 0))
@@ -775,7 +783,7 @@ theorem esc_tail {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k
   have hadv := esc_adv (k := j) h0 (Mem.upd_same m _ _) hidx
   rw [Mem.upd_upd] at hadv
   have hW2 := hW.cur (x := ptrPack (.ptr pb (j + 4))) (ptrPack_lt2 hpb (by omega))
-  obtain ⟨LC, BA, _, _⟩ := esc_frame [] X.hC X.hB hW2.wf hW2.sb hW2.sl hW2.sc
+  obtain ⟨LC, BA, _, _⟩ := esc_frame [] X.hC X.hB hW2.wf hW2.sb hW2.sl hW2.sc hW2.al hW2.tt
   have hargs : EvArgs Gen.prog ⟨l, m.upd pp { W with cur := ptrPack (.ptr pb (j + 4)) }.enc, false⟩
       [.var 0, .var 3] [.ptr pp 0, .int IntTy.u32 cp] :=
     EvArgs.cons (EvE.var h0) (EvArgs.cons (EvE.var h3) EvArgs.nil)
@@ -783,11 +791,9 @@ theorem esc_tail {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k
     sbuf_utf8_call l _ 4 _ pp pb inp _ acc cp LC BA hcp X.hov hargs
   refine ⟨r, m', l.upd 4 (.int IntTy.i32 r), ?_, ?_⟩
   · exact ExS.seq hadv (ExS.seq hx (ExS.ret (EvE.var (by simp))))
-  · refine esc_succ X.hC X.hB hW2.wf hW2.eo hW2.sb hW2.sl hW2.sc rfl hC' hB' hBO hK hN hF
+  · refine esc_succ X.hC X.hB hW2.wf hW2.eo hW2.sb hW2.sl hW2.sc hW2.al hW2.tt rfl hC' hB' hBO hK hN hF
       (out := utf8Encode cp) ?_ hdec hlen (by omega) hj
-    rcases hr with h | ⟨h, h'⟩
-    · exact Or.inl h
-    · exact Or.inr ⟨h, h'⟩
+    exact hr
 
 theorem esc_evCHK {l : Locals} {m : Mem} {pb k : Nat} {inp : Bytes} {c5 c6 : UInt8}
     (hc : EvE Gen.prog ⟨l, m, false⟩ escCur (.ptr pb k)) (hm : m pb = some inp)
@@ -834,7 +840,7 @@ theorem esc_hiPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} 
     simp; omega
   -- G11 fails
   by_cases g11 : e - k < 11
-  · refine ⟨0, _, l, ExS.seq_ret (esc_ite hRng ?_), X.fail hW hc⟩
+  · refine ⟨0, _, l, ExS.seq_ret (esc_ite hRng ?_), X.fail hW hc (by rw [hspec, if_pos (by omega)])⟩
     rw [if_pos ⟨hhi1, hhi2⟩]
     exact ExS.seq_ret (esc_G_ret (by omega) hdiff (by omega) g11)
   have hG11 := esc_G_skip (n := 11) (by omega) hdiff (by omega) (by omega)
@@ -849,7 +855,12 @@ theorem esc_hiPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} 
   rw [hL4, hL5] at hspec2
   have hCHK := esc_evCHK hcE hpbm (by omega) h5 h6
   by_cases bad : c5.toNat ≠ 92 ∨ c6.toNat ≠ 117
-  · refine ⟨0, _, l, ExS.seq_ret (esc_ite hRng ?_), X.fail hW hc⟩
+  · refine ⟨0, _, l, ExS.seq_ret (esc_ite hRng ?_), X.fail hW hc (by
+      rw [hspec2, if_neg]
+      rintro ⟨a, b⟩
+      rcases bad with h | h
+      · exact h (by rw [Option.some.inj a]; rfl)
+      · exact h (by rw [Option.some.inj b]; rfl))⟩
     rw [if_pos ⟨hhi1, hhi2⟩]
     exact ExS.seq hG11 (ExS.seq_ret (esc_ite hCHK (by rw [if_pos bad]; exact esc_ret0)))
   have hCHKs : ExS Gen.prog ⟨l, m.upd pp W.enc, false⟩ escCHK .normal ⟨l, m.upd pp W.enc, false⟩ :=
@@ -866,7 +877,7 @@ theorem esc_hiPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} 
     (Mem.upd_same m pp W.enc) (by omega) (by simp)
   cases hlo : hex4 (List.take 4 (List.drop (k + 7) inp)) with
   | none =>
-    refine ⟨0, _, l.upd 4 (.int IntTy.i32 0), ExS.seq_ret (esc_ite hRng ?_), X.fail hW hc⟩
+    refine ⟨0, _, l.upd 4 (.int IntTy.i32 0), ExS.seq_ret (esc_ite hRng ?_), X.fail hW hc (by rw [hspec2, hlo])⟩
     rw [if_pos ⟨hhi1, hhi2⟩]
     exact ExS.seq hG11 (ExS.seq hCHKs (ExS.seq (HX.1 hlo) (ExS.seq_ret (esc_N_fail (by simp)))))
   | some lo =>
@@ -883,7 +894,7 @@ theorem esc_hiPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} 
     have hLR := esc_evLR hU (by omega)
     by_cases bad2 : lo < 56320 ∨ lo > 57343
     · rw [if_neg (by omega)] at hspec2
-      refine ⟨0, _, l.upd 4 (.int IntTy.i32 1), ExS.seq_ret (esc_ite hRng ?_), X.fail hW2 hc⟩
+      refine ⟨0, _, l.upd 4 (.int IntTy.i32 1), ExS.seq_ret (esc_ite hRng ?_), X.fail hW2 hc hspec2⟩
       rw [if_pos ⟨hhi1, hhi2⟩]
       exact ExS.seq hG11 (ExS.seq hCHKs (ExS.seq hx (ExS.seq hN
         (ExS.seq_ret (esc_ite hLR (by rw [if_pos bad2]; exact esc_ret0))))))
@@ -930,7 +941,8 @@ theorem esc_uPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {
   have hcE := esc_evCur (l := l) h0 hpp hV X.hcur hpb (by omega)
   have hdiff := esc_evDiff (l := l) h0 hpp hV X.hcur X.hend hpb (by omega) (by omega)
   by_cases g5 : e - k < 5
-  · exact ⟨0, m, l, ExS.seq_ret (esc_G_ret (by omega) hdiff (by omega) g5), esc_fail0 X.hC X.hB X.hcur hk⟩
+  · exact ⟨0, m, l, ExS.seq_ret (esc_G_ret (by omega) hdiff (by omega) g5), esc_fail0 X.hC X.hB X.hcur hk
+      (by rw [hD]; exact esc_dec_u_none _ (esc_hex4_short _ (by simp; omega)))⟩
   have hG5 := esc_G_skip (n := 5) (by omega) hdiff (by omega) (by omega)
   have HX := esc_hexCall (j := 1) (esc_evIdx hcE hpbm (by omega) (by omega)) h0 hpbm hpp
     (by omega) (by simp)
@@ -938,7 +950,8 @@ theorem esc_uPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {
   cases hcp : hex4 (List.take 4 (List.drop (k + 1) inp)) with
   | none =>
     exact ⟨0, m, l.upd 4 (.int IntTy.i32 0), ExS.seq hG5 (ExS.seq (HX.1 hcp)
-      (ExS.seq_ret (esc_N_fail (by simp)))), esc_fail0 X.hC X.hB X.hcur hk⟩
+      (ExS.seq_ret (esc_N_fail (by simp)))), esc_fail0 X.hC X.hB X.hcur hk
+        (by rw [hD]; exact esc_dec_u_none _ (hHat.trans hcp))⟩
   | some cp =>
     have hx := HX.2 cp hcp
     rw [PV.splice_ucp] at hx
@@ -959,7 +972,8 @@ theorem esc_uPath {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {
       (by omega) (by omega)
     by_cases lo : 56320 ≤ cp ∧ cp ≤ 57343
     · exact ⟨0, _, l4, ExS.seq hG5 (ExS.seq hx (ExS.seq hN (ExS.seq hS3
-        (ExS.seq_ret (esc_ite hLO (by rw [if_pos lo]; exact esc_ret0)))))), X.fail hW1 hc1⟩
+        (ExS.seq_ret (esc_ite hLO (by rw [if_pos lo]; exact esc_ret0)))))), X.fail hW1 hc1
+        (by rw [hD]; exact esc_dec_u_lo _ cp (hHat.trans hcp) lo.1 lo.2)⟩
     have hLOs : ExS Gen.prog ⟨l4, m.upd pp { V with ucp := cp }.enc, false⟩ escLO .normal
         ⟨l4, m.upd pp { V with ucp := cp }.enc, false⟩ :=
       esc_ite hLO (by rw [if_neg lo]; exact ExS.skip)
@@ -1006,7 +1020,8 @@ theorem esc_body {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k
   rw [esc_body_eq]
   by_cases hE : IsEsc c.toNat
   case neg =>
-    exact ⟨0, m, _, ExS.seq hS0 (ExS.seq_ret (hCH.2 hE)), esc_fail0 X.hC X.hB X.hcur hk⟩
+    exact ⟨0, m, _, ExS.seq hS0 (ExS.seq_ret (hCH.2 hE)), esc_fail0 X.hC X.hB X.hcur hk
+      (by rw [hD]; exact esc_dec_bad c _ hE)⟩
   have hCHx := hCH.1 hE
   let l2 := (l.upd 1 (.int ⟨8, false⟩ c.toNat)).upd 2 (.int ⟨32, false⟩ (escB c.toNat))
   have hb := esc_escB_lt c.toNat hcl
@@ -1041,7 +1056,7 @@ theorem esc_body {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {acc : Bytes} {k
     refine ⟨r, m', _, ExS.seq hS0 (ExS.seq hCHx (ExS.seq_ret hP1)), ?_⟩
     have hupd := Mem.upd_same_val m pp V.enc hpp
     refine esc_succ (W := V) (k' := k) (out := [UInt8.ofNat (escB c.toNat)]) X.hC X.hB hV
-      (by cases V; rfl) rfl rfl rfl X.hcur hC' hB' hBO (by rw [hupd]; exact hK)
+      (by cases V; rfl) rfl rfl rfl rfl rfl X.hcur hC' hB' hBO (by rw [hupd]; exact hK)
       (by rw [hupd]; exact hN) (by rw [hupd]; exact hF) ?_ ?_ (by simp) (Nat.le_refl _) hk
     · rcases hr with h | ⟨h, h'⟩
       · exact Or.inl h
@@ -1053,7 +1068,7 @@ theorem str_escape_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (k e : Nat)
     (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc)
     (hcur : CurAt V pb k) (hend : EndAt V pb e) (hk : k < e) (he : e ≤ inp.length)
-    (hov : acc.length + 5 < 18446744073709551616)
+    (hov : acc.length ≤ inp.length)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0]) :
     ∃ r m' V' acc' k', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 79 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
@@ -1061,7 +1076,8 @@ theorem str_escape_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
       CurAt V' pb k' ∧ k ≤ k' ∧ k' < e ∧
       (escDecode (List.drop k (List.take e inp)) = none → r = 0) ∧
-      (r = 0 ∨ (r = 1 ∧ ∃ out, escDecode (List.drop k (List.take e inp)) =
+      ((r = 0 ∧ (escDecode (List.drop k (List.take e inp)) = none ∨ Low m' V' inp.length)) ∨
+       (r = 1 ∧ ∃ out, escDecode (List.drop k (List.take e inp)) =
           some (out, List.drop (k' + 1) (List.take e inp)) ∧ acc' = acc ++ out ∧
           out.length ≤ k' + 1 - k)) := by
   obtain ⟨r, m', l', hx, V', acc', k', P⟩ :=

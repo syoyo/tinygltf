@@ -55,9 +55,9 @@ theorem pv_body_eq : Gen.tg3json__parse_value.body =
 theorem PV.fld_dl {V : PV} (h : V.WF) : Fld V.enc 24 V.dl :=
   ⟨by simp, V.slot.2.2.2.1, h.2.2.2.1⟩
 
-theorem TreePost.res_eq {body : Stmt} {lc : Locals} {m : Mem} {pp pb sp ob e oo : Nat} {inp : Bytes}
-    {V : PV} {r r' : Option (Value × Bytes)} (h : TreePost body lc m pp pb sp ob inp V e oo r)
-    (e1 : r = r') : TreePost body lc m pp pb sp ob inp V e oo r' := e1 ▸ h
+theorem TreePost.res_eq {depth : Nat} {body : Stmt} {lc : Locals} {m : Mem} {pp pb sp ob e oo : Nat} {inp : Bytes}
+    {V : PV} {r r' : Option (Value × Bytes)} (h : TreePost depth body lc m pp pb sp ob inp V e oo r)
+    (e1 : r = r') : TreePost depth body lc m pp pb sp ob inp V e oo r' := e1 ▸ h
 
 section
 variable {depth : Nat} {m0 m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V0 V V1 : PV}
@@ -99,22 +99,22 @@ theorem TreePost.pre {body st : Stmt} {l : Locals} {res : Option (Value × Bytes
     (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (R : RunAt m0 m pp pb sp ob inp V0 V k []) (he : V.err = V0.err)
     (hx : ∀ {o s'}, ExS Gen.prog ⟨l, m, false⟩ st o s' → ExS Gen.prog ⟨lc, m0, false⟩ body o s')
-    (F : TreePost st l m pp pb sp ob inp V e oo res) : TreePost body lc m0 pp pb sp ob inp V0 e oo res := by
-  rcases F with ⟨l', m', V', h, hF⟩ | ⟨l', m', V', v, rest, ids, hr, h, hF, hc⟩
-  · exact Or.inl ⟨l', m', V', hx h, hF.pre S R he⟩
+    (F : TreePost depth st l m pp pb sp ob inp V e oo res) : TreePost depth body lc m0 pp pb sp ob inp V0 e oo res := by
+  rcases F with ⟨l', m', V', h, hF, hw⟩ | ⟨l', m', V', v, rest, ids, hr, h, hF, hc⟩
+  · exact Or.inl ⟨l', m', V', hx h, hF.pre S R he, hw.of_fixed R.fixed⟩
   · exact Or.inr ⟨l', m', V', v, rest, ids, hr, hx h, hF.pre S R he, hc⟩
 
 theorem RunAt.ctx0 (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (R : RunAt m0 m pp pb sp ob inp V0 V k []) (hke : k ≤ e) :
     TreeCtx m pp pb sp ob inp V k e oo f32 :=
-  ⟨R.lex, R.eok, R.bz, by rw [R.fixed.2.2.2.2.2]; exact S.pf, R.cur, R.endp S, hke, S.he, R.spx,
+  ⟨R.lex, R.eok, R.bz, by rw [R.fixed.2.2.2.2.2.1]; exact S.pf, R.cur, R.endp S, hke, S.he, R.spx,
     by rw [R.ob_eq S]; exact S.obx, S.pp_sp, S.pb_sp, S.ob_sp, S.spM, S.pp_ob, S.pb_ob, S.obM, R.lit S,
     S.l_pp, S.l_pb, S.l_sp, S.l_ob⟩
 
 theorem pv_err (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.ptr pp 0))
-    {res : Option (Value × Bytes)} : TreePost pvErr lc m0 pp pb sp ob inp V0 e oo res := by
-  obtain ⟨m1, V1, hx, hF⟩ := S.run.set_error S l0
-  exact Or.inl ⟨lc, m1, V1, ExS.seq hx (ExS.ret (EvE.const _)), hF⟩
+    : TreePost depth pvErr lc m0 pp pb sp ob inp V0 e oo none := by
+  obtain ⟨m1, V1, hx, hF, _⟩ := S.run.set_error S l0
+  exact Or.inl ⟨lc, m1, V1, ExS.seq hx (ExS.ret (EvE.const _)), hF, Or.inl rfl⟩
 
 /-! ### Literals -/
 
@@ -233,7 +233,7 @@ theorem pv_lit_finish (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = 
 
 theorem pv_null (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.ptr pp 0))
     (l2 : lc 2 = some (.ptr ob oo)) :
-    TreePost pvNull lc m0 pp pb sp ob inp V0 e oo
+    TreePost depth pvNull lc m0 pp pb sp ob inp V0 e oo
       ((matchPrefix [0x6E, 0x75, 0x6C, 0x6C] (valueSlice inp k0 e)).map fun r => (.null, r)) := by
   have hc := pv_match S l0 (off := 3859) (n := 4) (by decide) (by decide)
   have hw : (Gen.literals.drop 3859).take 4 = [0x6E, 0x75, 0x6C, 0x6C] := by decide
@@ -241,8 +241,8 @@ theorem pv_null (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (
   cases hm : matchPrefix ((Gen.literals.drop 3859).take 4) (valueSlice inp k0 e) with
   | none =>
     rw [hm] at hc
-    rcases pv_err (res := none) S l0 with ⟨l', m', V', hx, hF⟩ | ⟨_, _, _, _, _, _, h, _⟩
-    · exact Or.inl ⟨l', m', V', ExS.seq (ExS.ite (bc := false) hc (truthy_boolVal false) ExS.skip) hx, hF⟩
+    rcases pv_err (depth := depth) (e := e) (oo := oo) S l0 with ⟨l', m', V', hx, hF, hw⟩ | ⟨_, _, _, _, _, _, h, _⟩
+    · exact Or.inl ⟨l', m', V', ExS.seq (ExS.ite (bc := false) hc (truthy_boolVal false) ExS.skip) hx, hF, hw⟩
     · cases h
   | some r =>
     rw [hm] at hc
@@ -259,14 +259,14 @@ theorem pv_null (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (
 theorem pv_bool (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.ptr pp 0))
     (l2 : lc 2 = some (.ptr ob oo)) {off n : Nat} (b : Bool) (hn : n < 100)
     (hoff : off + n ≤ Gen.literals.length) :
-    TreePost (pvBoolS off n (if b then 1 else 0)) lc m0 pp pb sp ob inp V0 e oo
+    TreePost depth (pvBoolS off n (if b then 1 else 0)) lc m0 pp pb sp ob inp V0 e oo
       ((matchPrefix ((Gen.literals.drop off).take n) (valueSlice inp k0 e)).map fun r => (.bool b, r)) := by
   have hc := pv_match S l0 (off := off) (n := n) hn hoff
   cases hm : matchPrefix ((Gen.literals.drop off).take n) (valueSlice inp k0 e) with
   | none =>
     rw [hm] at hc
-    rcases pv_err (res := none) S l0 with ⟨l', m', V', hx, hF⟩ | ⟨_, _, _, _, _, _, h, _⟩
-    · exact Or.inl ⟨l', m', V', ExS.seq (ExS.ite (bc := false) hc (truthy_boolVal false) ExS.skip) hx, hF⟩
+    rcases pv_err (depth := depth) (e := e) (oo := oo) S l0 with ⟨l', m', V', hx, hF, hw⟩ | ⟨_, _, _, _, _, _, h, _⟩
+    · exact Or.inl ⟨l', m', V', ExS.seq (ExS.ite (bc := false) hc (truthy_boolVal false) ExS.skip) hx, hF, hw⟩
     · cases h
   | some r =>
     rw [hm] at hc
@@ -298,7 +298,7 @@ theorem pv_bool (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (
 
 theorem pv_str (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.ptr pp 0))
     (l2 : lc 2 = some (.ptr ob oo)) :
-    TreePost pvStr lc m0 pp pb sp ob inp V0 e oo
+    TreePost depth pvStr lc m0 pp pb sp ob inp V0 e oo
       ((parseStringRaw (valueSlice inp k0 e)).map fun r => (.string r.1, r.2)) := by
   obtain ⟨oblk, ho, hl⟩ := S.obx
   have fa : ∀ k, 8 + k ≤ 24 → EvE Gen.prog ⟨lc, m0, false⟩ (tcF k) (.ptr ob (oo + 8 + k)) := by
@@ -317,11 +317,15 @@ theorem pv_str (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.
     ⟨sb, by rw [hK sp (by simp [S.pp_sp.symm, S.ob_sp.symm]) S.spM (by simp [hsb])]; exact hsb, hsbl⟩
   have hlit1 : m1 4096 = some Gen.literals := by
     rw [hK 4096 (by simp [S.l_pp, S.l_ob]) (by decide) (by simp [S.lit])]; exact S.lit
-  rcases hcase with ⟨rfl, a1, a2, a3, a4, _, k', hk', hc'⟩ | ⟨rfl, a1, dec, rest, p, hsp, hcur, hOW, hOS⟩
+  rcases hcase with ⟨rfl, a0, a1, a2, a3, a4, _, k', hk', hc'⟩ | ⟨rfl, a1, dec, rest, p, hsp, hcur, hOW, hOS⟩
   · refine Or.inl ⟨_, m1, V1, ExS.seq hx (ExS.seq_ret (ExS.ite (bc := true) (evLnotI32 (r := 0)
-      (by simp) (Or.inl rfl)) (truthy_boolVal true) (ExS.ret (EvE.const _)))), hC,
+      (by simp) (Or.inl rfl)) (truthy_boolVal true) (ExS.ret (EvE.const _)))), ⟨hC,
       ⟨⟨g1, g2, g3, g4, g5, g6⟩, ⟨z1, z2, z3⟩, a1, a2⟩, by rw [hC.2.2.1, S.lex.2.2.1], a4, hsp1, ?_, a3,
-      hlit1, hE, k', hk', hc'⟩
+      hlit1, hE, k', hk', hc'⟩, ?_⟩
+    rotate_left
+    · rcases a0 with h | h
+      · exact Or.inl (by rw [h]; rfl)
+      · exact Or.inr (Or.inl (h.of_fixed ⟨g1, g2, g3, g4, g5, g6⟩))
     intro x hx hM hs
     simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hx
     exact hK x (by simp [hx]) hM hs
@@ -380,7 +384,7 @@ theorem pv_str (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.
         (truthy_boolVal false) ExS.skip) (ExS.seq s2 (ExS.ret (EvE.const _)))), ?_, hcur⟩
     obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9⟩ := hC
     refine ⟨⟨by rw [Mem.upd_ne _ _ S.pp_ob]; exact c1, c2, by rw [Mem.upd_ne _ _ S.pb_ob]; exact c3, c4,
-      c5, c6, c7, c8, sbA_AI_upd c9 (by simp [hob1]) S.obM⟩, ⟨⟨g1, g2, g3, g4, g5, g6⟩, a1, ⟨z1, z2, z3⟩⟩,
+      c5, c6, c7, c8, sbA_AV_upd c9 (by simp [hob1]) S.obM⟩, ⟨⟨g1, g2, g3, g4, g5, g6⟩, a1, ⟨z1, z2, z3⟩⟩,
       by rw [Mem.upd_ne _ _ S.pb_ob, c3, S.lex.2.2.1], by rw [Mem.upd_ne _ _ S.ob_sp.symm]; exact hsp1,
       ValAt.string (by simp) S.obM (by omega) kD fD gD
         (vfree_StrRepAt_frame hSR fun x hx => Mem.upd_ne _ _ (by rintro rfl; exact hobids hx))
@@ -395,7 +399,7 @@ theorem pv_str (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.
 theorem pv_num (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (T : TreeCtx m0 pp pb sp ob inp V0 k0 e oo f32) (l0 : lc 0 = some (.ptr pp 0))
     (l2 : lc 2 = some (.ptr ob oo)) (l3 : lc 3 = some (.ptr sp 0)) :
-    TreePost pvNum lc m0 pp pb sp ob inp V0 e oo (parseNumberValue f32 (valueSlice inp k0 e)) := by
+    TreePost depth pvNum lc m0 pp pb sp ob inp V0 e oo (parseNumberValue f32 (valueSlice inp k0 e)) := by
   have h := parse_number_correct (lc := frameLocals [0, 1, 2] [.ptr pp 0, .ptr ob oo, .ptr sp 0]) T rfl
     rfl rfl
   have hargs : EvArgs Gen.prog ⟨lc, m0, false⟩ [.var 0, .var 2, .var 3] [.ptr pp 0, .ptr ob oo, .ptr sp 0] :=
@@ -408,7 +412,7 @@ theorem pv_num (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     rw [hp] at h
     obtain ⟨l', m', V', hx, hF⟩ := h
     exact Or.inl ⟨_, m', V', ExS.seq (ExS.call_dst (fn := Gen.tg3json__parse_number) hargs rfl rfl hx)
-      (ExS.ret (EvE.var (by simp))), hF⟩
+      (ExS.ret (EvE.var (by simp))), hF, Or.inl rfl⟩
   | some r =>
     obtain ⟨v, rest⟩ := r
     rw [hp] at h
@@ -419,39 +423,39 @@ theorem pv_num (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
 theorem pv_sub {f : Nat} {fn : Func} (hf : Gen.prog f = some fn) (hp : fn.params = [0, 1, 2, 3])
     {res : Option (Value × Bytes)} (l0 : lc 0 = some (.ptr pp 0))
     (l1 : lc 1 = some (.int IntTy.u64 depth)) (l2 : lc 2 = some (.ptr ob oo)) (l3 : lc 3 = some (.ptr sp 0))
-    (h : TreePost fn.body (frameLocals [0, 1, 2, 3] [.ptr pp 0, .int IntTy.u64 depth, .ptr ob oo, .ptr sp 0])
+    (h : TreePost depth fn.body (frameLocals [0, 1, 2, 3] [.ptr pp 0, .int IntTy.u64 depth, .ptr ob oo, .ptr sp 0])
       m0 pp pb sp ob inp V0 e oo res) :
-    TreePost (pvSub f) lc m0 pp pb sp ob inp V0 e oo res := by
+    TreePost depth (pvSub f) lc m0 pp pb sp ob inp V0 e oo res := by
   have hargs : EvArgs Gen.prog ⟨lc, m0, false⟩ [.var 0, .var 1, .var 2, .var 3]
       [.ptr pp 0, .int IntTy.u64 depth, .ptr ob oo, .ptr sp 0] :=
     EvArgs.cons (EvE.var l0) (EvArgs.cons (EvE.var l1) (EvArgs.cons (EvE.var l2)
       (EvArgs.cons (EvE.var l3) EvArgs.nil)))
   rw [← hp] at h
-  rcases h with ⟨l', m', V', hx, hF⟩ | ⟨l', m', V', v, rest, ids, hr, hx, hF, hc⟩
+  rcases h with ⟨l', m', V', hx, hF, hw⟩ | ⟨l', m', V', v, rest, ids, hr, hx, hF, hc⟩
   · exact Or.inl ⟨_, m', V', ExS.seq (ExS.call_dst hargs hf (by rw [hp]; rfl) hx)
-      (ExS.ret (EvE.var (by simp))), hF⟩
+      (ExS.ret (EvE.var (by simp))), hF, hw⟩
   · exact Or.inr ⟨_, m', V', v, rest, ids, hr, ExS.seq (ExS.call_dst hargs hf (by rw [hp]; rfl) hx)
       (ExS.ret (EvE.var (by simp))), hF, hc⟩
 
 /-- A dispatch branch whose body always returns. -/
 theorem pv_branch {K : Nat} {c : UInt8} {b rest : Stmt} {res : Option (Value × Bytes)} (hK : K < 256)
     (l5 : lc 5 = some (.int ⟨8, false⟩ c.toNat))
-    (h1 : c.toNat = K → TreePost b lc m0 pp pb sp ob inp V0 e oo res)
-    (h2 : c.toNat ≠ K → TreePost rest lc m0 pp pb sp ob inp V0 e oo res) :
-    TreePost (.seq (.ite (pvIs K) b .skip) rest) lc m0 pp pb sp ob inp V0 e oo res := by
+    (h1 : c.toNat = K → TreePost depth b lc m0 pp pb sp ob inp V0 e oo res)
+    (h2 : c.toNat ≠ K → TreePost depth rest lc m0 pp pb sp ob inp V0 e oo res) :
+    TreePost depth (.seq (.ite (pvIs K) b .skip) rest) lc m0 pp pb sp ob inp V0 e oo res := by
   have hc := psr_evEqC (m := m0) K l5 (UInt8.toNat_lt c) hK
   by_cases h : c.toNat = K
   · have g : ∀ {o s'}, ExS Gen.prog ⟨lc, m0, false⟩ b (.ret o) s' →
         ExS Gen.prog ⟨lc, m0, false⟩ (.seq (.ite (pvIs K) b .skip) rest) (.ret o) s' := fun x =>
       ExS.seq_ret (ExS.ite (bc := true) (gcond hc h) (truthy_boolVal true) x)
-    rcases h1 h with ⟨l', m', V', hx, hF⟩ | ⟨l', m', V', v, rest, ids, hr, hx, hF, hc⟩
-    · exact Or.inl ⟨l', m', V', g hx, hF⟩
+    rcases h1 h with ⟨l', m', V', hx, hF, hw⟩ | ⟨l', m', V', v, rest, ids, hr, hx, hF, hc⟩
+    · exact Or.inl ⟨l', m', V', g hx, hF, hw⟩
     · exact Or.inr ⟨l', m', V', v, rest, ids, hr, g hx, hF, hc⟩
   · have g : ∀ {o s'}, ExS Gen.prog ⟨lc, m0, false⟩ rest o s' →
         ExS Gen.prog ⟨lc, m0, false⟩ (.seq (.ite (pvIs K) b .skip) rest) o s' := fun x =>
       ExS.seq (ExS.ite (bc := false) (gcond' hc h) (truthy_boolVal false) ExS.skip) x
-    rcases h2 h with ⟨l', m', V', hx, hF⟩ | ⟨l', m', V', v, rest, ids, hr, hx, hF, hc⟩
-    · exact Or.inl ⟨l', m', V', g hx, hF⟩
+    rcases h2 h with ⟨l', m', V', hx, hF, hw⟩ | ⟨l', m', V', v, rest, ids, hr, hx, hF, hc⟩
+    · exact Or.inl ⟨l', m', V', g hx, hF, hw⟩
     · exact Or.inr ⟨l', m', V', v, rest, ids, hr, g hx, hF, hc⟩
 
 end
@@ -472,8 +476,12 @@ theorem value_claim_succ (L : Nat) (hIH : ∀ L' < L, ValueClaim L') : ValueClai
   cases hg : (decide (V.dl ≠ 0) && decide (depth > V.dl)) with
   | true =>
     rw [hg] at g1
-    rcases pv_err (res := none) S h0 with ⟨l', m', V', hx, hF⟩ | ⟨_, _, _, _, _, _, h, _⟩
-    · exact Or.inl ⟨l', m', V', ExS.seq_ret (ExS.ite (bc := true) g1 (truthy_boolVal true) hx), hF⟩
+    rcases pv_err (depth := depth) (e := e) (oo := oo) S h0 with ⟨l', m', V', hx, hF, _⟩ | ⟨_, _, _, _, _, _, h, _⟩
+    · refine Or.inl ⟨l', m', V', ExS.seq_ret (ExS.ite (bc := true) g1 (truthy_boolVal true) hx), hF, ?_⟩
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
+      cases hp : parseValue (f+1) f32 (valueSlice inp k0 e) with
+      | none => exact Or.inl rfl
+      | some r => exact Or.inr (Or.inr ⟨r.1, r.2, rfl, hg.1, by omega⟩)
     · cases h
   | false =>
   rw [hg] at g1
@@ -491,8 +499,11 @@ theorem value_claim_succ (L : Nat) (hIH : ∀ L' < L, ValueClaim L') : ValueClai
   have hge := evPtrGe (R1.evCur (rr := false) w0) (R1.evEnd (rr := false) S w0)
   by_cases hqe : q ≥ e
   · refine TreePost.pre S R1 e1 pre ?_
-    rcases pv_err (res := none) S1 w0 with ⟨l', m', V', hx, hF⟩ | ⟨_, _, _, _, _, _, h, _⟩
-    · exact Or.inl ⟨l', m', V', ExS.seq_ret (ExS.ite (bc := true) (gcond hge hqe) (truthy_boolVal true) hx), hF⟩
+    have hnone : parseValue (f+1) f32 (valueSlice inp k0 e) = none := by
+      rw [parseValue.eq_def]; simp only [← hw1, slice_nil hqe]
+    rw [hnone]
+    rcases pv_err (depth := depth) (e := e) (oo := oo) S1 w0 with ⟨l', m', V', hx, hF, hw⟩ | ⟨_, _, _, _, _, _, h, _⟩
+    · exact Or.inl ⟨l', m', V', ExS.seq_ret (ExS.ite (bc := true) (gcond hge hqe) (truthy_boolVal true) hx), hF, hw⟩
     · cases h
   have hqe : q < e := by omega
   obtain ⟨c, hc, hsl⟩ := slice_cons (inp := inp) hqe S.he

@@ -17,22 +17,22 @@ set_option maxHeartbeats 16000000
 /-- The fields `parse_string_raw` never writes (besides `cur`/buffer/`ucp`/`alloc`). -/
 def PSame (V W : PV) : Prop :=
   W.err = V.err ∧ W.endp = V.endp ∧ W.dl = V.dl ∧ W.bud = V.bud ∧ W.maxs = V.maxs ∧
-  W.maxstr = V.maxstr ∧ W.pf = V.pf
+  W.maxstr = V.maxstr ∧ W.pf = V.pf ∧ W.tot = V.tot
 
 theorem PSame.trans {U V W : PV} (h1 : PSame U V) (h2 : PSame V W) : PSame U W := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
-  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7⟩
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8⟩ := h2
+  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8⟩
 
-theorem PSame.refl (V : PV) : PSame V V := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem PSame.refl (V : PV) : PSame V V := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem psr_same_bufOnly {V V' : PV} (h : BufOnly V V') : PSame V V' := by
   unfold BufOnly at h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [h]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [h]
 
 theorem psr_same_escOnly {V V' : PV} (h : EscOnly V V') : PSame V V' := by
   unfold EscOnly at h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [h]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [h]
 
 theorem psr_cur_bufOnly {V V' : PV} (h : BufOnly V V') : V'.cur = V.cur := by
   unfold BufOnly at h; rw [h]
@@ -57,10 +57,11 @@ def PPost (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o2 : N
   LexCtx m' pp pb inp V' ∧ ErrOK pb V' ∧
       V'.sbuf = 0 ∧ V'.slen = 0 ∧ V'.scap = 0 ∧
       V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
-      V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧
+      V'.maxstr = V.maxstr ∧ (V'.pf = V.pf ∧ V'.tot = V.tot) ∧
       Keep m m' [pp, ob1, ob2] ∧
       (parseStringRaw (List.drop k0 (List.take e inp)) = none → r = 0) ∧
-      ((r = 0 ∧ V'.err ≠ 0 ∧ (V.err ≠ 0 → V'.err = V.err) ∧ NoNew m m' [] ∧
+      ((r = 0 ∧ (parseStringRaw (List.drop k0 (List.take e inp)) = none ∨ Low m' V' inp.length) ∧
+          V'.err ≠ 0 ∧ (V.err ≠ 0 → V'.err = V.err) ∧ NoNew m m' [] ∧
           m' ob1 = m ob1 ∧ m' ob2 = m ob2 ∧ (∃ k, k ≤ inp.length ∧ CurAt V' pb k)) ∨
        (r = 1 ∧ V'.err = V.err ∧ ∃ dec rest p,
           parseStringRaw (List.drop k0 (List.take e inp)) = some (dec, rest) ∧
@@ -141,12 +142,13 @@ theorem psr_step {m mi mi' : Mem} {pp pb : Nat} {inp : Bytes} {V Vi Vi' : PV} {a
 /-- Writing the parser block keeps the invariant. -/
 theorem psr_inv_upd {m mi : Mem} {pp pb : Nat} {inp : Bytes} {V Vi W : PV} {acc : Bytes}
     (hI : PInv m pp pb inp V mi Vi acc) (hW : W.WF) (hS : PSame Vi W) (h1 : W.sbuf = Vi.sbuf)
-    (h2 : W.slen = Vi.slen) (h3 : W.scap = Vi.scap) :
+    (h2 : W.slen = Vi.slen) (h3 : W.scap = Vi.scap)
+    (h4 : W.alloc = Vi.alloc := by rfl) :
     PInv m pp pb inp V (mi.upd pp W.enc) W acc := by
   obtain ⟨⟨c1, c2, c3, c4, c5, c6, c7, c8, c9⟩, hB, hS0, hK0, hN0, hF0⟩ := hI
   have hsb : sbId W = sbId Vi := by simp [sbId, h1]
   refine ⟨⟨by simp, hW, by rw [Mem.upd_ne _ _ (Ne.symm c4)]; exact c3, c4, c5, c6, c7, c8,
-    psr_allocInv_upd c9 (by simp [c1]) c5⟩, ?_, hS0.trans hS, ?_, ?_, ?_⟩
+    sbA_AV_upd c9 (by simp [c1]) c5 h4 hS.2.2.2.2.2.2.2⟩, ?_, hS0.trans hS, ?_, ?_, ?_⟩
   · rcases hB with ⟨b1, b2, b3, b4⟩ | ⟨sb, sblk, b1, b2, b3, b4, b5, b6, b7, b8, b9⟩
     · exact Or.inl ⟨h1 ▸ b1, h2 ▸ b2, h3 ▸ b3, b4⟩
     · refine Or.inr ⟨sb, sblk, h1 ▸ b1, b2, by rw [Mem.upd_ne _ _ b4]; exact b3, b4, b5, b6,
@@ -313,13 +315,13 @@ def AppendSpecS : Prop :=
   ∀ (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (s len : Nat),
     LexCtx m pp pb inp V → BufAt m pp pb V acc →
-    s + len ≤ inp.length → acc.length + len + 1 < 18446744073709551616 →
+    s + len ≤ inp.length → acc.length + len ≤ inp.length →
     EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .ptr pb s, .int IntTy.u64 len] →
     ∃ r m' V' acc', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 76 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
       LexCtx m' pp pb inp V' ∧ BufAt m' pp pb V' acc' ∧ BufOnly V V' ∧
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
-      (r = 0 ∨ (r = 1 ∧ acc' = acc ++ List.take len (List.drop s inp)))
+      ((r = 0 ∧ Low m' V' inp.length) ∨ (r = 1 ∧ acc' = acc ++ List.take len (List.drop s inp)))
 
 /-- `str_escape_call` plus `BufFresh`. -/
 def EscSpecS : Prop :=
@@ -327,7 +329,7 @@ def EscSpecS : Prop :=
     (pp pb : Nat) (inp : Bytes) (V : PV) (acc : Bytes) (k e : Nat),
     LexCtx m pp pb inp V → BufAt m pp pb V acc →
     CurAt V pb k → EndAt V pb e → k < e → e ≤ inp.length →
-    acc.length + 5 < 18446744073709551616 →
+    acc.length ≤ inp.length →
     EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0] →
     ∃ r m' V' acc' k', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 79 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
@@ -335,7 +337,8 @@ def EscSpecS : Prop :=
       Keep m m' (pp :: sbId V) ∧ NoNew m m' (sbId V') ∧ BufFresh m m' V V' ∧
       CurAt V' pb k' ∧ k ≤ k' ∧ k' < e ∧
       (escDecode (List.drop k (List.take e inp)) = none → r = 0) ∧
-      (r = 0 ∨ (r = 1 ∧ ∃ out, escDecode (List.drop k (List.take e inp)) =
+      ((r = 0 ∧ (escDecode (List.drop k (List.take e inp)) = none ∨ Low m' V' inp.length)) ∨
+       (r = 1 ∧ ∃ out, escDecode (List.drop k (List.take e inp)) =
           some (out, List.drop (k' + 1) (List.take e inp)) ∧ acc' = acc ++ out ∧
           out.length ≤ k' + 1 - k))
 
@@ -365,19 +368,20 @@ theorem psr_fail (lc : Locals) (m mi : Mem) (pp pb : Nat) (inp : Bytes) (V Vi : 
     (hk : k ≤ inp.length) (h0 : lc 0 = some (.ptr pp 0))
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2)
     (hd1 : ob1 ≠ pp ∧ ob1 ≠ pb ∧ ob1 ≠ allocMetaBlockId)
-    (hd2 : ob2 ≠ pp ∧ ob2 ≠ pb ∧ ob2 ≠ allocMetaBlockId) :
+    (hd2 : ob2 ≠ pp ∧ ob2 ≠ pb ∧ ob2 ≠ allocMetaBlockId)
+    (hbad : parseStringRaw (List.drop k0 (List.take e inp)) = none ∨ Low mi Vi inp.length) :
     ∃ m' V', ExS Gen.prog ⟨lc, mi, false⟩ psFAIL (.ret (some (.int IntTy.i32 0))) ⟨lc, m', false⟩ ∧
       PPost m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 0 m' V' := by
   obtain ⟨hC, hB, hS, hK, hN, hF⟩ := hI
   have hEi := psr_errOK_same hE hS
-  obtain ⟨m', hx, hC', hK', hN', hfree⟩ := str_fail_call lc mi [.var 0] pp pb inp Vi acc k hC hB
+  obtain ⟨m', hx, hC', hK', hN', hfree, hmt⟩ := str_fail_call lc mi [.var 0] pp pb inp Vi acc k hC hB
     hEi hcur hk (EvArgs.cons (EvE.var h0) EvArgs.nil)
   have hKp := psr_keep_pp hK hF hK'
   have hpbL : pb < 4294967295 := hC.2.2.2.2.2.2.1
   have hlen : inp.length < 4294967296 := hC.2.2.2.2.2.2.2.1
   refine ⟨m', _, ExS.seq hx (ExS.ret (EvE.const _)), hC', ?_, rfl, rfl, rfl, hS.2.1, hS.2.2.1,
     hS.2.2.2.1, hS.2.2.2.2.1, hS.2.2.2.2.2.1, hS.2.2.2.2.2.2, psr_keep3 hKp, fun _ => rfl,
-    Or.inl ⟨rfl, ?_, ?_, ?_, ?_, ?_, k, hk, hcur⟩⟩
+    Or.inl ⟨rfl, hbad.imp id fun h => h.congr hmt, ?_, ?_, ?_, ?_, ?_, k, hk, hcur⟩⟩
   · unfold ErrOK; dsimp only
     by_cases h : Vi.err = 0
     · simp only [h, if_true]
@@ -564,7 +568,7 @@ theorem psr_quote (lc : Locals) (m mi : Mem) (pp pb : Nat) (inp : Bytes) (V Vf :
     hS.2.2.2.2.2.1, hS.2.2.2.2.2.2, ?_, fun h => absurd (hspec.symm.trans h) (by simp),
     Or.inr ⟨rfl, hS.1, acc, List.drop (k + 1) (List.take e inp), Vf.sbuf, hspec, ?_, hOW, ?_⟩⟩
   · rw [hmx pb (Ne.symm c4) (Ne.symm hd1.2.1) (Ne.symm hd2.2.1)]; exact c3
-  · exact psr_allocInv_upd (psr_allocInv_upd (psr_allocInv_upd c9 (by simp [hm1]) hd1.2.2)
+  · exact sbA_AV_upd (V := Vf) (sbA_AV_upd (V := Vf) (sbA_AV_upd c9 (by simp [hm1]) hd1.2.2)
       (by simp [hm1o2]) hd2.2.2) (by simp [m2pp]) c5
   · intro x hx' hxm hxs
     simp at hx'
@@ -612,7 +616,7 @@ theorem psr_endAt {V W : PV} {pb e : Nat} (hS : PSame V W) (h : EndAt V pb e) : 
   unfold EndAt; rw [hS.2.1]; exact h
 
 theorem psr_same_cur (V : PV) (v : Nat) : PSame V { V with cur := v } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem psr_bool_true {a b : Prop} [Decidable a] [Decidable b] (ha : a) (hb : b) :
     (decide a && decide b) = true := by simp [ha, hb]
@@ -658,7 +662,7 @@ theorem psr_qb (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o
   · left
     rw [psr_bool_true hmx.1 hmx.2] at hmaxc
     obtain ⟨m', V', hx, hpost⟩ := psr_fail lc6 m mi pp pb inp V Vi acc k k0 e ob1 o1 ob2 o2
-      blk1 blk2 hI hE hcur (by omega) l60 h1 h2 hd1 hd2
+      blk1 blk2 hI hE hcur (by omega) l60 h1 h2 hd1 hd2 (Or.inr (Low.of_str c9 hmx.1 (by omega)))
     exact ⟨0, lc6, m', V', ExS.seq s6 (ExS.seq_ret (ExS.ite (bc := true) hmaxc
       (truthy_boolVal true) hx)), hpost⟩
   rw [psr_bool_false hmx] at hmaxc
@@ -680,11 +684,11 @@ theorem psr_qb (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o
   have hI1 := psr_step hI hC1 hB1 (psr_same_bufOnly hBO1) hK1 hN1 hF1
   have hcur1 : CurAt V1 pb k := by unfold CurAt; rw [psr_cur_bufOnly hBO1]; exact hcur
   have hlnot := psr_evLnot (m := m1) l74
-  rcases hr1 with hr0 | ⟨hr1, hacc1⟩
+  rcases hr1 with ⟨hr0, hlow⟩ | ⟨hr1, hacc1⟩
   · left
     subst hr0
     obtain ⟨m', V', hx, hpost⟩ := psr_fail lc7 m m1 pp pb inp V V1 acc1 k k0 e ob1 o1 ob2 o2
-      blk1 blk2 hI1 hE hcur1 (by omega) l70 h1 h2 hd1 hd2
+      blk1 blk2 hI1 hE hcur1 (by omega) l70 h1 h2 hd1 hd2 (Or.inr hlow)
     exact ⟨0, lc7, m', V', ExS.seq s6 (ExS.seq sMAX (ExS.seq sx1 (ExS.seq_ret
       (ExS.ite (bc := true) (by simpa using hlnot) (truthy_boolVal true) hx)))), hpost⟩
   subst hr1
@@ -731,7 +735,8 @@ theorem psr_qb (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o
     by_cases hke1 : k + 1 ≥ e
     · left
       obtain ⟨m', V', hx, hpost⟩ := psr_fail lc7 m m2 pp pb inp V V2 acc1 (k + 1) k0 e ob1 o1 ob2
-        o2 blk1 blk2 hI2 hE hcur2 (by omega) l70 h1 h2 hd1 hd2
+        o2 blk1 blk2 hI2 hE hcur2 (by omega) l70 h1 h2 hd1 hd2 (Or.inl (by
+          rw [hspec2, stringLoop_esc, List.drop_eq_nil_of_le (by simp; omega)]; rfl))
       exact ⟨0, lc7, m', V', ExS.seq s6 (ExS.seq sMAX (ExS.seq sx1 (ExS.seq sOK (ExS.seq sADV
         (ExS.seq sQ (ExS.seq_ret (ExS.ite (bc := true) (gcond hge hke1) (truthy_boolVal true)
           hx))))))), hpost⟩
@@ -745,11 +750,12 @@ theorem psr_qb (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o
     have l84 : lc8 4 = some (.int IntTy.i32 r3) := by simp [lc8]
     have hI3 := psr_step hI2 hC3 hB3 (psr_same_escOnly hEO3) hK3 hN3 hF3
     have hlnot3 := psr_evLnot (m := m3) l84
-    rcases hr3 with hr0 | ⟨hr1, out, hdec, hacc3, hlen3⟩
+    rcases hr3 with ⟨hr0, hwhy⟩ | ⟨hr1, out, hdec, hacc3, hlen3⟩
     · left
       subst hr0
       obtain ⟨m', V', hx, hpost⟩ := psr_fail lc8 m m3 pp pb inp V V3 acc3 k' k0 e ob1 o1 ob2 o2
-        blk1 blk2 hI3 hE hcur3 (by omega) l80 h1 h2 hd1 hd2
+        blk1 blk2 hI3 hE hcur3 (by omega) l80 h1 h2 hd1 hd2 (hwhy.imp (fun h => by
+          rw [hspec2, stringLoop_esc, h]) id)
       exact ⟨0, lc8, m', V', ExS.seq s6 (ExS.seq sMAX (ExS.seq sx1 (ExS.seq sOK (ExS.seq sADV
         (ExS.seq sQ (ExS.seq sEND (ExS.seq sx3 (ExS.seq_ret (ExS.ite (bc := true)
           (by simpa using hlnot3) (truthy_boolVal true) hx))))))))), hpost⟩
@@ -783,7 +789,8 @@ def LRes (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o2 : Na
   (∃ r V', o = .ret (some (.int IntTy.i32 r)) ∧
     PPost m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 r m' V') ∨
   (o = .normal ∧ lc' 0 = some (.ptr pp 0) ∧
-    ∃ V' acc', PInv m pp pb inp V m' V' acc' ∧ CurAt V' pb e)
+    ∃ V' acc', PInv m pp pb inp V m' V' acc' ∧ CurAt V' pb e ∧
+      parseStringRaw (List.drop k0 (List.take e inp)) = none)
 
 theorem psr_loop (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o2 : Nat)
     (blk1 blk2 : Block) (hG : PG m pp pb inp V e ob1 o1 ob2 o2 blk1 blk2)
@@ -855,7 +862,8 @@ theorem psr_loop (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2
       have l50 : lc5 0 = some (.ptr pp 0) := hP5.1
       by_cases hcc : c.toNat < 32
       · obtain ⟨m', V', hx, hpost⟩ := psr_fail lc5 m mi pp pb inp V Vi acc k k0 e ob1 o1 ob2 o2
-          blk1 blk2 hI hE hcur (by omega) l50 h1 h2 hd1 hd2
+          blk1 blk2 hI hE hcur (by omega) l50 h1 h2 hd1 hd2 (Or.inl (by
+            rw [hspec, psr_slice hk he hc]; exact stringLoop_ctrl _ _ c hcc))
         exact ⟨_, lc5, m', ExS.loop_ret (ExS.ite (bc := true) hlt' (truthy_boolVal true)
           (ExS.seq hset5 (ExS.seq sQB (ExS.seq_ret (ExS.ite (bc := true) (gcond hctrl hcc)
             (truthy_boolVal true) hx))))), Or.inl ⟨0, V', rfl, hpost⟩⟩
@@ -878,7 +886,8 @@ theorem psr_loop (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2
   · have hke' : k = e := by omega
     subst hke'
     exact ⟨_, lc, mi, ExS.loop_brk (ExS.ite (bc := false) (gcond' hlt hk) (truthy_boolVal false)
-      ExS.brk), Or.inr ⟨rfl, l0, Vi, acc, hI, hcur⟩⟩
+      ExS.brk), Or.inr ⟨rfl, l0, Vi, acc, hI, hcur, by
+        rw [hspec, List.drop_eq_nil_of_le (as := List.take k inp) (i := k) (by simp; omega)]; exact stringLoop_nil _⟩⟩
 
 end GlTF.C.Proofs
 
@@ -932,7 +941,8 @@ theorem psr_set_error_post (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e 
     (hkl : k0 ≤ inp.length) (hcur : CurAt V pb k0)
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2)
     (hd1 : ob1 ≠ pp ∧ ob1 ≠ pb ∧ ob1 ≠ allocMetaBlockId)
-    (hd2 : ob2 ≠ pp ∧ ob2 ≠ pb ∧ ob2 ≠ allocMetaBlockId) :
+    (hd2 : ob2 ≠ pp ∧ ob2 ≠ pb ∧ ob2 ≠ allocMetaBlockId)
+    (hbad : parseStringRaw (List.drop k0 (List.take e inp)) = none) :
     PPost m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 0
       (m.upd pp (psrSE V pb k0).enc) (psrSE V pb k0) := by
   obtain ⟨c1, hW, c3, c4, c5, c6, c7, c8, c9⟩ := hC
@@ -952,8 +962,8 @@ theorem psr_set_error_post (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e 
   have hpp : (m pp).isSome := by simp [c1]
   unfold PPost
   refine ⟨⟨by simp, hW', by rw [Mem.upd_ne _ _ (Ne.symm c4)]; exact c3, c4, c5, c6, c7, c8,
-    psr_allocInv_upd c9 hpp c5⟩, hErr, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_,
-    fun _ => rfl, Or.inl ⟨rfl, ?_, ?_, ?_, ?_, ?_, k0, hkl, hcur⟩⟩
+    sbA_AV_upd c9 hpp c5⟩, hErr, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩, ?_,
+    fun _ => rfl, Or.inl ⟨rfl, Or.inl hbad, ?_, ?_, ?_, ?_, ?_, k0, hkl, hcur⟩⟩
   · intro x hx _ _
     have : x ≠ pp := by simp at hx; exact hx.1
     exact Mem.upd_ne _ _ this
@@ -1013,15 +1023,16 @@ theorem psr_body (hApp : AppendSpecS) (hEsc : EscSpecS)
   have hcE := psr_evCur (rr := false) l0 hA0 hW0 hcur0 c7 (by omega)
   have hge := evPtrGe hcE (psr_evEnd (rr := false) l0 hA0 hW0 hend0 c7 (by omega))
   -- the failure exit through set_error
-  have hSE : ∃ r lc' m' V', ExS Gen.prog ⟨lcF, m.upd pp V0.enc, false⟩
+  have hSE : parseStringRaw (List.drop k0 (List.take e inp)) = none → ∃ r lc' m' V', ExS Gen.prog ⟨lcF, m.upd pp V0.enc, false⟩
       (.seq (.call none 74 [(.var 0), psCUR]) (.ret (some (.const (.int ⟨32, true⟩ 0)))))
       (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ ∧
       PPost m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 r m' V' := by
+    intro hbad
     have hx := set_error_call lcF (m.upd pp V0.enc) [.var 0, psCUR] pp V0 pb k0 hA0 hW0 hE c7
       (by omega) (EvArgs.cons (EvE.var l0) (EvArgs.cons hcE EvArgs.nil))
     rw [Mem.upd_upd] at hx
     exact ⟨0, lcF, _, _, ExS.seq hx (ExS.ret (EvE.const _)),
-      psr_set_error_post m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 hC hE (by omega) (by omega) hcur h1 h2 hd1 hd2⟩
+      psr_set_error_post m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 hC hE (by omega) (by omega) hcur h1 h2 hd1 hd2 hbad⟩
   have hpre : ∀ (s : Stmt) (r : Nat) (lc' : Locals) (m' : Mem),
       ExS Gen.prog ⟨lcF, m.upd pp V0.enc, false⟩ s (.ret (some (.int IntTy.i32 r))) ⟨lc', m', false⟩ →
       ExS Gen.prog ⟨lcF, m, false⟩ (.seq (.store .ptr (.field (.var 0) 72) (.const .null))
@@ -1052,8 +1063,8 @@ theorem psr_body (hApp : AppendSpecS) (hEsc : EscSpecS)
       have hpp : (m pp).isSome := by simp [c1]
       have hI1 : PInv m pp pb inp V (m.upd pp V1.enc) V1 [] := by
         refine ⟨⟨Mem.upd_same _ _ _, hW1, by rw [Mem.upd_ne _ _ (Ne.symm c4)]; exact c3, c4, c5, c6,
-          c7, c8, psr_allocInv_upd c9 hpp c5⟩, Or.inl ⟨rfl, rfl, rfl, rfl⟩,
-          ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_⟩
+          c7, c8, sbA_AV_upd c9 hpp c5⟩, Or.inl ⟨rfl, rfl, rfl, rfl⟩,
+          ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_⟩
         · intro x hx _ _
           have : x ≠ pp := by simp at hx; exact hx
           exact Mem.upd_ne _ _ this
@@ -1082,24 +1093,26 @@ theorem psr_body (hApp : AppendSpecS) (hEsc : EscSpecS)
         exact hpre _ r lc'' m'' (ExS.seq (ExS.ite (bc := false) hcond
           (truthy_boolVal false) ExS.skip) (ExS.seq sADV (ExS.seq s3 h)))
       rw [psr_loop_eq]
-      rcases hres with ⟨r, V', rfl, hpost⟩ | ⟨rfl, l0', V', acc', hI', hcur'⟩
+      rcases hres with ⟨r, V', rfl, hpost⟩ | ⟨rfl, l0', V', acc', hI', hcur', hbad⟩
       · exact ⟨r, lc', m', V', hpre2 r lc' m' (ExS.seq_ret hx), hpost⟩
       · obtain ⟨m'', V'', hx', hpost⟩ := psr_fail lc' m m' pp pb inp V V' acc' e k0 e ob1 o1 ob2
-          o2 blk1 blk2 hI' hE hcur' he l0' h1 h2 hd1 hd2
+          o2 blk1 blk2 hI' hE hcur' he l0' h1 h2 hd1 hd2 (Or.inl hbad)
         exact ⟨0, lc', m'', V'', hpre2 0 lc' m'' (ExS.seq hx hx'), hpost⟩
     · have hcond : EvE Gen.prog ⟨lcF, m.upd pp V0.enc, false⟩ (.lor (.bin .ge none psCUR psEND)
           (.bin .ne (some ⟨32, true⟩) (.cast ⟨32, true⟩ (.load (.int ⟨8, true⟩) psCUR))
             (.const (.int ⟨32, true⟩ 34)))) (boolVal true) :=
         EvE.lor_false (gcond' hge (by omega)) (truthy_boolVal false)
           (gcond hne hq) (truthy_boolVal true)
-      obtain ⟨r, lc', m', V', hx, hpost⟩ := hSE
+      obtain ⟨r, lc', m', V', hx, hpost⟩ := hSE (by
+        rw [psr_slice hke he hc]; simp [parseStringRaw, hq])
       exact ⟨r, lc', m', V', hpre _ r lc' m' (ExS.seq_ret (ExS.ite (bc := true) hcond
         (truthy_boolVal true) hx)), hpost⟩
   · have hcond : EvE Gen.prog ⟨lcF, m.upd pp V0.enc, false⟩ (.lor (.bin .ge none psCUR psEND)
         (.bin .ne (some ⟨32, true⟩) (.cast ⟨32, true⟩ (.load (.int ⟨8, true⟩) psCUR))
           (.const (.int ⟨32, true⟩ 34)))) (boolVal true) :=
       EvE.lor_true (gcond hge (by omega)) (truthy_boolVal true)
-    obtain ⟨r, lc', m', V', hx, hpost⟩ := hSE
+    obtain ⟨r, lc', m', V', hx, hpost⟩ := hSE (by
+      rw [List.drop_eq_nil_of_le (by simp; omega)]; rfl)
     exact ⟨r, lc', m', V', hpre _ r lc' m' (ExS.seq_ret (ExS.ite (bc := true) hcond
       (truthy_boolVal true) hx)), hpost⟩
 
@@ -1121,10 +1134,11 @@ theorem parse_string_raw_call_of (hApp : AppendSpecS) (hEsc : EscSpecS)
       LexCtx m' pp pb inp V' ∧ ErrOK pb V' ∧
       V'.sbuf = 0 ∧ V'.slen = 0 ∧ V'.scap = 0 ∧
       V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
-      V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧
+      V'.maxstr = V.maxstr ∧ (V'.pf = V.pf ∧ V'.tot = V.tot) ∧
       Keep m m' [pp, ob1, ob2] ∧
       (parseStringRaw (List.drop k0 (List.take e inp)) = none → r = 0) ∧
-      ((r = 0 ∧ V'.err ≠ 0 ∧ (V.err ≠ 0 → V'.err = V.err) ∧ NoNew m m' [] ∧
+      ((r = 0 ∧ (parseStringRaw (List.drop k0 (List.take e inp)) = none ∨ Low m' V' inp.length) ∧
+          V'.err ≠ 0 ∧ (V.err ≠ 0 → V'.err = V.err) ∧ NoNew m m' [] ∧
           m' ob1 = m ob1 ∧ m' ob2 = m ob2 ∧ (∃ k, k ≤ inp.length ∧ CurAt V' pb k)) ∨
        (r = 1 ∧ V'.err = V.err ∧ ∃ dec rest p,
           parseStringRaw (List.drop k0 (List.take e inp)) = some (dec, rest) ∧
@@ -1151,10 +1165,11 @@ theorem parse_string_raw_call (lc : Locals) (m : Mem) (d : Nat) (args : List Exp
       LexCtx m' pp pb inp V' ∧ ErrOK pb V' ∧
       V'.sbuf = 0 ∧ V'.slen = 0 ∧ V'.scap = 0 ∧
       V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
-      V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧
+      V'.maxstr = V.maxstr ∧ (V'.pf = V.pf ∧ V'.tot = V.tot) ∧
       Keep m m' [pp, ob1, ob2] ∧
       (parseStringRaw (List.drop k0 (List.take e inp)) = none → r = 0) ∧
-      ((r = 0 ∧ V'.err ≠ 0 ∧ (V.err ≠ 0 → V'.err = V.err) ∧ NoNew m m' [] ∧
+      ((r = 0 ∧ (parseStringRaw (List.drop k0 (List.take e inp)) = none ∨ Low m' V' inp.length) ∧
+          V'.err ≠ 0 ∧ (V.err ≠ 0 → V'.err = V.err) ∧ NoNew m m' [] ∧
           m' ob1 = m ob1 ∧ m' ob2 = m ob2 ∧ (∃ k, k ≤ inp.length ∧ CurAt V' pb k)) ∨
        (r = 1 ∧ V'.err = V.err ∧ ∃ dec rest p,
           parseStringRaw (List.drop k0 (List.take e inp)) = some (dec, rest) ∧

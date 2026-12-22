@@ -86,7 +86,11 @@ def ParserBufZero (V : PV) : Prop :=
 /-- Parser fields that no tree-parsing path changes. -/
 def ParserFixed (V V' : PV) : Prop :=
   V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
-  V'.maxstr = V.maxstr ∧ V'.pf = V.pf
+  V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧ V'.tot = V.tot
+
+theorem Low.of_fixed {m m' : Mem} {V V' : PV} {N : Nat} (h : Low m V' N) (hf : ParserFixed V V')
+    (hm : readAllocMeta m' = readAllocMeta m := by rfl) : Low m' V N :=
+  h.congr hm hf.2.2.2.1.symm hf.2.2.1.symm hf.2.2.2.2.1.symm hf.2.2.2.2.2.2.symm
 
 /-- Parser fields after a successful value/array/object call. -/
 def ParserSuccess (V V' : PV) : Prop :=
@@ -154,7 +158,7 @@ theorem TreeCtx.lit_ne {m pp pb sp ob inp V k0 e oo f32}
   exact ⟨a19,a20,a21,a22⟩
 
 theorem ParserSuccess.refl (V : PV) (hbuf : ParserBufZero V) : ParserSuccess V V :=
-  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hbuf⟩
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hbuf⟩
 
 /-- Every non-metadata block live in `m` is still live in `m'`. -/
 def LiveSub (m m' : Mem) : Prop :=

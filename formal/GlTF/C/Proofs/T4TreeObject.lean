@@ -121,15 +121,16 @@ theorem free_key (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (hf : Fld blk (24 * n) p) (hs : StrRepAt m p s kids) (hab : ab ∉ kids) (hko : ∀ x ∈ kids, x ∈ own)
     (h1 : ∀ x ∈ own1, x ∈ own ∧ x ∉ kids) (h2 : ∀ x ∈ own, x ∉ kids → x ∈ own1) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.freeAny obKey) .normal ⟨lc, m', false⟩ ∧
-      RunAt m0 m' pp pb sp ob inp V0 V k own1 ∧ ∀ x, x ∉ kids → m' x = m x := by
+      RunAt m0 m' pp pb sp ob inp V0 V k own1 ∧ (∀ x, x ∉ kids → m' x = m x) ∧
+      readAllocMeta m' = readAllocMeta m := by
   have ha := evField (q := 0) h4 h7 hm (by have := hf.1; omega)
   cases hs with
   | nil =>
     exact ⟨m, ExS.freeAny_null (vfree_evLoadNullAt ha hm hf) rfl,
-      R.reown (fun x hx => (h1 x hx).1) (fun x hx => h2 x hx (by simp)), fun _ _ => rfl⟩
+      R.reown (fun x hx => (h1 x hx).1) (fun x hx => h2 x hx (by simp)), fun _ _ => rfl, rfl⟩
   | @some kb kblk _ a1 a2 a3 a4 a5 =>
     refine ⟨m.erase kb, ExS.freeAny (evLoadPtrK ha hm hf a1 (by decide)) rfl a2 a3,
-      R.erase S (hko kb (by simp)) (by simpa using h1) (by simpa using h2), fun x hx => ?_⟩
+      R.erase S (hko kb (by simp)) (by simpa using h1) (by simpa using h2), fun x hx => ?_, sbA_meta_erase a2⟩
     simp only [List.mem_singleton] at hx; simp [Mem.erase, hx]
 
 theorem free_val (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
@@ -140,7 +141,8 @@ theorem free_val (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (h1 : ∀ x ∈ own1, x ∈ own ∧ x ∉ nb :: vids) (h2 : ∀ x ∈ own, x ∉ nb :: vids → x ∈ own1) :
     ∃ m1 m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 110 [obVal]) .normal ⟨lc, m1, false⟩ ∧
       ExS Gen.prog ⟨lc, m1, false⟩ (.freeAny obVal) .normal ⟨lc, m', false⟩ ∧
-      RunAt m0 m' pp pb sp ob inp V0 V k own1 ∧ ∀ x, x ∉ nb :: vids → m' x = m x := by
+      RunAt m0 m' pp pb sp ob inp V0 V k own1 ∧ (∀ x, x ∉ nb :: vids → m' x = m x) ∧
+      readAllocMeta m' = readAllocMeta m := by
   have hl := hf.1
   obtain ⟨hM, _⟩ := R.fresh nb (hko nb (by simp))
   have hnv := ValAt_not_mem_self hv
@@ -149,11 +151,11 @@ theorem free_val (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
   have R1 := R.freed S (own1 := own.filter (fun x => decide (x ∉ vids))) (hko nb (by simp))
     (fun x hx => ⟨hko x (by simp [hx]), by rintro rfl; exact hnv hx⟩) hF
     (fun x hx => by simpa using hx) (fun x hx hx2 => by simp [hx, hx2])
-  obtain ⟨_, ⟨b0, b1, hb0, hb1, _⟩, _, hke, _, _⟩ := hF
+  obtain ⟨_, ⟨b0, b1, hb0, hb1, _⟩, _, hke, hmt, _⟩ := hF
   simp only [List.mem_cons, not_or] at hab
   have hm1 : m1 ab = some blk := (hke ab hab.1 hab.2).trans hm
   refine ⟨m1, m1.erase nb, x1, ExS.freeAny (evLoadPtrK (evField h4 h7 hm1 (by omega)) hm1 hf hnb
-    (by decide)) rfl hM hb1, R1.erase S (by simp [hko nb, hnv]) ?_ ?_, ?_⟩
+    (by decide)) rfl hM hb1, R1.erase S (by simp [hko nb, hnv]) ?_ ?_, ?_, (sbA_meta_erase hM).trans hmt⟩
   · intro x hx
     have := h1 x hx
     simp only [List.mem_cons, not_or] at this
@@ -173,7 +175,8 @@ theorem object_loop1 (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
       (xs : List (Bytes × Value)) (iv : Val) (cap : Nat), xs.length = n →
       LoopSt ObjL 7 depth m0 pp pb sp ob inp V0 oo lc m V k own xs iv cap →
       ∃ lc' m' own', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__parse_object_loop1 .normal ⟨lc', m', false⟩ ∧
-        lc' 0 = lc 0 ∧ lc' 4 = lc 4 ∧ RunAt m0 m' pp pb sp ob inp V0 V k own' ∧
+        lc' 0 = lc 0 ∧ lc' 4 = lc 4 ∧ readAllocMeta m' = readAllocMeta m ∧
+        RunAt m0 m' pp pb sp ob inp V0 V k own' ∧
         ((iv = .null ∧ own' = []) ∨ ∃ ab, iv = .ptr ab 0 ∧ own' = [ab]) by
     intro lc m V k own xs iv cap H; exact h _ lc m V k own xs iv cap rfl H
   intro n
@@ -182,7 +185,7 @@ theorem object_loop1 (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
     intro lc m V k own xs iv cap hn H
     have hgt := aevGtU64 (EvE.var (s := ⟨lc, m, false⟩) H.lj) (sbA_c64 _ 0 (by decide)) (by omega)
       (by decide)
-    refine ⟨lc, m, own, ?_, rfl, rfl, H.run, ?_⟩
+    refine ⟨lc, m, own, ?_, rfl, rfl, rfl, H.run, ?_⟩
     · rw [obL1_eq]
       exact ExS.loop_brk (ExS.ite (bc := false) (gcond' hgt (by omega)) (truthy_boolVal false) ExS.brk)
     · rcases H.items with ⟨h1, _, _, h2⟩ | ⟨ab, blk, ids, h1, _, _, _, _, _, h2, _, h3⟩
@@ -218,7 +221,7 @@ theorem object_loop1 (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
     have hnd := h8
     simp only [List.nodup_cons, List.mem_append, List.mem_cons, not_or, List.nodup_append] at hnd
     obtain ⟨⟨hab1, hab2, hab3, hab4⟩, hnd1, ⟨hnd2, hnd3, hdj2⟩, hdj⟩ := hnd
-    obtain ⟨m2, x2, R2, o2⟩ := free_key S H.run (own1 := ab :: (i1 ++ nb :: vids)) w4 w7 h3 f0 hs hab2
+    obtain ⟨m2, x2, R2, o2, hmt2⟩ := free_key S H.run (own1 := ab :: (i1 ++ nb :: vids)) w4 w7 h3 f0 hs hab2
       (fun x hx => by simp [hx])
       (by
         intro x hx
@@ -243,7 +246,7 @@ theorem object_loop1 (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
     have hval2 : ValAt m2 nb 0 v vids := hval.congr
       (o2 nb fun hk => hdj2 nb hk nb (Or.inl rfl) rfl)
       (fun x hx => o2 x fun hk => hdj2 x hk x (Or.inr hx) rfl)
-    obtain ⟨m3, m4, x3, x4, R4, o4⟩ := free_val S R2 (own1 := ab :: i1) w4 w7 h3' f16 hnb hval2
+    obtain ⟨m3, m4, x3, x4, R4, o4, hmt4⟩ := free_val S R2 (own1 := ab :: i1) w4 w7 h3' f16 hnb hval2
       (by simp [hab3, hab4]) (fun x hx => by simp only [List.mem_cons, List.mem_append] at hx ⊢; exact Or.inr (Or.inr hx))
       (by
         intro x hx
@@ -266,11 +269,11 @@ theorem object_loop1 (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) :
       rw [o4 x (by simp only [List.mem_cons, not_or]; exact
         ⟨fun hk => hdj x hx x (Or.inr (Or.inl hk)) rfl, fun hk => hdj x hx x (Or.inr (Or.inr hk)) rfl⟩),
         o2 x fun hk => hdj x hx x (Or.inl hk) rfl]
-    obtain ⟨l2, m5, own5, hx5, e0, e4, R5, hown⟩ := ih l1 m4 V k (ab :: i1) ys (.ptr ab 0) cap hyl
+    obtain ⟨l2, m5, own5, hx5, e0, e4, hmt5, R5, hown⟩ := ih l1 m4 V k (ab :: i1) ys (.ptr ab 0) cap hyl
       ⟨H.l0, H.l1, H.l2, H.l3, H.l4, by simp [l1], H.lcap, R4, Or.inr ⟨ab, blk, i1, rfl, h2, h3'',
         h4, h5, by simp at h6; omega, rfl, List.nodup_cons.mpr ⟨hab1, hnd1⟩, hys4⟩,
         by have := H.hn; simp at this; omega⟩
-    refine ⟨l2, m5, own5, ?_, e0, e4, R5, hown⟩
+    refine ⟨l2, m5, own5, ?_, e0, e4, hmt5.trans (hmt4.trans hmt2), R5, hown⟩
     rw [obL1_eq] at hx5 ⊢
     have hvl := evLoadPtrK (evField (q := 16) w4 w7 h3' (by have := f16.1; omega)) h3' f16 hnb (by decide)
     exact ExS.loop_next (ExS.ite (bc := true) (gcond hgt (by omega)) (truthy_boolVal true)
@@ -285,7 +288,7 @@ theorem key_call (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (h7 : lc 7 = some (.int IntTy.u64 n)) :
     ∃ r m1 V1, ExS Gen.prog ⟨lc, m, false⟩ (.call (some 13) 81 [.var 0, .field obItem 0, .field obItem 8])
         .normal ⟨lc.upd 13 (.int IntTy.i32 r), m1, false⟩ ∧
-      ((r = 0 ∧ ∃ k1, RunAt m0 m1 pp pb sp ob inp V0 V1 k1 own ∧ ∀ x ∈ own, m1 x = m x) ∨
+      ((r = 0 ∧ (parseStringRaw (valueSlice inp k e) = none ∨ Low m1 V0 inp.length) ∧ ∃ k1, RunAt m0 m1 pp pb sp ob inp V0 V1 k1 own ∧ ∀ x ∈ own, m1 x = m x) ∨
        (r = 1 ∧ ∃ dec rest p kids, parseStringRaw (valueSlice inp k e) = some (dec, rest) ∧
           RunAt m0 m1 pp pb sp ob inp V0 V1 (e - rest.length) (own ++ kids) ∧ V1.err = V.err ∧
           StrRepAt m1 p dec kids ∧ (∀ x ∈ kids, m x = none) ∧ (∀ x ∈ own, x ≠ ab → m1 x = m x) ∧
@@ -315,12 +318,12 @@ theorem key_call (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     obtain ⟨hxM, hxd⟩ := R.fresh x hx
     exact hK x (by simp [(S.dead_ne hxd).1, hxa]) hxM (R.olive x hx)
   refine ⟨r, m1, V1, hx, ?_⟩
-  rcases hcase with ⟨rfl, a1, a2, a3, a4, _, k', hk', hc'⟩ | ⟨rfl, a1, dec, rest, p, hsp', hcur, hOW, hOS⟩
+  rcases hcase with ⟨rfl, a0, a1, a2, a3, a4, _, k', hk', hc'⟩ | ⟨rfl, a1, dec, rest, p, hsp', hcur, hOW, hOS⟩
   · have hown' : ∀ x ∈ own, m1 x = m x := fun x hx => by
       by_cases h : x = ab
       · subst h; exact a4
       · exact hown x hx h
-    exact Or.inl ⟨rfl, k', R.step hC hE ⟨g1, g2, g3, g4, g5, g6⟩ ⟨z1, z2, z3⟩ a2 hc' hk' hsp hold R.fresh
+    exact Or.inl ⟨rfl, a0.imp id fun h => (h.of_fixed ⟨g1, g2, g3, g4, g5, g6⟩).of_fixed R.fixed, k', R.step hC hE ⟨g1, g2, g3, g4, g5, g6⟩ ⟨z1, z2, z3⟩ a2 hc' hk' hsp hold R.fresh
       (fun x hx hxM hxo => a3 x (R.nn x hx hxM hxo) hxM (by simp))
       (fun x hx => by rw [hown' x hx]; exact R.olive x hx), hown'⟩
   · unfold OutWrites at hOW
@@ -362,7 +365,7 @@ theorem palloc_call (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (R : RunAt m0 m pp pb sp ob inp V0 V k own) (h0 : lc 0 = some (.ptr pp 0)) :
     ∃ res m1 V1, ExS Gen.prog ⟨lc, m, false⟩ (.call (some 6) 103 [.var 0, .const (.int ⟨64, false⟩ 24)])
         .normal ⟨lc.upd 6 res, m1, false⟩ ∧ V1.err = V.err ∧
-      ((res = .null ∧ m1 = m ∧ V1 = V) ∨
+      ((res = .null ∧ m1 = m ∧ V1 = V ∧ Low m V0 inp.length) ∨
        ∃ nb, res = .ptr nb 0 ∧ nb < 4294967295 ∧ nb ≠ allocMetaBlockId ∧ m nb = none ∧
         m1 nb = some (List.replicate 24 0) ∧ (∀ x ∈ own, m1 x = m x) ∧
         RunAt m0 m1 pp pb sp ob inp V0 V1 k (own ++ [nb])) := by
@@ -372,8 +375,9 @@ theorem palloc_call (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
   have hc := ExS.call_dst (d := 6) (f := 103) (fn := Gen.tg3json__parser_alloc) (EvArgs.cons
     (EvE.var (s := ⟨lc, m, false⟩) h0) (EvArgs.cons (EvE.const (.int IntTy.u64 24)) EvArgs.nil)) rfl rfl hx
   refine ⟨res, m1, V1, hc, ?_⟩
-  rcases hP with ⟨h1, h2, h3, _, _⟩ | ⟨nb, nblk, h1, g1, g2, g3, g4, g5, rfl, g6, g7, g8, g9, _, _⟩
-  · exact ⟨by rw [h3], Or.inl ⟨h1, h2, h3⟩⟩
+  rcases hP with ⟨h1, h2, h3, _, h5⟩ | ⟨nb, nblk, h1, g1, g2, g3, g4, g5, rfl, g6, g7, g8, g9, _, _⟩
+  · exact ⟨by rw [h3], Or.inl ⟨h1, h2, h3,
+      (h5 inp.length (by unfold reqMax; omega)).of_fixed R.fixed⟩⟩
   have hd0 := R.live0 g3 g4
   have hW : V1.WF := by
     rw [g7]
@@ -389,7 +393,7 @@ theorem palloc_call (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
   refine R.step ⟨g6, hW, by rw [hoth pb S.pp_pb.symm S.pbM S.live.2.1]; exact a3, a4, a5, a6, a7, a8, g8⟩
     ?_ ?_ ?_ ?_ ?_ R.hk ?_ (fun x h1 _ h2 h3 => hoth x h1 h2 h3) ?_ ?_ ?_
   · rw [g7]; exact R.eok
-  · rw [g7]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [g7]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · rw [g7]; exact R.bz
   · intro _; rw [g7]
   · rw [g7]; exact R.cur
@@ -488,11 +492,11 @@ theorem ObMid.drop_key (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (hex : ex = kids ++ ex1) (hnd : (ab :: (ids ++ ex)).Nodup) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.freeAny obKey) .normal ⟨lc, m', false⟩ ∧
       ObMid depth m0 pp pb sp ob inp V0 oo xs ab cap ids lc m' V k ex1 blk ∧
-      ∀ x, x ∉ kids → m' x = m x := by
+      (∀ x, x ∉ kids → m' x = m x) ∧ readAllocMeta m' = readAllocMeta m := by
   subst hex
   simp only [List.nodup_cons, List.mem_append, not_or, List.nodup_append] at hnd
   obtain ⟨⟨ha1, ha2, ha3⟩, hn1, ⟨hn2, hn3, hd2⟩, hd1⟩ := hnd
-  obtain ⟨m', hx, R, ho⟩ := free_key S M.run (own1 := ab :: (ids ++ ex1)) M.l4 M.l7 M.hb hf hs ha2
+  obtain ⟨m', hx, R, ho, hmt⟩ := free_key S M.run (own1 := ab :: (ids ++ ex1)) M.l4 M.l7 M.hb hf hs ha2
     (fun x hx => by simp [hx])
     (by
       intro x hx
@@ -510,7 +514,12 @@ theorem ObMid.drop_key (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
       · exact absurd h hk
       · exact Or.inr (Or.inr h))
   exact ⟨m', hx, M.mem R ((ho ab ha2).trans M.hb) rfl rfl fun x hx =>
-    ho x fun hk => hd1 x hx x (Or.inl hk) rfl, ho⟩
+    ho x fun hk => hd1 x hx x (Or.inl hk) rfl, ho, hmt⟩
+
+/-- Why an iteration may stop without success. -/
+def IterWhy (m' : Mem) (V0 : PV) (N depth : Nat) (spec : Option (Bytes × Value × Bytes)) : Prop :=
+  spec = none ∨ Low m' V0 N ∨ ∃ key v r2, spec = some (key, v, r2) ∧
+    ((∀ b r, skipWs r2 = b :: r → b ≠ 44 ∧ b ≠ 125) ∨ (V0.dl ≠ 0 ∧ V0.dl < depth + 1 + v.height))
 
 /-- What one iteration establishes. -/
 def ObIter (st : Stmt) (depth : Nat) (m0 : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V0 : PV) (e oo : Nat)
@@ -518,7 +527,7 @@ def ObIter (st : Stmt) (depth : Nat) (m0 : Mem) (pp pb sp ob : Nat) (inp : Bytes
     (spec : Option (Bytes × Value × Bytes)) : Prop :=
   ∃ o lc' m' V' k' own' xs' iv' cap', ExS Gen.prog ⟨lc, m, false⟩ st o ⟨lc', m', false⟩ ∧
     LoopSt ObjL 7 depth m0 pp pb sp ob inp V0 oo lc' m' V' k' own' xs' iv' cap' ∧
-    ((o = .brk ∧ lc' 14 = some (.int IntTy.i32 0)) ∨
+    ((o = .brk ∧ lc' 14 = some (.int IntTy.i32 0) ∧ IterWhy m' V0 inp.length depth spec) ∨
      ∃ key v r2, spec = some (key, v, r2) ∧ xs' = xs ++ [(key, v)] ∧ V'.err = V0.err ∧
       ((o = .brk ∧ lc' 14 = some (.int IntTy.i32 1) ∧ ∃ r, skipWs r2 = 125 :: r ∧ k' = e - r.length) ∨
        (o = .cont ∧ lc' 14 = some (.int IntTy.i32 0) ∧ k < k' ∧ k' ≤ e ∧
@@ -527,23 +536,25 @@ def ObIter (st : Stmt) (depth : Nat) (m0 : Mem) (pp pb sp ob : Nat) (inp : Bytes
 theorem ObIter.pre {st st' : Stmt} {lc' : Locals} {m' : Mem} {f : Nat} {spec spec'}
     (hx : ∀ {o s'}, ExS Gen.prog ⟨lc', m', false⟩ st' o s' → (o = .brk ∨ o = .cont) →
       ExS Gen.prog ⟨lc, m, false⟩ st o s')
-    (hs : ∀ r, spec' = some r → spec = some r) (hk : k ≤ k1)
+    (hs : spec = spec') (hk : k ≤ k1)
     (h : ObIter st' depth m0 pp pb sp ob inp V0 e oo xs f f32 lc' m' k1 spec') :
     ObIter st depth m0 pp pb sp ob inp V0 e oo xs f f32 lc m k spec := by
+  subst hs
   obtain ⟨o, l2, m2, V2, k2, own2, xs2, iv2, cap2, h1, h2, h3⟩ := h
   rcases h3 with ⟨rfl, h3⟩ | ⟨key, v, r2, e1, e2, e3, h3⟩
   · exact ⟨_, l2, m2, V2, k2, own2, xs2, iv2, cap2, hx h1 (Or.inl rfl), h2, Or.inl ⟨rfl, h3⟩⟩
   · rcases h3 with ⟨rfl, h3⟩ | ⟨rfl, h3, h4, h5⟩
     · exact ⟨_, l2, m2, V2, k2, own2, xs2, iv2, cap2, hx h1 (Or.inl rfl), h2,
-        Or.inr ⟨key, v, r2, hs _ e1, e2, e3, Or.inl ⟨rfl, h3⟩⟩⟩
+        Or.inr ⟨key, v, r2, e1, e2, e3, Or.inl ⟨rfl, h3⟩⟩⟩
     · exact ⟨_, l2, m2, V2, k2, own2, xs2, iv2, cap2, hx h1 (Or.inr rfl), h2,
-        Or.inr ⟨key, v, r2, hs _ e1, e2, e3, Or.inr ⟨rfl, h3, by omega, h5⟩⟩⟩
+        Or.inr ⟨key, v, r2, e1, e2, e3, Or.inr ⟨rfl, h3, by omega, h5⟩⟩⟩
 
 theorem ObMid.brk (M : ObMid depth m0 pp pb sp ob inp V0 oo xs ab cap ids lc m V k [] blk) {st : Stmt}
     {lc0 : Locals} {m' : Mem} {f : Nat} {spec}
+    (hw : IterWhy m V0 inp.length depth spec)
     (hx : ExS Gen.prog ⟨lc0, m', false⟩ st .brk ⟨lc, m, false⟩) :
     ObIter st depth m0 pp pb sp ob inp V0 e oo xs f f32 lc0 m' k1 spec :=
-  ⟨_, lc, m, V, k, _, xs, _, cap, hx, M.exit, Or.inl ⟨rfl, M.l14⟩⟩
+  ⟨_, lc, m, V, k, _, xs, _, cap, hx, M.exit, Or.inl ⟨rfl, M.l14, hw⟩⟩
 
 theorem ob_phase3 {f : Nat} (hd : depth < 18446744073709551616)
     (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32) (hIH : ∀ L' < e - k0, ValueClaim L') (hk0 : k0 < k)
@@ -580,16 +591,16 @@ theorem ob_phase3 {f : Nat} (hd : depth < 18446744073709551616)
   have T := M2.run.ctx S hke (b := nb) (q := 0) (by simp) hvb2 (by omega)
   rcases value_call (dd := 13) (fuel := f) (hIH (e - k) (by omega)) rfl T M.l0 M.l1 M.l3 hd
       (hvE M.l4 M.l7 M2.hb) hf with
-    ⟨m3, V3, x2, hF⟩ | ⟨m3, V3, v, rest, vids, hp, x2, hF, hcur⟩
+    ⟨m3, V3, x2, hF, hwhy⟩ | ⟨m3, V3, v, rest, vids, hp, x2, hF, hcur⟩
   · obtain ⟨k3, R3, o3⟩ := M2.run.failed S (by simp) hF
     have o3' : ∀ x ∈ ab :: (ids ++ (kids ++ [nb])), m3 x = m2 x := fun x hx => o3 x hx (M2.run.olive x hx)
     have M3 := (M2.mem R3 ((o3' ab (by simp)).trans M2.hb) rfl rfl fun x hx => o3' x (by simp [hx])).loc
       (i := 13) (v := .int IntTy.i32 0) (by simp)
     have hs3 : StrRepAt m3 p key kids := vfree_StrRepAt_frame hs2 fun x hx => o3' x (by simp [hx])
     have hnull3 : ValAt m3 nb 0 .null [] := hnull.congr (o3' nb (by simp)) (by simp)
-    obtain ⟨m4, x3, M4, o4⟩ := M3.drop_key S f0 hs3 rfl hnd
+    obtain ⟨m4, x3, M4, o4, hmt4⟩ := M3.drop_key S f0 hs3 rfl hnd
     have hnbk' : nb ∉ kids := fun h => hnbk nb h rfl
-    obtain ⟨m5, m6, x4, x5, R6, o6⟩ := free_val S M4.run (own1 := ab :: (ids ++ [])) M4.l4 M4.l7 M4.hb f16
+    obtain ⟨m5, m6, x4, x5, R6, o6, hmt6⟩ := free_val S M4.run (own1 := ab :: (ids ++ [])) M4.l4 M4.l7 M4.hb f16
       hnb (hnull3.congr (o4 nb hnbk') (by simp)) (by simpa using ha3) (by simp)
       (by
         intro x hx
@@ -606,7 +617,13 @@ theorem ob_phase3 {f : Nat} (hd : depth < 18446744073709551616)
         · exact absurd h hk)
     have M6 := M4.mem R6 ((o6 ab (by simpa using ha3)).trans M4.hb) rfl rfl fun x hx =>
       o6 x (by simpa using fun hh => hd1 x hx nb (Or.inr rfl) hh)
-    exact M6.brk (ExS.seq x1 (ExS.seq x2 (ExS.seq_brk (ExS.ite (bc := true)
+    have hw : IterWhy m6 V0 inp.length depth ((parseValue f f32 (valueSlice inp k e)).map
+        fun r => (key, r.1, r.2)) := by
+      rcases hwhy.of_fixed M2.run.fixed (hmt6.trans hmt4) with h | h | ⟨v, r, h, h'⟩
+      · exact Or.inl (by rw [h]; rfl)
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr ⟨key, v, r, by rw [h]; rfl, Or.inr h'⟩)
+    exact M6.brk hw (ExS.seq x1 (ExS.seq x2 (ExS.seq_brk (ExS.ite (bc := true)
       (evLnotI32 (r := 0) (by simp) (Or.inl rfl)) (truthy_boolVal true)
       (ExS.seq x3 (ExS.seq x4 (ExS.seq x5 ExS.brk)))))))
   -- the value is accepted
@@ -670,8 +687,10 @@ theorem ob_phase3 {f : Nat} (hd : depth < 18446744073709551616)
     ExS.seq x1 (ExS.seq x2 (ExS.seq (ExS.ite (bc := false) (evLnotI32 (r := 1)
       (by simp) (Or.inr rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x4 h)))
   refine ⟨o, l5, m5, V5, k5, _, _, _, _, hpre x5, H5, ?_⟩
-  rcases hcase with ⟨rfl, hsv⟩ | ⟨rfl, hsv, r, hr, hk5⟩ | ⟨rfl, hsv, hk5, hk5e, r, hr, hsl5⟩
-  · exact Or.inl ⟨rfl, (hsv (by decide)).trans hs5⟩
+  rcases hcase with ⟨rfl, hsv, hbad⟩ | ⟨rfl, hsv, r, hr, hk5⟩ | ⟨rfl, hsv, hk5, hk5e, r, hr, hsl5⟩
+  · rw [hs1] at hbad
+    exact Or.inl ⟨rfl, (hsv (by decide)).trans hs5,
+      Or.inr (Or.inr ⟨key, v, rest, by rw [hp]; rfl, Or.inl hbad⟩)⟩
   · rw [hs1] at hr
     exact Or.inr ⟨key, v, rest, by rw [hp]; rfl, rfl, e5.trans (e3.trans herr),
       Or.inl ⟨rfl, hsv, r, hr, hk5⟩⟩
@@ -705,20 +724,26 @@ theorem ob_phase2 {f : Nat} (hd : depth < 18446744073709551616)
   have hge := evPtrGe (R1.evCur (rr := false) M1.l0) (R1.evEnd (rr := false) S M1.l0)
   have hbad : ∀ {b}, EvE Gen.prog ⟨lc.upd 12 v, m1, false⟩ (.lor (.bin .ge none psCUR psEND)
       (.bin .ne (some ⟨32, true⟩) tsByte (.const (.int ⟨32, true⟩ 58)))) (boolVal b) → b = true →
+      specAfterKey f f32 key (valueSlice inp k e) = none →
       ObIter obPhase2 depth m0 pp pb sp ob inp V0 e oo xs f f32 lc m k
         (specAfterKey f f32 key (valueSlice inp k e)) := by
-    rintro _ hc rfl
-    obtain ⟨m2, x3, M2, _⟩ := M1.drop_key S f0 hs1 (ex1 := []) (by simp) hnd
-    exact M2.brk (ExS.seq x1 (ExS.seq x2 (ExS.seq_brk (ExS.ite (bc := true) hc (truthy_boolVal true)
+    rintro _ hc rfl hnone
+    obtain ⟨m2, x3, M2, _, _⟩ := M1.drop_key S f0 hs1 (ex1 := []) (by simp) hnd
+    exact M2.brk (Or.inl hnone) (ExS.seq x1 (ExS.seq x2 (ExS.seq_brk (ExS.ite (bc := true) hc (truthy_boolVal true)
       (ExS.seq x3 ExS.brk)))))
   by_cases hqe : q ≥ e
-  · exact hbad (EvE.lor_true (gcond hge hqe) (truthy_boolVal true)) rfl
+  · exact hbad (EvE.lor_true (gcond hge hqe) (truthy_boolVal true)) rfl (by
+      unfold specAfterKey; rw [← hw1, slice_nil hqe])
   have hqe : q < e := by omega
   obtain ⟨c, hc, hsl⟩ := slice_cons (inp := inp) hqe S.he
   have hne := (R1.evEq (K := 58) (by decide) hc M1.l0).2
   by_cases hc58 : c.toNat ≠ 58
   · exact hbad (EvE.lor_false (gcond' hge (by omega)) (truthy_boolVal false) (gcond hne hc58)
-      (truthy_boolVal true)) rfl
+      (truthy_boolVal true)) rfl (by
+      unfold specAfterKey; rw [← hw1, hsl]
+      split
+      · rename_i h; cases h; exact absurd rfl hc58
+      · rfl)
   have hc58' : c.toNat = 58 := by omega
   have hcc : c = 58 := UInt8.toNat_inj.mp (by rw [hc58']; rfl)
   have hspec : specAfterKey f f32 key (valueSlice inp k e) =
@@ -751,7 +776,7 @@ theorem ob_phase2 {f : Nat} (hd : depth < 18446744073709551616)
       (ExS.seq x6 (ExS.seq a b)))))))
   have f0' : ∀ w, Fld (splice blk (24 * xs.length + 16) (encodeLE 8 w)) (24 * xs.length) p := fun w =>
     f0.splice_other (by rw [encodeLE_length]; omega) (by omega)
-  rcases hres with ⟨rfl, rfl, rfl⟩ | ⟨nb, rfl, hnb, hnM, hnd0, hvb, o4, R4⟩
+  rcases hres with ⟨rfl, rfl, rfl, hlow⟩ | ⟨nb, rfl, hnb, hnM, hnd0, hvb, o4, R4⟩
   · have M4 := M3.loc (i := 6) (v := .null) (by simp)
     have x7 := exsStorePtrAt (evField (q := 16) M4.l4 M4.l7 M4.hb (by omega))
       (EvE.var (s := ⟨((lc.upd 12 v).upd 12 v3).upd 6 .null, m4, false⟩) (i := 6) (v := .null) (by simp))
@@ -759,9 +784,10 @@ theorem ob_phase2 {f : Nat} (hd : depth < 18446744073709551616)
     have M5 := M4.store S (q := 16) (bs := encodeLE 8 (ptrPack .null)) (by rw [encodeLE_length]; omega)
     have hab : ab ∉ kids := by
       simp only [List.nodup_cons, List.mem_append, not_or] at hnd; exact hnd.1.2
-    obtain ⟨m6, x8, M6, _⟩ := M5.drop_key S (f0' _) (ex1 := []) (vfree_StrRepAt_frame hs3 fun x hx =>
+    obtain ⟨m6, x8, M6, _, hmt6⟩ := M5.drop_key S (f0' _) (ex1 := []) (vfree_StrRepAt_frame hs3 fun x hx =>
       Mem.upd_ne _ _ (by rintro rfl; exact hab hx)) (by simp) hnd
-    exact M6.brk (pre x7 (ExS.seq_brk (ExS.ite (bc := true) (evLnotNull (EvE.var (by simp)))
+    exact M6.brk (Or.inr (Or.inl (hlow.congr
+      (hmt6.trans (readAllocMeta_upd (M3.run.fresh ab (by simp)).1))))) (pre x7 (ExS.seq_brk (ExS.ite (bc := true) (evLnotNull (EvE.var (by simp)))
       (truthy_boolVal true) (ExS.seq x8 ExS.brk))))
   have hab : ab ∉ kids := by
     simp only [List.nodup_cons, List.mem_append, not_or] at hnd; exact hnd.1.2
@@ -788,12 +814,92 @@ theorem ob_phase2 {f : Nat} (hd : depth < 18446744073709551616)
     (by rw [Mem.upd_ne _ _ hnba]; exact hvb) (by simp)
   have w6 : (((lc.upd 12 v).upd 12 v3).upd 6 (.ptr nb 0)) 6 = some (.ptr nb 0) := by simp
   refine P3.pre (fun h ho => pre x7 (ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var w6))
-    (truthy_boolVal false) ExS.skip) h)) (fun r hr => ?_) (by omega)
-  rw [hspec, ← hy1]; exact hr
+    (truthy_boolVal false) ExS.skip) h)) ?_ (by omega)
+  rw [hspec, ← hy1]
+
+theorem objectTail_nil (f : Nat) (f32 : Bool) : parseObjectTail f f32 [] = none := by
+  cases f with
+  | zero => rfl
+  | succ f => rw [parseObjectTail.eq_def]; rfl
+
+/-- One entry in front of the rest of an object. -/
+def objectStep (f : Nat) (f32 : Bool) (spec : Option (Bytes × Value × Bytes)) :
+    Option (List (Bytes × Value) × Bytes) :=
+  match spec with
+  | none => none
+  | some (key, v, r2) =>
+    match skipWs r2 with
+    | [] => none
+    | b :: bs2 =>
+      if b = 0x2C then
+        (parseObjectTail f f32 (skipWs bs2)).map fun r => ((key, v) :: r.1, r.2)
+      else if b = 0x7D then some ([(key, v)], bs2)
+      else none
+
+theorem objectTail_step (f : Nat) (f32 : Bool) (s : Bytes) : parseObjectTail (f+1) f32 s =
+    objectStep f f32 (match parseStringRaw s with
+      | none => none
+      | some (key, r1) => specAfterKey f f32 key r1) := by
+  rw [parseObjectTail.eq_def]; dsimp only
+  cases parseStringRaw s with
+  | none => rfl
+  | some r =>
+    obtain ⟨key, r1⟩ := r
+    dsimp only
+    unfold specAfterKey
+    split
+    · rename_i bs hbs
+      simp only [hbs]
+      cases parseValue f f32 (skipWs bs) with
+      | none => rfl
+      | some w =>
+        obtain ⟨v1, r3⟩ := w
+        simp only [Option.map_some, objectStep]
+        cases skipWs r3 with
+        | nil => rfl
+        | cons b bs2 =>
+          dsimp only
+          by_cases h1 : b = 0x2C
+          · simp only [h1, if_true]
+            cases parseObjectTail f f32 (skipWs bs2) <;> rfl
+          · simp only [if_neg h1]
+    · rename_i hno
+      split
+      · rename_i bs hbs; exact absurd hbs (hno bs)
+      · rfl
+
+theorem object_why {f d N : Nat} {f32 : Bool} {spec : Option (Bytes × Value × Bytes)}
+    (h : IterWhy m V N d spec) :
+    LoopWhy (fun x : Bytes × Value => x.2.height) m V N d (objectStep f f32 spec) := by
+  rcases h with rfl | h | ⟨key, v, r2, rfl, h⟩
+  · exact Or.inl rfl
+  · exact Or.inr (Or.inl h)
+  · rcases h with h | ⟨h1, h2⟩
+    · refine Or.inl ?_
+      simp only [objectStep]
+      split
+      · rfl
+      · rename_i b r hr
+        rw [if_neg (h b r hr).1, if_neg (h b r hr).2]
+    · cases ht : objectStep f f32 (some (key, v, r2)) with
+      | none => exact Or.inl rfl
+      | some r =>
+        obtain ⟨ws, r3⟩ := r
+        refine Or.inr (Or.inr ⟨ws, r3, rfl, (key, v), ?_, h1, h2⟩)
+        simp only [objectStep] at ht
+        split at ht
+        · cases ht
+        · split at ht
+          · cases hp : parseObjectTail f f32 (skipWs ‹Bytes›) with
+            | none => rw [hp] at ht; cases ht
+            | some w => rw [hp] at ht; cases ht; simp
+          · split at ht
+            · cases ht; simp
+            · cases ht
 
 theorem object_loop0 (hd : depth < 18446744073709551616) (S : Stat m0 pp pb sp ob inp V0 k0 e oo f32)
     (hIH : ∀ L' < e - k0, ValueClaim L') :
-    Loop0OK ObjL 7 Gen.tg3json__parse_object_loop0 (fun f s => parseObjectTail f f32 s) depth m0 pp pb sp
+    Loop0OK (fun x : Bytes × Value => x.2.height) ObjL 7 Gen.tg3json__parse_object_loop0 (fun f s => parseObjectTail f f32 s) depth m0 pp pb sp
       ob inp V0 k0 e oo := by
   intro f
   induction f with
@@ -805,14 +911,17 @@ theorem object_loop0 (hd : depth < 18446744073709551616) (S : Stat m0 pp pb sp o
     by_cases hk : k < e
     rotate_left
     · exact ⟨lc, m, V, k, own, xs, iv, cap, ExS.loop_brk (ExS.ite (bc := false) (gcond' hlt hk)
-        (truthy_boolVal false) ExS.brk), H, Or.inl hs0⟩
+        (truthy_boolVal false) ExS.brk), H,
+        Or.inl ⟨hs0, Or.inl (by rw [slice_nil (by omega)]; exact objectTail_nil _ _)⟩⟩
     have hsl := slice_len (inp := inp) (k := k) S.he
     have hbrk : ∀ {s'}, ExS Gen.prog ⟨lc, m, false⟩ obL0Body .brk s' → ExS Gen.prog ⟨lc, m, false⟩
         (.loop (.ite (.bin .lt none psCUR psEND) obL0Body .brk) .skip) .normal s' := fun h =>
       ExS.loop_brk (ExS.ite (bc := true) (gcond hlt hk) (truthy_boolVal true) h)
-    obtain ⟨o, l1, m1, V1, own1, iv1, cap1, x1, H1, e1, z1, ho⟩ := grow_step (by decide) S (ObjL.lmove xs) H
-    rcases ho with rfl | ⟨rfl, hroom⟩
-    · exact ⟨l1, m1, V1, k, own1, xs, iv1, cap1, hbrk (ExS.seq_brk x1), H1, Or.inl (z1.trans hs0)⟩
+    obtain ⟨o, l1, m1, V1, own1, iv1, cap1, x1, H1, e1, z1, ho⟩ := grow_step (by decide) S
+      (by have := S.he; omega) (ObjL.lmove xs) H
+    rcases ho with ⟨rfl, hlow⟩ | ⟨rfl, hroom⟩
+    · exact ⟨l1, m1, V1, k, own1, xs, iv1, cap1, hbrk (ExS.seq_brk x1), H1,
+        Or.inl ⟨z1.trans hs0, Or.inr (Or.inl hlow)⟩⟩
     -- one iteration
     have hit : ObIter obL0Body depth m0 pp pb sp ob inp V0 e oo xs f f32 lc m k
         (match parseStringRaw (valueSlice inp k e) with
@@ -842,10 +951,16 @@ theorem object_loop0 (hd : depth < 18446744073709551616) (S : Stat m0 pp pb sp o
           (.seq (.ite (.un .lnot ⟨32, true⟩ (.var 13)) .brk .skip) obPhase2) o s' →
           ExS Gen.prog ⟨lc, m, false⟩ obL0Body o s' := fun h =>
         ExS.seq x1 (ExS.seq y1 (ExS.seq y2 (ExS.seq y3 (ExS.seq y4 h))))
-      rcases hr with ⟨rfl, k5, R5, o5⟩ | ⟨rfl, dec, rest, p, kids, hsp, R5, e5, hs, hkf, o5, hp, hdl, hb5⟩
+      rcases hr with ⟨rfl, hwhy, k5, R5, o5⟩ | ⟨rfl, dec, rest, p, kids, hsp, R5, e5, hs, hkf, o5, hp, hdl, hb5⟩
       · have M5 := (M4.mem R5 ((o5 ab (by simp)).trans M4.hb) rfl rfl fun x hx => o5 x (by simp [hx])).loc
           (i := 13) (v := .int IntTy.i32 0) (by simp)
-        exact M5.brk (pre (ExS.seq_brk (ExS.ite (bc := true) (evLnotI32 (r := 0) (by simp) (Or.inl rfl))
+        have hw : IterWhy m5 V0 inp.length depth (match parseStringRaw (valueSlice inp k e) with
+            | none => none
+            | some (key, r1) => specAfterKey f f32 key r1) := by
+          rcases hwhy with h | h
+          · exact Or.inl (by rw [h])
+          · exact Or.inr (Or.inl h)
+        exact M5.brk hw (pre (ExS.seq_brk (ExS.ite (bc := true) (evLnotI32 (r := 0) (by simp) (Or.inl rfl))
           (truthy_boolVal true) ExS.brk)))
       have hab : ab ∉ ids := (List.nodup_cons.mp i8).1
       have eA : (splice blk4 (24 * xs.length) (encodeLE 8 p)).length = blk4.length :=
@@ -871,57 +986,40 @@ theorem object_loop0 (hd : depth < 18446744073709551616) (S : Stat m0 pp pb sp o
         (Fld.splice_same (by omega) hdl)
       rw [hs1] at P
       refine P.pre (fun h _ => pre (ExS.seq (ExS.ite (bc := false) (evLnotI32 (r := 1) (by simp)
-        (Or.inr rfl)) (truthy_boolVal false) ExS.skip) h)) (fun r hr => ?_) (by omega)
-      rw [hsp]; exact hr
+        (Or.inr rfl)) (truthy_boolVal false) ExS.skip) h)) ?_ (by omega)
+      rw [hsp]
     obtain ⟨o, l5, m5, V5, k5, own5, xs5, iv5, cap5, x5, H5, hout⟩ := hit
-    rcases hout with ⟨rfl, h⟩ | ⟨key, v, r2, hspec, rfl, herr5, hcase⟩
-    · exact ⟨l5, m5, V5, k5, own5, xs5, iv5, cap5, hbrk x5, H5, Or.inl h⟩
-    -- the specification of this entry
-    have hsp : ∀ g : Option (List (Bytes × Value) × Bytes), (match skipWs r2 with
-          | [] => none
-          | b :: bs2 =>
-            if b = 0x2C then
-              match parseObjectTail f f32 (skipWs bs2) with
-              | none => none
-              | some (es, rest3) => some ((key, v) :: es, rest3)
-            else if b = 0x7D then some ([(key, v)], bs2)
-            else none) = g → parseObjectTail (f+1) f32 (valueSlice inp k e) = g := by
-      rintro _ rfl
-      rw [parseObjectTail.eq_def]; dsimp only
-      cases h1 : parseStringRaw (valueSlice inp k e) with
-      | none => rw [h1] at hspec; cases hspec
-      | some r =>
-        obtain ⟨key1, r1⟩ := r
-        rw [h1] at hspec
-        change specAfterKey f f32 key1 r1 = _ at hspec
-        unfold specAfterKey at hspec
-        split at hspec
-        · rename_i bs hbs
-          simp only [hbs]
-          cases h2 : parseValue f f32 (skipWs bs) with
-          | none => rw [h2] at hspec; cases hspec
-          | some w =>
-            obtain ⟨v1, r3⟩ := w
-            rw [h2] at hspec
-            simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hspec
-            obtain ⟨rfl, rfl, rfl⟩ := hspec
-            try rfl
-        · cases hspec
+    rcases hout with ⟨rfl, h, hw⟩ | ⟨key, v, r2, hspec, rfl, herr5, hcase⟩
+    · refine ⟨l5, m5, V5, k5, own5, xs5, iv5, cap5, hbrk x5, H5, Or.inl ⟨h, ?_⟩⟩
+      show LoopWhy _ _ _ _ _ (parseObjectTail (f+1) f32 _)
+      rw [objectTail_step]; exact object_why hw
     rcases hcase with ⟨rfl, hsv, r, hr, hk5⟩ | ⟨rfl, hsv, hk5, hk5e, r, hr, hsl5⟩
     · refine ⟨l5, m5, V5, k5, own5, _, iv5, cap5, hbrk x5, H5, Or.inr ⟨hsv, herr5, by simp, [(key, v)], r,
-        hsp _ ?_, rfl, hk5⟩⟩
-      rw [hr]; rfl
+        ?_, rfl, hk5⟩⟩
+      show parseObjectTail (f+1) f32 _ = _
+      rw [objectTail_step, hspec]
+      simp only [objectStep, hr]; rfl
     · obtain ⟨l6, m6, V6, k6, own6, xs6, iv6, cap6, x6, H6, hout⟩ := ih l5 m5 V5 k5 _ _ _ _ H5 (by omega)
         hk5e (by simp; omega) herr5 hsv (by rw [slice_len S.he]; omega)
       rw [obL0_eq] at x6
       refine ⟨l6, m6, V6, k6, own6, xs6, iv6, cap6, ExS.loop_next (ExS.ite (bc := true) (gcond hlt hk)
         (truthy_boolVal true) x5) (Or.inr rfl) ExS.skip x6, H6, ?_⟩
-      rcases hout with h | ⟨h1, h2, h3, ws, rest', h4, h5, h6⟩
-      · exact Or.inl h
-      · refine Or.inr ⟨h1, h2, h3, (key, v) :: ws, rest', hsp _ ?_, by rw [h5]; simp, h6⟩
-        rw [hsl5] at h4
-        change parseObjectTail f f32 (skipWs r) = _ at h4
-        rw [hr]; simp only [if_true]; rw [h4]
+      have hrec := objectTail_step f f32 (valueSlice inp k e)
+      rw [hspec] at hrec
+      simp only [objectStep, hr, if_true] at hrec
+      rw [← hsl5] at hrec
+      rcases hout with ⟨h, hw⟩ | ⟨h1, h2, h3, ws, rest', h4, h5, h6⟩
+      · refine Or.inl ⟨h, ?_⟩
+        show LoopWhy _ _ _ _ _ (parseObjectTail (f+1) f32 _)
+        rw [hrec]
+        rcases hw with hw | hw | ⟨ws, r', hw, w, hm, h1, h2⟩
+        · exact Or.inl (by rw [show parseObjectTail f f32 (valueSlice inp k5 e) = none from hw]; rfl)
+        · exact Or.inr (Or.inl hw)
+        · exact Or.inr (Or.inr ⟨(key, v) :: ws, r', by
+            rw [show parseObjectTail f f32 (valueSlice inp k5 e) = _ from hw]; rfl, w, by simp [hm], h1, h2⟩)
+      · refine Or.inr ⟨h1, h2, h3, (key, v) :: ws, rest', ?_, by rw [h5]; simp, h6⟩
+        show parseObjectTail (f+1) f32 _ = _
+        rw [hrec, show parseObjectTail f f32 (valueSlice inp k5 e) = _ from h4]; rfl
 
 end
 
@@ -937,7 +1035,8 @@ theorem object_claim (L : Nat) (hIH : ∀ L' < L, ValueClaim L') : ObjectClaim L
   unfold ObjectBodyPost
   rw [tc_object_eq]
   refine container_correct (L := ObjL) (j := 7) (depth := depth) (by decide) (by decide) (by decide)
-    Value.object S hk (tail := fun f s => parseObjectTail f f32 s) (f := f) ?_ (by omega) ?_ ?_ ?_
+    Value.object (ht := fun x => x.2.height) (fun _ _ h => height_object h) S hk
+    (tail := fun f s => parseObjectTail f f32 s) (f := f) ?_ ?_ (by omega) ?_ ?_ ?_
     (object_loop0 hd S (by rw [hL]; exact hIH)) (object_loop1 S) h0 h1 h2 h3
   · intro c r hs
     have hs' : skipWs (afterOpen inp k0 e) = c :: r := hs
@@ -945,10 +1044,10 @@ theorem object_claim (L : Nat) (hIH : ∀ L' < L, ValueClaim L') : ObjectClaim L
     by_cases hc : c = 0x7D
     · subst hc; rfl
     · rw [if_neg hc, if_neg (fun h => hc (UInt8.toNat_inj.mp (by rw [h]; rfl)))]
-  · show parseObjectTail f f32 [] = none
-    cases f with
-    | zero => rfl
-    | succ f => rw [parseObjectTail.eq_def]; rfl
+  · intro hs
+    have hs' : skipWs (afterOpen inp k0 e) = [] := hs
+    rw [parseObject.eq_def]; simp only [hs']
+  · exact objectTail_nil f f32
   · intro m blk h1 h2 h3 h4 h5
     exact ValAt.object_nil h1 S.obM h2 h3 h4 h5
   · intro xs m m' blk ablk ab ids hne a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14
