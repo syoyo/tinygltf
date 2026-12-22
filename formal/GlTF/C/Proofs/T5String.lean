@@ -39,7 +39,7 @@ private theorem load_ptr_any {lc : Locals} {m : Mem} {ro : Bool} {j cb o : Nat} 
 /-- **`tg3__ctx_out_of_memory`** sets both flags and changes nothing else. -/
 theorem ctx_oom_call {s : State} {args : List Expr} {cb : Nat} {c : Block} {path : Val}
     (hro : s.ro = false) (ha : EvArgs Gen.prog s args [.ptr cb 0, path]) (hc : s.mem cb = some c)
-    (hl : 292 ≤ c.length) (hinv : oomErr c → hasErr c) :
+    (hl : 304 ≤ c.length) (hinv : oomErr c → hasErr c) :
     ∃ c', ExS Gen.prog s (.call none 132 args) .normal { s with mem := s.mem.upd cb c' } ∧
       CtxTo c c' ∧ oomErr c' ∧ hasErr c' := by
   obtain ⟨lc0, m, ro⟩ := s

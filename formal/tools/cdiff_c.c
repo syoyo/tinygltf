@@ -127,6 +127,141 @@ static void cd_doc_value(const tg3json_value *v) {
     }
 }
 
+/* Every field of the Lean `Model` (formal/CDiff.lean, showModel). */
+static void md_str(tg3_str s) {
+    uint32_t i;
+    if (!s.data || !s.len) { printf("-"); return; }
+    for (i = 0; i < s.len; ++i) printf("%02x", (unsigned)(uint8_t)s.data[i]);
+}
+static void md_f(double d) { uint64_t w; memcpy(&w, &d, 8); printf("%llu", (unsigned long long)w); }
+#define MD_LIST(n, body) do { uint32_t k_, n_ = (n); printf("%u[", n_); \
+    for (k_ = 0; k_ < n_; ++k_) { if (k_) printf(","); body; } printf("]"); } while (0)
+static void md_ints(const int32_t *p, uint32_t n) { MD_LIST(n, printf("%d", p[k_])); }
+static void md_fs(const double *p, uint32_t n) { MD_LIST(n, md_f(p[k_])); }
+static void md_strs(const tg3_str *p, uint32_t n) { MD_LIST(n, md_str(p[k_])); }
+static void md_attr(const tg3_str_int_pair *a) { md_str(a->key); printf("=%d", a->value); }
+static void md_attrs(const tg3_str_int_pair *p, uint32_t n) { MD_LIST(n, md_attr(&p[k_])); }
+static void md_prim(const tg3_primitive *p) {
+    md_attrs(p->attributes, p->attributes_count);
+    printf(" %d %d %d ", p->material, p->indices, p->mode);
+    MD_LIST(p->targets_count, md_attrs(p->targets[k_], p->target_attribute_counts[k_]));
+}
+static void md_acc(const tg3_accessor *a) {
+    printf("%d %llu %d %d %llu %d ", a->buffer_view, (unsigned long long)a->byte_offset, a->normalized,
+           a->component_type, (unsigned long long)a->count, a->type);
+    md_fs(a->min_values, a->min_values_count); printf(" ");
+    md_fs(a->max_values, a->max_values_count);
+    printf(" %d %d %llu %d %d %d %llu", a->sparse.count, a->sparse.is_sparse,
+           (unsigned long long)a->sparse.indices.byte_offset, a->sparse.indices.buffer_view,
+           a->sparse.indices.component_type, a->sparse.values.buffer_view,
+           (unsigned long long)a->sparse.values.byte_offset);
+}
+static void md_node(const tg3_node *n) {
+    printf("%d %d %d %d %d ", n->camera, n->skin, n->mesh, n->light, n->emitter);
+    md_ints(n->lods, n->lods_count); printf(" ");
+    md_ints(n->children, n->children_count);
+}
+static void md_mat(const tg3_material *x) {
+    const tg3_pbr_metallic_roughness *p = &x->pbr_metallic_roughness;
+    md_fs(x->emissive_factor, 3); printf(" "); md_str(x->alpha_mode); printf(" ");
+    md_f(x->alpha_cutoff); printf(" "); md_ints(x->lods, x->lods_count); printf(" ");
+    md_fs(p->base_color_factor, 4);
+    printf(" %d %d ", p->base_color_texture.index, p->base_color_texture.tex_coord);
+    md_f(p->metallic_factor); printf(" "); md_f(p->roughness_factor);
+    printf(" %d %d", p->metallic_roughness_texture.index, p->metallic_roughness_texture.tex_coord);
+    printf(" %d %d ", x->normal_texture.index, x->normal_texture.tex_coord); md_f(x->normal_texture.scale);
+    printf(" %d %d ", x->occlusion_texture.index, x->occlusion_texture.tex_coord); md_f(x->occlusion_texture.strength);
+    printf(" %d %d", x->emissive_texture.index, x->emissive_texture.tex_coord);
+}
+static void md_chan(const tg3_animation_channel *c) { printf("%d %d ", c->sampler, c->target.node); md_str(c->target.path); }
+static void md_asamp(const tg3_animation_sampler *c) { printf("%d %d ", c->input, c->output); md_str(c->interpolation); }
+static void md_anim(const tg3_animation *a) {
+    MD_LIST(a->channels_count, md_chan(&a->channels[k_])); printf(" ");
+    MD_LIST(a->samplers_count, md_asamp(&a->samplers[k_]));
+}
+static void md_cam(const tg3_camera *c) {
+    double v[8]; int i;
+    v[0] = c->perspective.aspect_ratio; v[1] = c->perspective.yfov; v[2] = c->perspective.zfar; v[3] = c->perspective.znear;
+    v[4] = c->orthographic.xmag; v[5] = c->orthographic.ymag; v[6] = c->orthographic.zfar; v[7] = c->orthographic.znear;
+    md_str(c->type);
+    for (i = 0; i < 8; ++i) { printf(" "); md_f(v[i]); }
+}
+static void md_model(const tg3_model *m) {
+    printf("v "); md_str(m->asset.version); printf(" sc %d eu ", m->default_scene);
+    md_strs(m->extensions_used, m->extensions_used_count); printf(" er ");
+    md_strs(m->extensions_required, m->extensions_required_count); printf(" th ");
+    md_ints(m->thumbnails, m->thumbnails_count);
+    printf(" bu "); MD_LIST(m->buffers_count, printf("%llu %llu", (unsigned long long)m->buffers[k_].byte_length, (unsigned long long)m->buffers[k_].data.count));
+    printf(" bv "); MD_LIST(m->buffer_views_count, printf("%d %llu %llu %u %d", m->buffer_views[k_].buffer, (unsigned long long)m->buffer_views[k_].byte_offset, (unsigned long long)m->buffer_views[k_].byte_length, m->buffer_views[k_].byte_stride, m->buffer_views[k_].target));
+    printf(" ac "); MD_LIST(m->accessors_count, md_acc(&m->accessors[k_]));
+    printf(" me "); MD_LIST(m->meshes_count, const tg3_mesh *x = &m->meshes[k_]; MD_LIST(x->primitives_count, md_prim(&x->primitives[k_])));
+    printf(" no "); MD_LIST(m->nodes_count, md_node(&m->nodes[k_]));
+    printf(" ma "); MD_LIST(m->materials_count, md_mat(&m->materials[k_]));
+    printf(" te "); MD_LIST(m->textures_count, printf("%d %d", m->textures[k_].sampler, m->textures[k_].source));
+    printf(" sa "); MD_LIST(m->samplers_count, printf("%d %d %d %d", m->samplers[k_].min_filter, m->samplers[k_].mag_filter, m->samplers[k_].wrap_s, m->samplers[k_].wrap_t));
+    printf(" im "); MD_LIST(m->images_count, printf("%d", m->images[k_].buffer_view));
+    printf(" sk "); MD_LIST(m->skins_count, printf("%d %d ", m->skins[k_].inverse_bind_matrices, m->skins[k_].skeleton); md_ints(m->skins[k_].joints, m->skins[k_].joints_count));
+    printf(" an "); MD_LIST(m->animations_count, md_anim(&m->animations[k_]));
+    printf(" ca "); MD_LIST(m->cameras_count, md_cam(&m->cameras[k_]));
+    printf(" se "); MD_LIST(m->scenes_count, md_ints(m->scenes[k_].nodes, m->scenes[k_].nodes_count); printf(" "); md_ints(m->scenes[k_].audio_emitters, m->scenes[k_].audio_emitters_count));
+    printf(" li "); MD_LIST(m->lights_count, md_str(m->lights[k_].type); printf(" "); md_f(m->lights[k_].range));
+    printf(" as "); MD_LIST(m->audio_sources_count, printf("%d", m->audio_sources[k_].buffer_view));
+    printf(" ae "); MD_LIST(m->audio_emitters_count, printf("%d", m->audio_emitters[k_].source));
+}
+
+/* tg3__parse_from_json without callbacks or validation. bin: "-" .gltf file,
+ * "n" GLB without a BIN chunk, otherwise the chunk size. */
+static void run_model(const char *bin, unsigned req, unsigned long long bud, const char *hex, int full) {
+    size_t len = strlen(hex) / 2, i, bn = 0;
+    char *d = (char *)malloc(len + 1);
+    uint8_t *bd = NULL;
+    tg3json_value v;
+    tg3json_parse_options opt;
+    const char *errpos = NULL;
+    tg3__parse_ctx ctx;
+    tg3_error_stack es;
+    tg3_model m;
+    int r;
+    for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+    memset(&v, 0, sizeof(v));
+    memset(&opt, 0, sizeof(opt));
+    opt.depth_limit = 100000;
+    r = tg3json_parse_n_opts(d, len, &opt, &v, &errpos);
+    free(d);
+    if (!r) { puts("NODOC"); return; }
+    cd_n = 0; cd_rem = 100000000; cd_bad = 0; cd_frees = 0;
+    memset(&cd_arena, 0, sizeof(cd_arena));
+    cd_arena.alloc.alloc = cd_alloc;
+    cd_arena.alloc.free = cd_free;
+    tg3__arena_init(&cd_arena, bud, 0, 1);
+    memset(&ctx, 0, sizeof(ctx));
+    tg3_error_stack_init(&es);
+    ctx.errors = &es;
+    ctx.arena = &cd_arena;
+    ctx.opts.required_sections = req;
+    if (strcmp(bin, "-") != 0) {
+        ctx.is_binary = 1;
+        if (strcmp(bin, "n") != 0) {
+            bn = strtoul(bin, NULL, 10);
+            bd = (uint8_t *)malloc(bn ? bn : 1);
+            memset(bd, 7, bn);
+            ctx.bin_data = bd;
+            ctx.bin_size = bn;
+        }
+    }
+    memset(&m, 0x11, sizeof(m));
+    tg3__model_init(&m);
+    r = (int)tg3__parse_from_json(&ctx, &v, &m);
+    tg3json_value_free(&v); /* the model must not point into the document */
+    if (!ctx.has_error && !ctx.out_of_memory) { printf("%d ", r); md_model(&m); }
+    else if (full) printf("%d E%d%d", r, ctx.has_error, ctx.out_of_memory);
+    else printf("E");
+    puts("");
+    tg3_error_stack_free(&es);
+    tg3__arena_destroy(&cd_arena);
+    free(bd);
+}
+
 int main(void) {
     static char line[1 << 20];
     while (fgets(line, sizeof(line), stdin)) {
@@ -471,6 +606,14 @@ int main(void) {
             puts("");
             tg3_error_stack_free(&es);
             tg3__arena_destroy(&cd_arena);
+        } else if (strncmp(line, "mdl ", 4) == 0 || strncmp(line, "mdlspec ", 8) == 0) {
+            char bin[24];
+            unsigned req;
+            unsigned long long bud = 0;
+            int off = 0, full = line[3] == ' ';
+            if (full ? sscanf(line, "mdl %23s %u %llu %n", bin, &req, &bud, &off) != 3
+                     : sscanf(line, "mdlspec %23s %u %n", bin, &req, &off) != 2) { puts("BADLINE"); continue; }
+            run_model(bin, req, bud, line + off, full);
         } else if (strncmp(line, "unit ", 5) == 0) {
             unsigned long long bits = strtoull(line + 5, NULL, 16);
             double v;

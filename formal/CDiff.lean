@@ -18,6 +18,7 @@ import GlTF.B64
 import GlTF.Json
 import GlTF.JsonTree
 import GlTF.FromJson
+import GlTF.FromJsonModel
 import GlTF.C.Semantics
 import GlTF.C.Gen
 
@@ -279,6 +280,147 @@ def docMiniC (f32 : Bool) (bs : List UInt8) : String :=
   | .ub => "UB"
   | .timeout => "TIMEOUT"
 
+
+/-! ## Whole models (`mdl` lines): every field of `Model` -/
+
+def mStr (b : Bytes) : String := docHexOrDash b
+def mList {α : Type} (f : α → String) (l : List α) : String :=
+  s!"{l.length}[" ++ ",".intercalate (l.map f) ++ "]"
+def mInts : List Int32 → String := mList fun (i : Int32) => toString i.toInt
+def mF (x : F64) : String := toString x.bits
+def mFs : List F64 → String := mList mF
+def mAttrs : List (Bytes × Int32) → String := mList fun kv => s!"{mStr kv.1}={kv.2.toInt}"
+def mTi (t : TextureInfo) : String := s!"{t.index.toInt} {t.texCoord.toInt}"
+
+def showModel (m : Model) : String :=
+  let i := fun (x : Int32) => toString x.toInt
+  s!"v {mStr m.version} sc {i m.defaultScene} eu {mList mStr m.extensionsUsed} er {mList mStr m.extensionsRequired} th {mInts m.thumbnails}" ++
+  " bu " ++ mList (fun (b : Buffer) => s!"{b.byteLength} {b.dataCount}") m.buffers ++
+  " bv " ++ mList (fun (b : BufferView) => s!"{i b.buffer} {b.byteOffset} {b.byteLength} {b.byteStride} {i b.target}") m.bufferViews ++
+  " ac " ++ mList (fun (a : Accessor) => s!"{i a.bufferView} {a.byteOffset} {i a.normalized} {i a.componentType} {a.count} {i a.type} {mFs a.minValues} {mFs a.maxValues} {i a.sparse.count} {i a.sparse.isSparse} {a.sparse.indices.byteOffset} {i a.sparse.indices.bufferView} {i a.sparse.indices.componentType} {i a.sparse.values.bufferView} {a.sparse.values.byteOffset}") m.accessors ++
+  " me " ++ mList (fun (x : Mesh) => mList (fun (p : Primitive) => s!"{mAttrs p.attributes} {i p.material} {i p.indices} {i p.mode} {mList mAttrs p.targets}") x.primitives) m.meshes ++
+  " no " ++ mList (fun (n : Node) => s!"{i n.camera} {i n.skin} {i n.mesh} {i n.light} {i n.emitter} {mInts n.lods} {mInts n.children}") m.nodes ++
+  " ma " ++ mList (fun (x : Material) => s!"{mFs x.emissiveFactor} {mStr x.alphaMode} {mF x.alphaCutoff} {mInts x.lods} {mFs x.pbr.baseColorFactor} {mTi x.pbr.baseColorTexture} {mF x.pbr.metallicFactor} {mF x.pbr.roughnessFactor} {mTi x.pbr.metallicRoughnessTexture} {i x.normalTexture.index} {i x.normalTexture.texCoord} {mF x.normalTexture.scale} {i x.occlusionTexture.index} {i x.occlusionTexture.texCoord} {mF x.occlusionTexture.strength} {mTi x.emissiveTexture}") m.materials ++
+  " te " ++ mList (fun (t : Texture) => s!"{i t.sampler} {i t.source}") m.textures ++
+  " sa " ++ mList (fun (t : Sampler) => s!"{i t.minFilter} {i t.magFilter} {i t.wrapS} {i t.wrapT}") m.samplers ++
+  " im " ++ mList (fun (t : Image) => i t.bufferView) m.images ++
+  " sk " ++ mList (fun (t : Skin) => s!"{i t.inverseBindMatrices} {i t.skeleton} {mInts t.joints}") m.skins ++
+  " an " ++ mList (fun (a : Animation) => mList (fun (c : AnimationChannel) => s!"{i c.sampler} {i c.targetNode} {mStr c.path}") a.channels ++ " " ++ mList (fun (c : AnimationSampler) => s!"{i c.input} {i c.output} {mStr c.interpolation}") a.samplers) m.animations ++
+  " ca " ++ mList (fun (c : Camera) => s!"{mStr c.type} {mF c.perspective.aspectRatio} {mF c.perspective.yfov} {mF c.perspective.zfar} {mF c.perspective.znear} {mF c.orthographic.xmag} {mF c.orthographic.ymag} {mF c.orthographic.zfar} {mF c.orthographic.znear}") m.cameras ++
+  " se " ++ mList (fun (c : Scene) => s!"{mInts c.nodes} {mInts c.audioEmitters}") m.scenes ++
+  " li " ++ mList (fun (c : Light) => s!"{mStr c.type} {mF c.range}") m.lights ++
+  " as " ++ mList (fun (c : AudioSource) => i c.bufferView) m.audioSources ++
+  " ae " ++ mList (fun (c : AudioEmitter) => i c.source) m.audioEmitters
+
+/-- Read a `tg3_model` at the start of block `b0` back from MiniC memory. -/
+def readModel (m : Mem) (b0 : Nat) : Model :=
+  let n4 := fun b o => decodeLE (docRead m b o 4)
+  let i := fun b o => Int32.ofBitVec (BitVec.ofNat 32 (n4 b o))
+  let n8 := fun b o => decodeLE (docRead m b o 8)
+  let u := fun b o => (n8 b o).toUInt64
+  let f := fun b o => F64.mk (u b o)
+  let list {α : Type} (sz : Nat) (rd : Nat → Nat → α) (b o : Nat) (co : Nat := o + 8) : List α :=
+    match ptrUnpack (n8 b o) with
+    | .ptr ab ao => (List.range (n4 b co)).map fun k => rd ab (ao + sz * k)
+    | _ => []
+  let s := fun b o => match ptrUnpack (n8 b o) with
+    | .ptr sb so => docRead m sb so (n4 b (o + 8))
+    | _ => []
+  let ints := fun b o => list 4 i b o
+  let fs := fun b o k => (List.range k).map fun j => f b (o + 8 * j)
+  let ti := fun b o => TextureInfo.mk (i b o) (i b (o + 4))
+  let attrs := fun b o => list 24 (fun b o => (s b o, i b (o + 16))) b o
+  let prim := fun b o =>
+    let tg := match ptrUnpack (n8 b (o + 24)), ptrUnpack (n8 b (o + 32)) with
+      | .ptr ab ao, .ptr cb co => (List.range (n4 b (o + 40))).map fun k =>
+          match ptrUnpack (n8 ab (ao + 8 * k)) with
+          | .ptr xb xo => (List.range (n4 cb (co + 4 * k))).map fun j =>
+              (s xb (xo + 24 * j), i xb (xo + 24 * j + 16))
+          | _ => []
+      | _, _ => []
+    {
+      attributes := attrs b o, material := i b (o + 12), indices := i b (o + 16),
+      mode := i b (o + 20), targets := tg : Primitive }
+  {
+    version := s b0 328, defaultScene := i b0 292
+    extensionsUsed := list 16 s b0 296, extensionsRequired := list 16 s b0 312
+    thumbnails := ints b0 280
+    buffers := list 128 (fun b o => ⟨u b (o + 16), u b (o + 32)⟩) b0 40
+    bufferViews := list 128 (fun b o => ⟨i b (o + 16), u b (o + 24), u b (o + 32), (n4 b (o + 40)).toUInt32, i b (o + 44)⟩) b0 56
+    accessors := list 416 (fun b o => {
+      bufferView := i b (o + 16), byteOffset := u b (o + 24),
+      normalized := i b (o + 32), componentType := i b (o + 36), count := u b (o + 40),
+      type := i b (o + 48), minValues := list 8 f b (o + 56), maxValues := list 8 f b (o + 72),
+      sparse := ⟨i b (o + 88), i b (o + 92), ⟨u b (o + 96), i b (o + 104), i b (o + 108)⟩, ⟨i b (o + 184), u b (o + 192)⟩⟩ }) b0 8
+    meshes := list 120 (fun b o => ⟨list 120 prim b (o + 16)⟩) b0 88
+    nodes := list 376 (fun b o => ⟨i b (o + 16), i b (o + 20), i b (o + 24), i b (o + 28), i b (o + 32), ints b (o + 40), ints b (o + 56)⟩) b0 104
+    materials := list 696 (fun b o => {
+      emissiveFactor := fs b (o + 16) 3, alphaMode := s b (o + 40),
+      alphaCutoff := f b (o + 56), lods := ints b (o + 72),
+      pbr := ⟨fs b (o + 88) 4, ti b (o + 120), f b (o + 200), f b (o + 208), ti b (o + 216)⟩,
+      normalTexture := ⟨i b (o + 368), i b (o + 372), f b (o + 376)⟩,
+      occlusionTexture := ⟨i b (o + 456), i b (o + 460), f b (o + 464)⟩,
+      emissiveTexture := ti b (o + 544) }) b0 72
+    textures := list 96 (fun b o => ⟨i b (o + 16), i b (o + 20)⟩) b0 120
+    samplers := list 104 (fun b o => ⟨i b (o + 16), i b (o + 20), i b (o + 24), i b (o + 28)⟩) b0 168
+    images := list 176 (fun b o => ⟨i b (o + 56)⟩) b0 136
+    skins := list 112 (fun b o => ⟨i b (o + 16), i b (o + 20), ints b (o + 24)⟩) b0 152
+    animations := list 120 (fun b o =>
+      ⟨list 176 (fun b o => ⟨i b o, i b (o + 8), s b (o + 16)⟩) b (o + 16),
+       list 96 (fun b o => ⟨i b o, i b (o + 4), s b (o + 8)⟩) b (o + 32)⟩) b0 24
+    cameras := list 312 (fun b o => ⟨s b (o + 16),
+      ⟨f b (o + 32), f b (o + 40), f b (o + 48), f b (o + 56)⟩,
+      ⟨f b (o + 136), f b (o + 144), f b (o + 152), f b (o + 160)⟩⟩) b0 184
+    scenes := list 120 (fun b o => ⟨ints b (o + 16), ints b (o + 32)⟩) b0 200
+    lights := list 232 (fun b o => ⟨s b (o + 48), f b (o + 64)⟩) b0 216
+    audioSources := list 128 (fun b o => ⟨i b (o + 32)⟩) b0 248
+    audioEmitters := list 264 (fun b o => ⟨i b (o + 184)⟩) b0 232 }
+
+/-- `tg3__parse_from_json` on the document `bs`, without callbacks or
+    validation. `bin`: `-` for a `.gltf` file, `n` for a GLB file without a BIN
+    chunk, otherwise the size of the chunk. -/
+def modelMiniC (bin : String) (req bud : Nat) (bs : List UInt8) : String :=
+  let binN := bin.toNat?.getD 0
+  let ctx := encodeLE 8 (ptrPack (.ptr 1 0)) ++ List.replicate 8 0 ++ encodeLE 4 req ++
+    List.replicate 244 0 ++ encodeLE 8 (if bin.toNat?.isSome then ptrPack (.ptr 3 0) else 0) ++
+    encodeLE 8 binN ++ encodeLE 4 (if bin == "-" then 0 else 1) ++ List.replicate 20 0
+  let m0 : Mem := fun b =>
+    if b = 0 then some bs
+    else if b = 1 then some (List.replicate 80 0)
+    else if b = 2 then some (List.replicate 24 0)
+    else if b = 3 then some (List.replicate (max 8 binN) 7)
+    else if b = 4 then some ctx
+    else if b = 5 then some (List.replicate 536 0x11)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+    else if b = 4096 then some Gen.literals else none
+  let run := fun f args m => callFunc Gen.prog 5000000 f args m
+  match run Gen.fid_tg3json__parse_impl
+      [.ptr 0 0, .int IntTy.u64 bs.length, .int IntTy.u64 100000, .int IntTy.u64 0,
+       .int IntTy.u64 0, .int IntTy.u64 0, .int IntTy.i32 0, .ptr 2 0, .ptr 3 0] m0 with
+  | .ok (some (.int _ 1), m1) =>
+    match run Gen.fid_tg3__arena_init
+        [.ptr 1 0, .int IntTy.u64 bud, .int IntTy.u64 0, .int IntTy.u32 1] m1 with
+    | .ok (_, m2) =>
+      match run Gen.fid_tg3__model_init [.ptr 5 0] m2 with
+      | .ok (_, m3) =>
+        match run Gen.fid_tg3__parse_from_json [.ptr 4 0, .ptr 2 0, .ptr 5 0] m3 with
+        | .ok (some (.int _ r), m) =>
+          let e := decodeLE (docRead m 4 284 4)
+          let oom := decodeLE (docRead m 4 288 4)
+          if e = 0 ∧ oom = 0 then s!"{r} " ++ showModel (readModel m 5) else s!"{r} E{e}{oom}"
+        | .ub => "UB"
+        | _ => "ERR"
+      | _ => "INITERR"
+    | _ => "INITERR"
+  | _ => "NODOC"
+
+def modelSpec (bin : String) (req : Nat) (bs : List UInt8) : String :=
+  match Json.parseDocument false bs with
+  | none => "NODOC"
+  | some doc =>
+    match FromJson.fromJson (if bin == "-" then none else some bin.toNat?) (req % 2 = 1) doc with
+    | none => "E"
+    | some mo => "0 " ++ showModel mo
 
 /-- `tg3__parse_string`, the array parsers and `tg3__parse_number_to_fixed` on
     member "k" of a document, with model memory from an arena of `bud` bytes
@@ -612,6 +754,19 @@ def runLine (line : String) : String :=
         | .value n => s!"1 0 {n}"
     s!"{minic} | {spec}"
   | ["afield", kind, req, bud, hex] => arenaField kind (req == "1") bud.toNat! (parseHex hex)
+  | ["mdl", bin, req, bud, hex] =>
+    -- an error or a lack of memory is compared between C and MiniC in full;
+    -- the specification only says whether the input is at fault
+    let bs := parseHex hex
+    let minic := modelMiniC bin req.toNat! bud.toNat! bs
+    let spec := modelSpec bin req.toNat! bs
+    let oom := minic.endsWith "E11"
+    let same := (spec == "E" && minic.endsWith "E10") || oom
+    s!"{minic} | {if same then minic else spec}"
+  | ["mdlspec", bin, req, hex] =>
+    -- real C against the specification only (documents too large for MiniC)
+    let spec := modelSpec bin req.toNat! (parseHex hex)
+    s!"{spec} | {spec}"
   | ["unit", hex] =>
     let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
     let r := callFunc Gen.prog fuel Gen.fid_tg3__unit_interval

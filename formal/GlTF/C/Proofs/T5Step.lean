@@ -95,7 +95,7 @@ def oomErr (blk : Block) : Prop := flagAt blk 288 ≠ 0
 /-- Only the error flags may change, and a flag that is set stays set. -/
 structure CtxTo (c c' : Block) : Prop where
   len : c'.length = c.length
-  same : ∀ i, i < 284 ∨ 292 ≤ i → c'[i]? = c[i]?
+  same : ∀ i, i < 284 ∨ 304 ≤ i → c'[i]? = c[i]?
   err : hasErr c → hasErr c'
   oom : oomErr c → oomErr c'
 
@@ -117,7 +117,7 @@ private theorem flagAt_splice_other {c : Block} {o o' : Nat} (h : o + 4 ≤ c.le
   · rw [read_prefix c o _ hl o' 4 hd]
   · rw [read_suffix c o _ hl o' 4 (by rw [encodeLE_length]; exact hd)]
 
-theorem CtxTo.setErr {c : Block} (h : 292 ≤ c.length) :
+theorem CtxTo.setErr {c : Block} (h : 304 ≤ c.length) :
     CtxTo c (splice c 284 (encodeLE 4 1)) ∧ hasErr (splice c 284 (encodeLE 4 1)) := by
   have hl : 284 + (encodeLE 4 1).length ≤ c.length := by rw [encodeLE_length]; omega
   have he : hasErr (splice c 284 (encodeLE 4 1)) := by
@@ -129,7 +129,7 @@ theorem CtxTo.setErr {c : Block} (h : 292 ≤ c.length) :
     · rw [if_neg (by omega)]
   · rw [oomErr, flagAt_splice_other (by omega) (by omega)]; exact ho
 
-theorem CtxTo.setOom {c : Block} (h : 292 ≤ c.length) :
+theorem CtxTo.setOom {c : Block} (h : 304 ≤ c.length) :
     CtxTo c (splice c 288 (encodeLE 4 1)) ∧ oomErr (splice c 288 (encodeLE 4 1)) := by
   have hl : 288 + (encodeLE 4 1).length ≤ c.length := by rw [encodeLE_length]; omega
   have he : oomErr (splice c 288 (encodeLE 4 1)) := by
@@ -158,7 +158,7 @@ theorem Fld.ctxTo {c c' : Block} {o v : Nat} (hf : Fld c o v) (h : CtxTo c c') (
 structure Env (ap cb : Nat) (m : Mem) (A : Arena) (c : Block) : Prop where
   arena : ArenaAt m ap A
   ctx : m cb = some c
-  ctxLen : 292 ≤ c.length
+  ctxLen : 304 ≤ c.length
   ctxArena : Fld c 0 (ptrPack (.ptr ap 0))
   cbAp : cb ≠ ap
   cbMeta : cb ≠ allocMetaBlockId

@@ -8,6 +8,7 @@ import GlTF.Glb
 import GlTF.Json
 import GlTF.JsonTree
 import GlTF.FromJson
+import GlTF.FromJsonModel
 import GlTF.JsonTreeLemmas
 import GlTF.F64Sticky
 import GlTF.Safety

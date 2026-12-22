@@ -8,8 +8,10 @@ semantics) against the real compiler, and the spec against both.
 
 Usage: python3 formal/tools/cdiff.py [--n N] [--seed S]
 """
-import math
 import concurrent.futures
+import copy
+import json
+import math
 import os
 import random
 import struct
@@ -219,7 +221,7 @@ def cases(rng, n):
             digs = digs[:k // 2] + "0" * rng.randint(1, 12) + digs[k // 2:]
         pos = rng.randint(1, len(digs))
         mant = digs[:pos] + (("." + digs[pos:]) if pos < len(digs) else "")
-        if rng.random() < 0.2:
+        if rng.random() < 0.45:
             mant = "0." + "0" * rng.randint(1, 20) + digs
         if rng.random() < 0.35:
             exp = rng.choice([-1200, -400, -350, -324, -309, -100, -1, 0, 1,
@@ -301,7 +303,7 @@ def cases(rng, n):
     def rand_doc_number(rng):
         sign = b"-" if rng.random() < 0.3 else b""
         if rng.random() < 0.35:
-            if rng.random() < 0.2:
+            if rng.random() < 0.45:
                 return sign + b"0"
             k = rng.randint(1, 20)
             return sign + str(rng.randint(1, 9)).encode() + b"".join(
@@ -440,6 +442,99 @@ def cases(rng, n):
     return out
 
 
+B64 = "data:application/octet-stream;base64,AAECAwQFBgcICQoLDA0ODw=="
+X = {"a": [1, 2.5, "s", True, None, {"k": [], "z": {}}]}
+
+
+def full_document():
+    """A document that uses every member the parser reads."""
+    x, b64 = X, B64
+
+    def ext(**k):
+        return dict({"X_y": x}, **k)
+
+    return {"asset":{"version":"2.0","generator":"g","minVersion":"2.0","copyright":"c","extras":x,"id":"aid"},
+    "extensionsUsed":["KHR_lights_punctual","KHR_audio","MSFT_lod"],"extensionsRequired":["KHR_audio"],"thumbnails":[0],"scene":0,
+    "files":[{"uri":"f","mimeType":"m"}],
+    "buffers":[{"name":"b0","uri":b64,"byteLength":16,"extras":x},{"byteLength":4}],
+    "bufferViews":[{"name":"v","buffer":0,"byteOffset":0,"byteLength":16,"byteStride":4,"target":34962,"extensions":ext()},{"buffer":0,"byteLength":8}],
+    "accessors":[{"name":"a","bufferView":0,"byteOffset":0,"normalized":False,"componentType":5126,"count":2,"type":"SCALAR","min":[0,1.5],"max":[2],
+     "sparse":{"count":1,"indices":{"bufferView":1,"byteOffset":0,"componentType":5121},"values":{"bufferView":1,"byteOffset":4}}},{"componentType":5123,"count":1,"type":"VEC3"}],
+    "meshes":[{"name":"m","weights":[0.5],"primitives":[{"attributes":{"POSITION":1,"NORMAL":1},"indices":0,"material":0,"mode":4,"targets":[{"POSITION":1},{}]},{"attributes":{}}]}],
+    "nodes":[{"name":"n","camera":0,"skin":0,"mesh":0,"children":[1],"weights":[1],"translation":[1,2,3],"rotation":[0,0,0,1],"scale":[1,1,2],
+     "extensions":{"KHR_lights_punctual":{"light":0},"KHR_audio":{"emitter":0},"MSFT_lod":{"ids":[1]}}},{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],
+    "materials":[{"name":"m","emissiveFactor":[0,0.5,1],"alphaMode":"MASK","alphaCutoff":0.25,"doubleSided":True,
+     "pbrMetallicRoughness":{"baseColorFactor":[1,0.5,0,1],"metallicFactor":0.5,"roughnessFactor":1,"baseColorTexture":{"index":0,"texCoord":1},"metallicRoughnessTexture":{"index":0}},
+     "normalTexture":{"index":0,"scale":2},"occlusionTexture":{"index":0,"strength":0.5},"emissiveTexture":{"index":0},"extensions":{"MSFT_lod":{"ids":[1]}}},{}],
+    "textures":[{"name":"t","sampler":0,"source":0}],"samplers":[{"name":"s","minFilter":9728,"magFilter":9729,"wrapS":33071,"wrapT":10497}],
+    "images":[{"name":"i","uri":"x.png"},{"bufferView":1,"mimeType":"image/png"}],
+    "skins":[{"name":"k","inverseBindMatrices":0,"skeleton":0,"joints":[0,1]}],
+    "animations":[{"name":"an","channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":0,"output":0,"interpolation":"STEP"},{"input":0,"output":1}]}],
+    "cameras":[{"name":"c","type":"perspective","perspective":{"aspectRatio":1,"yfov":1,"zfar":10,"znear":0.1}},{"type":"orthographic","orthographic":{"xmag":1,"ymag":1,"zfar":2,"znear":0}}],
+    "scenes":[{"name":"s","nodes":[0],"extensions":{"KHR_audio":{"emitters":[0]}}}],
+    "extensions":{"KHR_lights_punctual":{"lights":[{"name":"l","type":"spot","color":[1,0,1],"intensity":2,"range":5,"spot":{"innerConeAngle":0.1,"outerConeAngle":0.5}}]},
+     "KHR_audio":{"sources":[{"name":"s","uri":"u","mimeType":"audio/mpeg"},{"bufferView":1}],"emitters":[{"name":"e","type":"global","gain":0.5,"loop":True,"playing":False,"distanceModel":"d","source":0,"positional":{"coneInnerAngle":1,"coneOuterAngle":1,"coneOuterGain":1,"maxDistance":1,"refDistance":1,"rolloffFactor":1}}]}},"id":"root","extras":x}
+
+
+MODEL_SUBS = [None, True, 7, -1, 3.0, 2.5, 1e300, "", "VEC4", [], ["x"], [{}], [1, 2.0], {}, {"index": 1},
+              4294967296, -2147483649, "data:", "data:;base64,", "data:x;base64,QUJD", "x.bin", "2.1", "2.", "3.0",
+              "perspective", 18446744073709549568.0, [None], [7, {}], {"a": 1.5}, {"a": 3}]
+
+
+def model_cases(rng, n):
+    """`mdl` / `mdlspec` lines: the whole of tg3__parse_from_json. Each case
+    changes, removes or duplicates members of the full document. The MiniC
+    interpreter only gets one small section of it."""
+    out = []
+
+    def paths(v, p):
+        items = v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ()
+        for k, e in items:
+            if k in ("extras", "X_y"):
+                continue
+            yield p + [k]
+            yield from paths(e, p + [k])
+
+    def mutate(doc):
+        ps = list(paths(doc, []))
+        if not ps:
+            return
+        p = rng.choice(ps)
+        q = doc
+        for k in p[:-1]:
+            q = q[k]
+        if rng.random() < 0.45:
+            del q[p[-1]]
+        else:
+            q[p[-1]] = copy.deepcopy(rng.choice(MODEL_SUBS))
+
+    def enc(doc):
+        return json.dumps(doc, separators=(",", ":")).encode().hex()
+
+    out.append(f"mdlspec - 1 {enc(full_document())}")
+    out.append(f"mdlspec 4 1 {enc(full_document())}")
+    for _ in range(3 * n):
+        doc = full_document()
+        for _ in range(rng.choice([1, 1, 1, 2, 3])):
+            mutate(doc)
+        out.append(f"mdlspec {rng.choice(['-', '-', 'n', '4', '3', '100'])} {rng.randint(0, 1)} {enc(doc)}")
+    keys = list(full_document())
+    for i in range(n):
+        full = full_document()
+        k = keys[i % len(keys)]
+        v = full[k]
+        if k == "extensions":
+            v = {e: {s: [rng.choice(l)] for s, l in v[e].items()} for e in [rng.choice(list(v))]}
+        elif isinstance(v, list) and v and isinstance(v[0], dict):
+            v = [rng.choice(v)]
+        doc = {k: v}
+        for _ in range(rng.choice([0, 1, 1, 2])):
+            mutate(doc)
+        bud = rng.choice([10**6, 10**6, 10**6, rng.randint(0, 4000), rng.randint(0, 1200)])
+        out.append(f"mdl {rng.choice(['-', '-', 'n', '4', '3'])} {rng.randint(0, 1)} {bud} {enc(doc)}")
+    return out
+
+
 def run_sharded(cmd, lines):
     """Run the line-in/line-out program `cmd` over `lines` in parallel shards;
     every line is an independent case, and the output order is that of `lines`."""
@@ -469,7 +564,7 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n)
+    lines = cases(rng, n) + model_cases(rng, n)
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
