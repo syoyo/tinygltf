@@ -51,7 +51,7 @@ theorem strNew_holds {m m' : Mem} {A A' : Arena} {c c' : Block} {q qo : Nat} {s 
       Holds.at hat (T.st.env.own b hf.mem) (fun i h1 h2 => hf.now i h1 (by simpa using h2))
         (fun i h1 h2 h => by
           obtain ⟨⟨blk, hb⟩, hv⟩ := h.1
-          exact hf.before i h1 (by simpa using h2) blk hb hv)
+          exact hf.before i h1 (by simpa using h2) blk hb hv) (by simp)
     exact (g1.and (g2.and g3)).imp fun _ h =>
       ⟨h.1, hs, Or.inr ⟨b, o, hf.small.1, hf.small.2, h.2.1, h.2.2⟩⟩
 
@@ -217,7 +217,7 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
             (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
          ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) by
     exact H _ 0 [] lc0 m0 A0 c0 rfl (Nat.zero_le _) (Nat.le_refl _) hL (S0.refl _)
-      (fun _ _ _ _ i h => absurd h (Nat.not_lt_zero _)) (fun _ => ⟨rfl, fun j h => absurd h (Nat.not_lt_zero _)⟩)
+      (fun _ _ _ _ _ _ i h => absurd h (Nat.not_lt_zero _)) (fun _ => ⟨rfl, fun j h => absurd h (Nat.not_lt_zero _)⟩)
   intro r
   induction r with
   | zero =>
@@ -268,18 +268,21 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
     rcases hI with ⟨ho, hL', A', c', x, T', hC, hsp⟩ | ⟨ho, hL', A', c', T', he⟩ | ⟨⟨v, hv0, rfl⟩, A', c', T', he⟩
     · refine next (items ++ [x]) ho T' (by simpa using hk) (by simpa using hL') ?_ ?_
       · have g1 := keep T'
-        intro m2 A2 h1 h2 j hj
-        simp only [List.length_append, List.length_singleton] at hj h1
+        intro m2 A2 mz h1 h2 h3 j hj
+        simp only [List.length_append, List.length_singleton] at hj h1 h3
         by_cases hjk : j < items.length
         · rw [List.getElem_append_left hjk]
-          refine g1 m2 A2 (h1.weaken fun x j _ _ h => ⟨h.1, fun hr => h.2 ⟨hr.1, hr.2.1, ?_⟩⟩) h2 j hjk
-          have := hr.2.2; rw [Nat.succ_mul]; omega
+          have hw : ∀ x j, ¬ Own w.ap w.cb x → Old m' A' x j → Rest m0 A0 b o ((items.length + 1) * sz) x j →
+              Rest m0 A0 b o (items.length * sz) x j := fun x j _ _ h => ⟨h.1, fun hr => h.2 ⟨hr.1, hr.2.1, by
+            have := hr.2.2; rw [Nat.succ_mul]; omega⟩⟩
+          exact g1 m2 A2 mz (h1.weaken hw) h2 (h3.weaken hw) j hjk
         · obtain rfl : j = items.length := by omega
           rw [List.getElem_append_right (Nat.le_refl _)]
           simp only [Nat.sub_self, List.getElem_singleton]
-          refine hC m2 A2 (h1.weaken fun x j ho _ h => ⟨T.step.old T.st.env.nodup ho h.1,
-            fun hr => h.2 ⟨hr.1, by have := hr.2.1; omega, ?_⟩⟩) h2
-          have := hr.2.2; rw [Nat.succ_mul]; omega
+          have hw : ∀ x j, ¬ Own w.ap w.cb x → Old m' A' x j → Rest m0 A0 b o ((items.length + 1) * sz) x j →
+              Rest m A b (o + items.length * sz) sz x j := fun x j ho _ h => ⟨T.step.old T.st.env.nodup ho h.1,
+            fun hr => h.2 ⟨hr.1, by have := hr.2.1; omega, by have := hr.2.2; rw [Nat.succ_mul]; omega⟩⟩
+          exact hC m2 A2 mz (h1.weaken hw) h2 (h3.weaken hw)
       · intro he
         obtain ⟨h1, h2⟩ := hspec (T'.err he)
         refine ⟨by simp [h1], fun j hj => ?_⟩

@@ -167,7 +167,7 @@ theorem fillTail_exs {vn vk va vi sz offP offC N n q qo : Nat} {path : Expr} {pv
     (by
       rintro i k lc m A c hi _ ⟨rfl, hl⟩ S' O'
       obtain ⟨lc', m', A', c', hx, hl', T⟩ := hbody _ lc m A c b o hi hl S' O'
-      exact ⟨_, lc', m', hx, Or.inl ⟨Or.inl rfl, ⟨rfl, hl'⟩, A', c', (), T, fun _ _ _ _ => trivial, fun _ => rfl⟩⟩)
+      exact ⟨_, lc', m', hx, Or.inl ⟨Or.inl rfl, ⟨rfl, hl'⟩, A', c', (), T, fun _ _ _ _ => fun _ _ => trivial, fun _ => rfl⟩⟩)
     T2.st OB ⟨rfl, hL0⟩
   have T123 : w.To m A c m3 A3 c3 Nil := T12.trans T3 fun x i hx ho h => by
     obtain ⟨rfl, h1, h2⟩ := h

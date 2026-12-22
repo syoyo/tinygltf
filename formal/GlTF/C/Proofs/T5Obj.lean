@@ -179,15 +179,23 @@ theorem Goal.ret {Post : Outcome → State → Prop} {lc : Locals} {e : Expr} {v
     (he : EvE Gen.prog ⟨lc, m, false⟩ e v) (h : Post (.ret (some v)) ⟨lc, m, false⟩) :
     Wp Post lc m (.ret (some e)) := ⟨_, _, ExS.ret he, h⟩
 
+/-- All members at once, for later steps that leave the object alone. -/
+theorem Run.all (r : w.Run m0 A0 c0 q qo N F Q m A c) :
+    Holds w.ap w.cb m A (Rest m0 A0 q qo N) (fun m => ∀ f ∈ F, f.P m) := by
+  intro m' A' mz h1 h2 hz f hf
+  obtain ⟨h3, h4⟩ := r.fd f hf
+  have hw : ∀ y i, ¬ Own w.ap w.cb y → Old m A y i → Rest m0 A0 q qo N y i → Rest m0 A0 q (qo + f.off) f.wd y i :=
+    fun y i _ _ h => ⟨h.1, fun hr => h.2 ⟨hr.1, by have := hr.2.1; omega, by have := hr.2.2; omega⟩⟩
+  exact h4 m' A' mz (h1.weaken hw) h2 (hz.weaken hw)
+
+theorem fdNow {off wd : Nat} {P : Mem → Prop} (h : ∀ f ∈ F, f.P m) (hf : ⟨off, wd, P⟩ ∈ F) : P m := h _ hf
+
 /-- The object is complete: from here on it is about the collected members. -/
 theorem Run.fin {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {s' : State}
     {o : Outcome} (r : w.Run m0 A0 c0 q qo N F Q s'.mem A c) (x : α) (ho : o = .normal ∨ ∃ v, o = .ret v)
     (hC : ∀ m, (∀ f ∈ F, f.P m) → C q qo x m) (hs : ¬ hasErr c → Q → spec = some x) :
     w.Fin m0 A0 c0 q qo N C spec o s' := by
-  refine ⟨ho, A, c, x, r.T, fun m' A' h1 h2 => hC m' fun f hf => ?_, fun h => hs h (r.sp h)⟩
-  obtain ⟨h3, h4⟩ := r.fd f hf
-  exact h4 m' A' (h1.weaken fun y i _ _ h => ⟨h.1, fun hr => h.2 ⟨hr.1, by have := hr.2.1; omega,
-    by have := hr.2.2; omega⟩⟩) h2
+  exact ⟨ho, A, c, x, r.T, r.all.imp hC, fun h => hs h (r.sp h)⟩
 
 /-- `return constant;` at the end of an object parser. -/
 theorem Run.done {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {v : Val}
@@ -261,7 +269,8 @@ theorem Zs.arrZ {q d : Nat} {m : Mem} (h : Zs q d 12 m) : ArrZ q d m :=
   ⟨h.at (Nat.le_refl _) (by omega), h.at (by omega) (by omega)⟩
 
 theorem zs_holds {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop} {n d k : Nat}
-    (O : w.Out m A q qo n) (T : w.To m A c m' A' c' R) (h : Zs q qo n m') (hd : d + k ≤ n) :
+    (O : w.Out m A q qo n) (T : w.To m A c m' A' c' R) (h : Zs q qo n m') (hd : d + k ≤ n)
+    (hk : 0 < k := by omega) :
     Holds w.ap w.cb m' A' (Rest m A q (qo + d) k) (Zs q (qo + d) k) := by
   obtain ⟨blk, hm, hl, hz⟩ := h
   have O' := O.next T
@@ -269,7 +278,7 @@ theorem zs_holds {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat →
     have := (show Zs q qo n m' from ⟨blk, hm, hl, hz⟩).at (d := qo + d) (k := k) (by omega) (by omega)
     rwa [encodeLE_zero] at this
   refine (Holds.at ha O.own (fun i h1 h2 => (O'.old (i := i) (by simp at h2; omega) (by simp at h2; omega)).2)
-    (fun i h1 h2 h => h.2 ⟨rfl, h1, by simpa using h2⟩)).imp fun m ⟨b, h1, h2, h3⟩ => ⟨b, h1, by simpa using h2,
+    (fun i h1 h2 h => h.2 ⟨rfl, h1, by simpa using h2⟩) (by simpa using hk)).imp fun m ⟨b, h1, h2, h3⟩ => ⟨b, h1, by simpa using h2,
       fun i hi hi' => ?_⟩
   have := congrArg (·[i - (qo + d)]?) h3
   simp only [List.length_replicate] at this
@@ -280,12 +289,12 @@ theorem zs_holds {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat →
 theorem Goal.zero {Post : Outcome → State → Prop} {lc : Locals} {rest : Stmt}
     {j : Nat} (F : List Fd) (S : w.St m A c) (O : w.Out m A q qo N) (hj : lc j = some (.ptr q qo))
     (hN : N < 18446744073709551616)
-    (hF : ∀ f ∈ F, f.off + f.wd ≤ N ∧ ∀ m, Zs q (qo + f.off) f.wd m → f.P m)
+    (hF : ∀ f ∈ F, 0 < f.wd ∧ f.off + f.wd ≤ N ∧ ∀ m, Zs q (qo + f.off) f.wd m → f.P m)
     (k : ∀ m' A' c', w.Run m A c q qo N F True m' A' c' → Wp Post lc m' rest) :
     Wp Post lc m (.seq (.call none 141 [.var j, .const (.int IntTy.u64 N)]) rest) := by
   obtain ⟨m', A', c', hx, T, hz⟩ := zero_call (args := [.var j, .const (.int IntTy.u64 N)]) S O hN
     (EvArgs.cons (EvE.var hj) (EvArgs.cons (EvE.const _) EvArgs.nil))
-  exact Goal.seq hx (k m' A' c' ⟨T, O, fun f hf => ⟨(hF f hf).1, (zs_holds O T hz (hF f hf).1).imp (hF f hf).2⟩,
+  exact Goal.seq hx (k m' A' c' ⟨T, O, fun f hf => ⟨(hF f hf).2.1, (zs_holds O T hz (hF f hf).2.1 (hF f hf).1).imp (hF f hf).2.2⟩,
     fun _ => trivial⟩)
 
 /-! ### Steps -/

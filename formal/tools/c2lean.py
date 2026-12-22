@@ -256,6 +256,16 @@ FUNCTIONS = [
     "tg3__parse_audio_emitters",
     "tg3__parse_khr_extensions",
     "tg3__parse_from_json",
+    # T6: the public parse functions without their stack objects
+    "tg3_parse_options_init",
+    "tg3__arena_create",
+    "tg3__json_parse_options_from_tg3",
+    "tg3__glb_frame_error",
+    "tg3__parse_ctx_init",
+    "tg3__parse_text",
+    "tg3__parse_json_core",
+    "tg3__parse_glb_core",
+    "tg3__parse_auto_core",
 ]
 
 # Functions outside the proof: the JSON writer, and code that runs user
@@ -703,9 +713,14 @@ class FnTranslator:
         base = callee["inner"][0]
         while base["kind"] in ("ImplicitCastExpr", "ParenExpr"):
             base = base["inner"][0]
-        if base["kind"] != "MemberExpr" or base.get("name") != "alloc" or not base.get("isArrow"):
+        if (base["kind"] == "DeclRefExpr" and callee.get("isArrow")
+                and strip_quals(ctype(base)) == "tg3_allocator*"):
+            # `alloc->alloc(size, ud)`: the same callbacks, before they are
+            # copied into the arena that is being allocated
+            pass
+        elif base["kind"] != "MemberExpr" or base.get("name") != "alloc" or not base.get("isArrow"):
             die("call through a function pointer other than arena->alloc", n)
-        if "tg3_arena" not in ctype(base["inner"][0]):
+        elif "tg3_arena" not in ctype(base["inner"][0]):
             die("allocator callback on a non-arena object", n)
         args = [self.rvalue(x) for x in n["inner"][1:]]
         kind = callee["name"]

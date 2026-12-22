@@ -64,36 +64,49 @@ theorem StepTo.trans' {m m1 m2 : Mem} {A A1 A2 : Arena} {R R2 : Nat → Nat → 
 
 /-! ### Facts that later steps cannot invalidate -/
 
+/-- `mz` is `m'` except for blocks whose old caller data lies in `W` as a whole:
+    those may have been overwritten or freed. -/
+def Lost (ap cb : Nat) (m : Mem) (A : Arena) (W : Nat → Nat → Prop) (m' mz : Mem) : Prop :=
+  ∀ x, mz x = m' x ∨ (¬ Own ap cb x ∧ ∀ i, Old m A x i → W x i)
+
+theorem Lost.refl {m m' : Mem} {A : Arena} {W : Nat → Nat → Prop} : Lost ap cb m A W m' m' :=
+  fun _ => Or.inl rfl
+
+theorem Lost.weaken {m m' mz : Mem} {A : Arena} {W W' : Nat → Nat → Prop} (h : Lost ap cb m A W' m' mz)
+    (hW : ∀ x i, ¬ Own ap cb x → Old m A x i → W' x i → W x i) : Lost ap cb m A W m' mz :=
+  fun x => (h x).imp id fun h => ⟨h.1, fun i hi => hW x i h.1 hi (h.2 i hi)⟩
+
 /-- `P` is true after every sequence of steps from `(m, A)` that changes caller
-    data only inside `W`. -/
+    data only inside `W`, also if blocks inside `W` are freed afterwards. -/
 def Holds (ap cb : Nat) (m : Mem) (A : Arena) (W : Nat → Nat → Prop) (P : Mem → Prop) : Prop :=
-  ∀ m' A', StepTo ap cb m m' A A' W → (∀ x ∈ ids A', ¬ Own ap cb x) → P m'
+  ∀ m' A' mz, StepTo ap cb m m' A A' W → (∀ x ∈ ids A', ¬ Own ap cb x) → Lost ap cb m A W m' mz → P mz
 
 namespace Holds
 variable {m m' : Mem} {A A' : Arena} {W W' R : Nat → Nat → Prop} {P Q : Mem → Prop}
 
 theorem now (h : Holds ap cb m A W P) (hown : ∀ x ∈ ids A, ¬ Own ap cb x) : P m :=
-  h m A (StepTo.refl _ _ _ _ _) hown
+  h m A m (StepTo.refl _ _ _ _ _) hown Lost.refl
 
 theorem imp (h : Holds ap cb m A W P) (hPQ : ∀ m, P m → Q m) : Holds ap cb m A W Q :=
-  fun m' A' h1 h2 => hPQ _ (h m' A' h1 h2)
+  fun m' A' mz h1 h2 h3 => hPQ _ (h m' A' mz h1 h2 h3)
 
 theorem and (h : Holds ap cb m A W P) (h' : Holds ap cb m A W Q) :
     Holds ap cb m A W (fun m => P m ∧ Q m) :=
-  fun m' A' h1 h2 => ⟨h m' A' h1 h2, h' m' A' h1 h2⟩
+  fun m' A' mz h1 h2 h3 => ⟨h m' A' mz h1 h2 h3, h' m' A' mz h1 h2 h3⟩
 
 theorem mono (h : Holds ap cb m A W P) (hW : ∀ x i, ¬ Own ap cb x → Old m A x i → W' x i → W x i) :
     Holds ap cb m A W' P :=
-  fun m' A' h1 h2 => h m' A' (h1.weaken hW) h2
+  fun m' A' mz h1 h2 h3 => h m' A' mz (h1.weaken hW) h2 (h3.weaken hW)
 
 theorem step (h : Holds ap cb m A W P) (hs : StepTo ap cb m m' A A' R)
     (hR : ∀ x i, ¬ Own ap cb x → Old m A x i → R x i → W x i) (hnd : (ids A').Nodup) : Holds ap cb m' A' W P :=
-  fun m2 A2 h1 h2 => h m2 A2 ((hs.weaken hR).trans h1 hnd h2) h2
+  fun m2 A2 mz h1 h2 h3 => h m2 A2 mz ((hs.weaken hR).trans h1 hnd h2) h2 fun x =>
+    (h3 x).imp id fun h => ⟨h.1, fun i hi => h.2 i (hs.old hnd h.1 hi)⟩
 
-theorem const {p : Prop} (h : p) : Holds ap cb m A W (fun _ => p) := fun _ _ _ _ => h
+theorem const {p : Prop} (h : p) : Holds ap cb m A W (fun _ => p) := fun _ _ _ _ _ _ => h
 
 theorem all {ι : Sort _} {P : ι → Mem → Prop} (h : ∀ i, Holds ap cb m A W (P i)) :
-    Holds ap cb m A W (fun m => ∀ i, P i m) := fun m' A' h1 h2 i => h i m' A' h1 h2
+    Holds ap cb m A W (fun m => ∀ i, P i m) := fun m' A' mz h1 h2 h3 i => h i m' A' mz h1 h2 h3
 
 end Holds
 
@@ -147,16 +160,27 @@ theorem at_splice {m : Mem} {q qo : Nat} {blk bs : Bytes} (hl : qo + bs.length �
     At (m.upd q (splice blk qo bs)) q qo bs :=
   ⟨_, by simp [Mem.upd], by rw [splice_length _ _ _ hl]; exact hl, splice_inside _ _ _ hl⟩
 
-/-- Visible bytes outside the region of later writes stay. -/
-theorem Holds.at {m : Mem} {A : Arena} {W : Nat → Nat → Prop} {q qo : Nat} {bs : Bytes}
+/-- Visible bytes that a step does not touch stay. -/
+theorem StepTo.at {m m' : Mem} {A A' : Arena} {W : Nat → Nat → Prop} {q qo : Nat} {bs : Bytes}
+    (hs : StepTo ap cb m m' A A' W)
     (h : At m q qo bs) (ho : ¬ Own ap cb q) (hv : ∀ i, qo ≤ i → i < qo + bs.length → Vis A q i)
-    (hW : ∀ i, qo ≤ i → i < qo + bs.length → ¬ W q i) : Holds ap cb m A W (At · q qo bs) := by
-  intro m' A' hs _
+    (hW : ∀ i, qo ≤ i → i < qo + bs.length → ¬ W q i) : At m' q qo bs := by
   obtain ⟨blk, hm, hl, ht⟩ := h
   obtain ⟨blk', hm', hl', hk⟩ := hs.keep q blk ho hm
   refine ⟨blk', hm', by omega, ?_⟩
   rw [take_drop_congr fun i h1 h2 => hk i (hv i h1 h2) (hW i h1 h2)]
   exact ht
+
+/-- Visible bytes outside the region of later writes stay. -/
+theorem Holds.at {m : Mem} {A : Arena} {W : Nat → Nat → Prop} {q qo : Nat} {bs : Bytes}
+    (h : At m q qo bs) (ho : ¬ Own ap cb q) (hv : ∀ i, qo ≤ i → i < qo + bs.length → Vis A q i)
+    (hW : ∀ i, qo ≤ i → i < qo + bs.length → ¬ W q i) (hne : 0 < bs.length) : Holds ap cb m A W (At · q qo bs) := by
+  intro m' A' mz hs _ hz
+  rcases hz q with e | ⟨_, e⟩
+  · obtain ⟨blk, h1, h2⟩ := hs.at h ho hv hW
+    exact ⟨blk, e.trans h1, h2⟩
+  · obtain ⟨blk, h1, _⟩ := h
+    exact absurd (e qo ⟨⟨blk, h1⟩, hv qo (Nat.le_refl _) (by omega)⟩) (hW qo (Nat.le_refl _) (by omega))
 
 /-! ### The builder state -/
 

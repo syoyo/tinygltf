@@ -31,11 +31,12 @@ theorem St.write {m : Mem} {A : Arena} {c : Block} {q qo n d : Nat} {bs : Block}
 /-- The bytes just written stay as long as later steps leave the region alone. -/
 theorem Out.holds {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop}
     {q qo n d : Nat} {bs : Bytes} (O : w.Out m A q qo n) (hs : w.To m A c m' A' c' R)
-    (h : At m' q d bs) (hd : qo ≤ d) (hw : d + bs.length ≤ qo + n) :
+    (h : At m' q d bs) (hd : qo ≤ d) (hw : d + bs.length ≤ qo + n)
+    (hne : 0 < bs.length := by first | (simp; done) | (simp; omega) | omega) :
     Holds w.ap w.cb m' A' (Rest m A q qo n) (At · q d bs) := by
   have O' := O.next hs
   exact Holds.at h O.own (fun i h1 h2 => (O'.old (i := i) (by omega) (by omega)).2)
-    (fun i h1 h2 h => h.2 ⟨rfl, by omega, by omega⟩)
+    (fun i h1 h2 h => h.2 ⟨rfl, by omega, by omega⟩) hne
 
 theorem enc_ne {k v : Nat} (h : 0 < k) : encodeLE k v ≠ [] := by
   intro e; have := encodeLE_length k v; rw [e] at this; simp at this; omega

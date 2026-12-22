@@ -26,8 +26,7 @@ theorem To.at {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Pr
     {bs : Bytes} (h : w.To m A c m' A' c' R) (O : w.Out m A q qo n) (ha : At m q d bs)
     (hd : qo ≤ d) (hw : d + bs.length ≤ qo + n)
     (hR : ∀ i, d ≤ i → i < d + bs.length → ¬ R q i) : At m' q d bs :=
-  (Holds.at ha O.own (fun i h1 h2 => (O.old (i := i) (by omega) (by omega)).2) hR) m' A' h.step
-    h.st.env.own
+  h.step.at ha O.own (fun i h1 h2 => (O.old (i := i) (by omega) (by omega)).2) hR
 
 /-! ### Error reports -/
 

@@ -301,7 +301,7 @@ theorem slots_loop {α : Type} [Inhabited α] {C : Nat → α → Mem → Prop} 
         w.To m0 A0 c0 m' A' c' (fun x a => ∃ j, j < n ∧ E j x a) ∧ items.length = n ∧
         Holds w.ap w.cb m' A' (fun x a => Old m0 A0 x a ∧ ∀ j, j < n → ¬ E j x a) (fun m => ∀ i (h : i < items.length), C i items[i] m) ∧
         (¬ hasErr c' → ∀ i, i < n → specs i = items[i]?) from
-    H _ 0 [] lc0 m0 A0 c0 rfl (Nat.zero_le _) rfl hL (S0.refl _) (fun _ _ _ _ i h => absurd h (Nat.not_lt_zero _))
+    H _ 0 [] lc0 m0 A0 c0 rfl (Nat.zero_le _) rfl hL (S0.refl _) (fun _ _ _ _ _ _ i h => absurd h (Nat.not_lt_zero _))
       (fun _ j h => absurd h (Nat.not_lt_zero _))
   intro r
   induction r with
@@ -321,18 +321,20 @@ theorem slots_loop {α : Type} [Inhabited α] {C : Nat → α → Mem → Prop} 
     have T' := T.trans T1 fun x a _ _ h => ⟨i, hlt, h⟩
     have g1 : Holds w.ap w.cb m1 A1 (fun x a => Old m0 A0 x a ∧ ∀ j, j < i + 1 → ¬ E j x a)
         (fun m => ∀ i (h : i < (items ++ [x]).length), C i (items ++ [x])[i] m) := by
-      intro m2 A2 h1 h2 j hj
+      intro m2 A2 mz h1 h2 h3 j hj
       simp only [List.length_append, List.length_singleton] at hj
       by_cases hji : j < items.length
       · rw [List.getElem_append_left hji]
-        refine (hH.step (R := E i) T1.step (fun x a _ _ h => ⟨hE i x a hlt h, fun k hk h' => ?_⟩) T1.st.env.nodup) m2 A2
-          (h1.weaken fun x a _ _ h => ⟨h.1, fun k hk => h.2 k (by omega)⟩) h2 j hji
+        refine (hH.step (R := E i) T1.step (fun x a _ _ h => ⟨hE i x a hlt h, fun k hk h' => ?_⟩) T1.st.env.nodup) m2 A2 mz
+          (h1.weaken fun x a _ _ h => ⟨h.1, fun k hk => h.2 k (by omega)⟩) h2
+          (h3.weaken fun x a _ _ h => ⟨h.1, fun k hk => h.2 k (by omega)⟩) j hji
         have := hdis _ _ _ _ hlt (by omega) h h'; omega
       · obtain rfl : j = items.length := by omega
         rw [List.getElem_append_right (Nat.le_refl _)]
         simp only [Nat.sub_self, List.getElem_singleton]
         rw [hk]
-        exact hC m2 A2 (h1.weaken fun x a hx _ h => ⟨T.step.old T.st.env.nodup hx h.1, h.2 i (by omega)⟩) h2
+        exact hC m2 A2 mz (h1.weaken fun x a hx _ h => ⟨T.step.old T.st.env.nodup hx h.1, h.2 i (by omega)⟩) h2
+          (h3.weaken fun x a hx _ h => ⟨T.step.old T.st.env.nodup hx h.1, h.2 i (by omega)⟩)
     have g2 : ¬ hasErr c1 → ∀ j, j < i + 1 → specs j = (items ++ [x])[j]? := by
       intro he j hj
       by_cases hji : j < i
@@ -659,8 +661,8 @@ theorem primitive_ok (hopt : w.Opts) : w.ObjOk Gen.fid_tg3__parse_primitive 120 
   refine Goal.zero [Az q qo 0, I q qo 12 0, I q qo 16 0, I q qo 20 0, ⟨24, 20, TargZ q (qo + 24)⟩] S O a.hp (by omega)
     (by
       simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
-      exact ⟨⟨by omega, fun m h => h.arrZ⟩, ⟨by omega, fun m h => h.i32⟩, ⟨by omega, fun m h => h.i32⟩, ⟨by omega, fun m h => h.i32⟩,
-        ⟨by omega, fun m h => h.targZ⟩⟩) fun m A c r => ?_
+      exact ⟨⟨by omega, by omega, fun m h => h.arrZ⟩, ⟨by omega, by omega, fun m h => h.i32⟩, ⟨by omega, by omega, fun m h => h.i32⟩, ⟨by omega, by omega, fun m h => h.i32⟩,
+        ⟨by omega, by omega, fun m h => h.targZ⟩⟩) fun m A c r => ?_
   norm_run r
   refine Goal.setI32 (-1) r a.hp rfl (by omega) (EvE.un (EvE.const _) rfl) fun m A c r => ?_
   norm_run r

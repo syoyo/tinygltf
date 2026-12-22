@@ -200,7 +200,7 @@ static void tg3__default_free(void *ptr, size_t size, void *ud) {
 }
 
 /* Field initialisation of a freshly allocated arena (verified core: the
- * allocator callbacks are set by tg3__arena_create, outside MiniC). */
+ * allocator callbacks are set by tg3__arena_create). */
 static void tg3__arena_init(tg3_arena *arena, uint64_t memory_budget,
                             uint64_t max_single_alloc, uint32_t block_size) {
     arena->head = NULL;
@@ -213,28 +213,30 @@ static void tg3__arena_init(tg3_arena *arena, uint64_t memory_budget,
     arena->max_single_alloc = (size_t)max_single_alloc;
 }
 
-static tg3_arena *tg3__arena_create(const tg3_memory_config *config) {
-    tg3_allocator alloc;
-    tg3_arena *arena;
-    if (config && config->allocator.alloc) {
-        alloc = config->allocator;
+/* The allocator callbacks of a parse: the user's, or malloc/realloc/free.
+ * Outside the verified core, which only calls through the result. */
+static void tg3__select_allocator(const tg3_parse_options *options, tg3_allocator *out) {
+    if (options && options->memory.allocator.alloc) {
+        *out = options->memory.allocator;
     } else {
-        alloc.alloc = tg3__default_alloc;
-        alloc.realloc = tg3__default_realloc;
-        alloc.free = tg3__default_free;
-        alloc.user_data = NULL;
+        out->alloc = tg3__default_alloc;
+        out->realloc = tg3__default_realloc;
+        out->free = tg3__default_free;
+        out->user_data = NULL;
     }
+}
 
-    arena = (tg3_arena *)alloc.alloc(sizeof(tg3_arena), alloc.user_data);
+static void tg3__zero(void *p, size_t n);
+
+/* Verified core: allocates and initialises an arena. */
+static tg3_arena *tg3__arena_create(const tg3_memory_config *config, const tg3_allocator *alloc) {
+    tg3_arena *arena;
+    arena = (tg3_arena *)alloc->alloc(sizeof(tg3_arena), alloc->user_data);
     if (!arena) return NULL;
-    TINYGLTF3_MEMSET(arena, 0, sizeof(*arena));
-    arena->alloc = alloc;
-    if (config) {
-        tg3__arena_init(arena, config->memory_budget, config->max_single_alloc,
-                        config->arena_block_size);
-    } else {
-        tg3__arena_init(arena, 0, 0, 0);
-    }
+    tg3__zero(arena, sizeof(*arena));
+    TINYGLTF3_MEMCPY(&arena->alloc, alloc, sizeof(*alloc));
+    tg3__arena_init(arena, config->memory_budget, config->max_single_alloc,
+                    config->arena_block_size);
     return arena;
 }
 
@@ -421,7 +423,7 @@ TINYGLTF3_API void tg3_error_stack_free(tg3_error_stack *es) {
 
 TINYGLTF3_API void tg3_parse_options_init(tg3_parse_options *options) {
     if (!options) return;
-    TINYGLTF3_MEMSET(options, 0, sizeof(*options));
+    tg3__zero(options, sizeof(*options));
     options->required_sections = TG3_REQUIRE_VERSION;
     options->strictness = TG3_PERMISSIVE;
     options->memory.memory_budget = TINYGLTF3_MAX_MEMORY_BYTES;
@@ -3277,7 +3279,7 @@ static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_va
 
 static void tg3__json_parse_options_from_tg3(const tg3_parse_options *options,
                                              tg3json_parse_options *json_options) {
-    TINYGLTF3_MEMSET(json_options, 0, sizeof(*json_options));
+    tg3__zero(json_options, sizeof(*json_options));
     json_options->depth_limit = TINYGLTF3_MAX_NESTING_DEPTH;
     json_options->memory_budget = options ? (size_t)options->memory.memory_budget : 0;
     json_options->max_single_alloc = options ? (size_t)options->memory.max_single_alloc : 0;
@@ -3467,171 +3469,190 @@ static void tg3__glb_write_headers(uint8_t *out, const tg3__glb_frame *f, uint64
 
 
 
-static tg3_error_code tg3__parse_glb_header(const uint8_t *data, uint64_t size,
-                                            const uint8_t **json_out, uint64_t *json_size_out,
-                                            const uint8_t **bin_out, uint64_t *bin_size_out,
-                                            int32_t *is64_out,
-                                            tg3_error_stack *errors) {
-    tg3__glb_frame f;
-    tg3_error_code err = tg3__glb_frame_parse(data, size, &f);
-    *json_out = NULL; *json_size_out = 0; *bin_out = NULL; *bin_size_out = 0;
-    *is64_out = f.is64;
-    switch (err) {
-        case TG3_OK:
-            break;
-        case TG3_ERR_GLB_INVALID_HEADER:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err, "GLB data too small for header", NULL, -1);
-            return err;
-        case TG3_ERR_GLB_INVALID_MAGIC:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err, "Invalid GLB magic bytes", NULL, -1);
-            return err;
-        case TG3_ERR_GLB_INVALID_VERSION:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err,
-                            "Unsupported GLB version (expected 2, or 3 for glTF 2.1)", NULL, -1);
-            return err;
-        case TG3_ERR_GLB_SIZE_MISMATCH:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err,
-                            "GLB total length does not match data size", NULL, -1);
-            return err;
-        default:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_GLB_CHUNK_ERROR,
-                            "GLB chunk exceeds data size or JSON chunk is missing", NULL, -1);
-            return TG3_ERR_GLB_CHUNK_ERROR;
+/* Reports why tg3__glb_frame_parse rejected a file. */
+static tg3_error_code tg3__glb_frame_error(tg3_error_stack *errors, tg3_error_code err) {
+    const char *msg = "GLB chunk exceeds data size or JSON chunk is missing";
+    if (err == TG3_ERR_GLB_INVALID_HEADER) msg = "GLB data too small for header";
+    else if (err == TG3_ERR_GLB_INVALID_MAGIC) msg = "Invalid GLB magic bytes";
+    else if (err == TG3_ERR_GLB_INVALID_VERSION) msg = "Unsupported GLB version (expected 2, or 3 for glTF 2.1)";
+    else if (err == TG3_ERR_GLB_SIZE_MISMATCH) msg = "GLB total length does not match data size";
+    tg3__error_push(errors, TG3_SEVERITY_ERROR, err, msg, NULL, -1);
+    return err;
+}
+
+/* Objects of one parse that need an address. The public functions below keep
+ * them, the parse context, the JSON root and the GLB frame on their stack; the
+ * verified core only gets pointers. */
+typedef struct tg3__parse_work {
+    tg3_parse_options default_options;
+    tg3_allocator allocator;
+    tg3json_parse_options json_options;
+    const char *error_pos;
+} tg3__parse_work;
+
+/* Verified core: sets up the parse context. `bin_data` is only read if
+ * `is_binary` is set. */
+static void tg3__parse_ctx_init(tg3__parse_ctx *ctx, tg3_arena *arena, tg3_error_stack *errors,
+                                const tg3_parse_options *options,
+                                const char *base_dir, uint32_t base_dir_len) {
+    tg3__zero(ctx, sizeof(*ctx));
+    ctx->arena = arena;
+    ctx->errors = errors;
+    TINYGLTF3_MEMCPY(&ctx->opts, options, sizeof(*options));
+    ctx->base_dir = base_dir;
+    ctx->base_dir_len = base_dir_len;
+}
+
+/* Verified core: parses JSON text into `model`, which has been initialised.
+ * `what` is the message for text that is not a JSON object. */
+static tg3_error_code tg3__parse_text(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                      tg3_model *model, tg3_error_stack *errors,
+                                      const uint8_t *json, uint64_t json_size,
+                                      int32_t is_binary, const uint8_t *bin_data, uint64_t bin_size,
+                                      const char *base_dir, uint32_t base_dir_len,
+                                      const tg3_parse_options *options, const char *what) {
+    tg3_arena *arena;
+    const char *error_pos;
+    tg3_error_code ret;
+    int parsed_ok;
+    if (!options) {
+        tg3_parse_options_init(&work->default_options);
+        options = &work->default_options;
     }
-    *json_out = data + f.json_off;
-    *json_size_out = f.json_len;
-    if (f.has_bin) {
-        *bin_out = data + f.bin_off;
-        *bin_size_out = f.bin_len;
+    arena = tg3__arena_create(&options->memory, &work->allocator);
+    if (!arena) {
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY, "Failed to create arena", NULL, -1);
+        return TG3_ERR_OUT_OF_MEMORY;
     }
-    return TG3_OK;
+    /* From here on the arena belongs to the model, also if the parse fails:
+     * tg3_model_free is its only owner. */
+    model->arena_ = arena;
+    tg3__json_parse_options_from_tg3(options, &work->json_options);
+    work->error_pos = NULL;
+    parsed_ok = tg3json_parse_n_opts((const char *)json, (size_t)json_size,
+                                     &work->json_options, doc, &work->error_pos);
+    if (!parsed_ok || doc->type != TG3JSON_OBJECT) {
+        error_pos = work->error_pos;
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, what, NULL,
+                        error_pos ? (int64_t)(error_pos - (const char *)json) : -1);
+        if (parsed_ok) tg3json_value_free(doc);
+        return TG3_ERR_JSON_PARSE;
+    }
+    tg3__parse_ctx_init(ctx, arena, errors, options, base_dir, base_dir_len);
+    ctx->is_binary = is_binary;
+    ctx->bin_data = bin_data;
+    ctx->bin_size = bin_size;
+#if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
+    tg3__set_default_fs(&ctx->opts.fs);
+#endif
+    ret = tg3__parse_from_json(ctx, doc, model);
+    tg3json_value_free(doc);
+    return ret;
+}
+
+/* Verified core of tg3_parse. */
+static tg3_error_code tg3__parse_json_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                           tg3_model *model, tg3_error_stack *errors,
+                                           const uint8_t *data, uint64_t size,
+                                           const char *base_dir, uint32_t base_dir_len,
+                                           const tg3_parse_options *options) {
+    tg3_error_code ret;
+    if (!model) return TG3_ERR_JSON_PARSE;
+    tg3__model_init(model);
+    if (!data) return TG3_ERR_JSON_PARSE;
+    ret = tg3__parse_text(ctx, doc, work, model, errors, data, size, 0, NULL, 0,
+                          base_dir, base_dir_len, options, "Failed to parse JSON");
+    return ret;
+}
+
+/* Verified core of tg3_parse_glb. The model is initialised before any return
+ * so that callers can always pass it to tg3_model_free. */
+static tg3_error_code tg3__parse_glb_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                          tg3__glb_frame *frame,
+                                          tg3_model *model, tg3_error_stack *errors,
+                                          const uint8_t *data, uint64_t size,
+                                          const char *base_dir, uint32_t base_dir_len,
+                                          const tg3_parse_options *options) {
+    const uint8_t *bin_data = NULL;
+    uint64_t bin_size = 0;
+    tg3_error_code ret;
+    if (!model) return TG3_ERR_GLB_INVALID_HEADER;
+    tg3__model_init(model);
+    if (!data) return TG3_ERR_GLB_INVALID_HEADER;
+    ret = tg3__glb_frame_parse(data, size, frame);
+    if (ret != TG3_OK) {
+        ret = tg3__glb_frame_error(errors, ret);
+        return ret;
+    }
+    if (frame->is64) {
+        tg3__error_push(errors, TG3_SEVERITY_WARNING, TG3_ERR_GLB_INVALID_VERSION,
+                        "GLB version 3 (glTF 2.1 64-bit container) is spec-unstable", NULL, -1);
+    }
+    if (frame->has_bin) {
+        bin_data = &data[frame->bin_off];
+        bin_size = frame->bin_len;
+    }
+    ret = tg3__parse_text(ctx, doc, work, model, errors, &data[frame->json_off], frame->json_len,
+                          1, bin_data, bin_size, base_dir, base_dir_len, options,
+                          "Failed to parse GLB JSON chunk");
+    return ret;
+}
+
+/* Verified core of tg3_parse_auto: GLB if the data starts with "glTF". */
+static tg3_error_code tg3__parse_auto_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                           tg3__glb_frame *frame,
+                                           tg3_model *model, tg3_error_stack *errors,
+                                           const uint8_t *data, uint64_t size,
+                                           const char *base_dir, uint32_t base_dir_len,
+                                           const tg3_parse_options *options) {
+    tg3_error_code ret;
+    if (data && size >= 4u && data[0] == 0x67u && data[1] == 0x6Cu && data[2] == 0x54u && data[3] == 0x46u) {
+        if (!model) return TG3_ERR_JSON_PARSE;
+        ret = tg3__parse_glb_core(ctx, doc, work, frame, model, errors, data, size,
+                                  base_dir, base_dir_len, options);
+        return ret;
+    }
+    ret = tg3__parse_json_core(ctx, doc, work, model, errors, data, size,
+                               base_dir, base_dir_len, options);
+    return ret;
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse(tg3_model *model, tg3_error_stack *errors,
                                        const uint8_t *json_data, uint64_t json_size,
                                        const char *base_dir, uint32_t base_dir_len,
                                        const tg3_parse_options *options) {
-    tg3_parse_options default_opts;
-    tg3_arena *arena;
     tg3__parse_ctx ctx;
-    tg3json_value json_doc;
-    tg3json_parse_options json_options;
-    const char *error_pos = NULL;
-    tg3_error_code ret;
-    int parsed_ok;
-    if (!model) return TG3_ERR_JSON_PARSE;
-    tg3__model_init(model);
-    if (!json_data) return TG3_ERR_JSON_PARSE;
-    if (!options) { tg3_parse_options_init(&default_opts); options = &default_opts; }
-    arena = tg3__arena_create(&options->memory);
-    if (!arena) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY, "Failed to create arena", NULL, -1);
-        return TG3_ERR_OUT_OF_MEMORY;
-    }
-    model->arena_ = arena;
-    tg3__json_parse_options_from_tg3(options, &json_options);
-    parsed_ok = tg3json_parse_n_opts((const char *)json_data, (size_t)json_size,
-                                     &json_options, &json_doc, &error_pos);
-    if (!parsed_ok || json_doc.type != TG3JSON_OBJECT) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, "Failed to parse JSON", NULL,
-                        error_pos ? (int64_t)(error_pos - (const char *)json_data) : -1);
-        if (parsed_ok) tg3json_value_free(&json_doc);
-        /* The arena stays with the model: tg3_model_free is its only owner. */
-        return TG3_ERR_JSON_PARSE;
-    }
-    TINYGLTF3_MEMSET(&ctx, 0, sizeof(ctx));
-    ctx.arena = arena;
-    ctx.errors = errors;
-    ctx.opts = *options;
-    ctx.base_dir = base_dir;
-    ctx.base_dir_len = base_dir_len;
-#if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
-    tg3__set_default_fs(&ctx.opts.fs);
-#endif
-    ret = tg3__parse_from_json(&ctx, &json_doc, model);
-    tg3json_value_free(&json_doc);
-    /* Arena stays attached to model->arena_ on both success and failure;
-     * tg3_model_free reclaims it. */
-    return ret;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__select_allocator(options, &work.allocator);
+    return tg3__parse_json_core(&ctx, &doc, &work, model, errors, json_data, json_size,
+                                base_dir, base_dir_len, options);
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse_glb(tg3_model *model, tg3_error_stack *errors,
                                            const uint8_t *glb_data, uint64_t glb_size,
                                            const char *base_dir, uint32_t base_dir_len,
                                            const tg3_parse_options *options) {
-    const uint8_t *json_chunk = NULL;
-    uint64_t json_chunk_size = 0;
-    const uint8_t *bin_chunk = NULL;
-    uint64_t bin_chunk_size = 0;
-    int32_t glb_is64 = 0;
-    tg3_parse_options default_opts;
-    tg3_arena *arena;
     tg3__parse_ctx ctx;
-    tg3json_value json_doc;
-    tg3json_parse_options json_options;
-    const char *error_pos = NULL;
-    tg3_error_code err;
-    int parsed_ok;
-    /* Initialize model before any failure-return so callers can safely call
-     * tg3_model_free() on the error path; the GLB header parse must not run
-     * against a model whose arena_ field is uninitialized garbage. */
-    if (!model) return TG3_ERR_GLB_INVALID_HEADER;
-    tg3__model_init(model);
-    if (!glb_data) return TG3_ERR_GLB_INVALID_HEADER;
-    err = tg3__parse_glb_header(glb_data, glb_size, &json_chunk, &json_chunk_size, &bin_chunk, &bin_chunk_size, &glb_is64, errors);
-    if (err != TG3_OK) return err;
-    if (glb_is64) {
-        tg3__error_push(errors, TG3_SEVERITY_WARNING, TG3_ERR_GLB_INVALID_VERSION,
-                        "GLB version 3 (glTF 2.1 64-bit container) is spec-unstable", NULL, -1);
-    }
-    if (!options) { tg3_parse_options_init(&default_opts); options = &default_opts; }
-    arena = tg3__arena_create(&options->memory);
-    if (!arena) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY, "Failed to create arena", NULL, -1);
-        return TG3_ERR_OUT_OF_MEMORY;
-    }
-    model->arena_ = arena;
-    tg3__json_parse_options_from_tg3(options, &json_options);
-    parsed_ok = tg3json_parse_n_opts((const char *)json_chunk, (size_t)json_chunk_size,
-                                     &json_options, &json_doc, &error_pos);
-    if (!parsed_ok || json_doc.type != TG3JSON_OBJECT) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, "Failed to parse GLB JSON chunk", NULL,
-                        error_pos ? (int64_t)(error_pos - (const char *)json_chunk) : -1);
-        if (parsed_ok) tg3json_value_free(&json_doc);
-        /* The arena stays with the model: tg3_model_free is its only owner. */
-        return TG3_ERR_JSON_PARSE;
-    }
-    TINYGLTF3_MEMSET(&ctx, 0, sizeof(ctx));
-    ctx.arena = arena;
-    ctx.errors = errors;
-    ctx.opts = *options;
-    ctx.base_dir = base_dir;
-    ctx.base_dir_len = base_dir_len;
-    ctx.is_binary = 1;
-    ctx.bin_data = bin_chunk;
-    ctx.bin_size = bin_chunk_size;
-#if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
-    tg3__set_default_fs(&ctx.opts.fs);
-#endif
-    err = tg3__parse_from_json(&ctx, &json_doc, model);
-    tg3json_value_free(&json_doc);
-    /* Arena stays attached to model->arena_ on both paths; model_free owns it. */
-    return err;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__glb_frame frame;
+    tg3__select_allocator(options, &work.allocator);
+    return tg3__parse_glb_core(&ctx, &doc, &work, &frame, model, errors, glb_data, glb_size,
+                               base_dir, base_dir_len, options);
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse_auto(tg3_model *model, tg3_error_stack *errors,
                                             const uint8_t *data, uint64_t size,
                                             const char *base_dir, uint32_t base_dir_len,
                                             const tg3_parse_options *options) {
-    if (!model) return TG3_ERR_JSON_PARSE;
-    if (!data && size > 0) {
-        tg3__model_init(model);
-        return TG3_ERR_JSON_PARSE;
-    }
-    if (size >= 4 && data[0] == 'g' && data[1] == 'l' && data[2] == 'T' && data[3] == 'F') {
-        return tg3_parse_glb(model, errors, data, size, base_dir, base_dir_len, options);
-    }
-    return tg3_parse(model, errors, data, size, base_dir, base_dir_len, options);
+    tg3__parse_ctx ctx;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__glb_frame frame;
+    tg3__select_allocator(options, &work.allocator);
+    return tg3__parse_auto_core(&ctx, &doc, &work, &frame, model, errors, data, size,
+                                base_dir, base_dir_len, options);
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse_file(tg3_model *model, tg3_error_stack *errors,

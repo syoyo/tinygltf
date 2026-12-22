@@ -209,8 +209,10 @@ theorem khr_ok (hopt : w.Opts) (hst : Fld w.c0 184 0) {args : List Expr} (r : w.
 
 /-! ### The document -/
 
-/-- `tg3__model_init` -/
-def ModelInit (q qo : Nat) (m : Mem) : Prop := Zs q qo 292 m ∧ I32 q (qo + 292) (-1) m ∧ Zs q (qo + 296) 240 m
+/-- An initialised model whose `arena_` field holds the pointer `av`. The
+    parse functions set that field before they build the model. -/
+def ModelInit (av q qo : Nat) (m : Mem) : Prop :=
+  At m q (qo + 0) (encodeLE 8 av) ∧ Zs q (qo + 8) 284 m ∧ I32 q (qo + 292) (-1) m ∧ Zs q (qo + 296) 240 m
 
 /-- The parse options as the specification sees them. Callbacks other than the
     allocator are absent. -/
@@ -236,16 +238,20 @@ theorem DocOpts.at {bin : Bin} {req : Bool} {o : Validate.Options} (h : w.DocOpt
   have a1 := S.fld32 a1 (by omega); have b1 := S.fld32 b1 (by omega); have d1 := S.fld32 d1 (by omega)
   exact ⟨c, S.env.ctx, by omega, ⟨a, a1.2.2, a1.2.1, a2⟩, ⟨b, b1.2.2, b1.2.1, b2⟩, ⟨d, d1.2.2, d1.2.1, d2⟩⟩
 
-def initFds (q qo : Nat) : List Fd := [Az q qo 8, Az q qo 24, Az q qo 40, Az q qo 56, Az q qo 72, Az q qo 88, Az q qo 104, Az q qo 120, Az q qo 136, Az q qo 152,
+def initFds (av q qo : Nat) : List Fd := [⟨0, 8, (At · q (qo + 0) (encodeLE 8 av))⟩, Az q qo 8, Az q qo 24, Az q qo 40, Az q qo 56, Az q qo 72, Az q qo 88, Az q qo 104, Az q qo 120, Az q qo 136, Az q qo 152,
       Az q qo 168, Az q qo 184, Az q qo 200, Az q qo 216, Az q qo 232, Az q qo 248, Az q qo 264, Az q qo 280, Az q qo 296, Az q qo 312,
       ⟨328, 136, AssetC q (qo + 328) []⟩]
 
-theorem init_fds (S : w.St m A c) (O : w.Out m A q qo 536) (h : ModelInit q qo m) :
-    w.Run m A c q qo 536 (initFds q qo) True m A c := by
-  obtain ⟨h1, _, h2⟩ := h
+theorem init_fds {av : Nat} (S : w.St m A c) (O : w.Out m A q qo 536) (h : ModelInit av q qo m) :
+    w.Run m A c q qo 536 (initFds av q qo) True m A c := by
+  obtain ⟨h0, h1, _, h2⟩ := h
   have T : w.To m A c m A c Nil := S.refl _
-  have g1 : ∀ d, d + 12 ≤ 292 → d + 12 ≤ 536 ∧ Holds w.ap w.cb m A (Rest m A q (qo + d) 12) (ArrZ q (qo + d)) := fun d hd =>
-    ⟨by omega, (zs_holds (O.sub (Nat.le_refl _) (by omega)) T h1 hd).imp fun _ h => h.arrZ⟩
+  have g0 : Holds w.ap w.cb m A (Rest m A q (qo + 0) 8) (At · q (qo + 0) (encodeLE 8 av)) :=
+    (O.sub (qo' := qo + 0) (n' := 8) (by omega) (by omega)).holds T h0 (Nat.le_refl _) (by simp)
+  have g1 : ∀ d, 8 ≤ d → d + 12 ≤ 292 → d + 12 ≤ 536 ∧ Holds w.ap w.cb m A (Rest m A q (qo + d) 12) (ArrZ q (qo + d)) := fun d hd hd' => by
+    have := zs_holds (d := d - 8) (k := 12) (O.sub (qo' := qo + 8) (n' := 284) (by omega) (by omega)) T h1 (by omega)
+    rw [show qo + 8 + (d - 8) = qo + d by omega] at this
+    exact ⟨by omega, this.imp fun _ h => h.arrZ⟩
   have g2 : ∀ d, 296 ≤ d → d + 12 ≤ 536 → d + 12 ≤ 536 ∧ Holds w.ap w.cb m A (Rest m A q (qo + d) 12) (ArrZ q (qo + d)) := fun d hd hd' => by
     have := zs_holds (d := d - 296) (k := 12) (O.sub (qo' := qo + 296) (n' := 240) (by omega) (by omega)) T h2 (by omega)
     rw [show qo + 296 + (d - 296) = qo + d by omega] at this
@@ -256,9 +262,7 @@ theorem init_fds (S : w.St m A c) (O : w.Out m A q qo 536) (h : ModelInit q qo m
   refine ⟨T.any, O, ?_, fun _ => trivial⟩
   unfold initFds
   simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
-  exact ⟨g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega),
-    g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega), g1 _ (by omega),
-    g1 _ (by omega), g2 _ (by omega) (by omega), g2 _ (by omega) (by omega), by omega, g3⟩
+  exact ⟨⟨by omega, g0⟩, g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g1 _ (by omega) (by omega), g2 _ (by omega) (by omega), g2 _ (by omega) (by omega), by omega, g3⟩
 
 theorem Goal.strings (key : String) (r : w.Run m0 A0 c0 q qo N F Q m A c) {par : Val} {path : Expr}
     (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d)
@@ -276,10 +280,11 @@ theorem Goal.strings (key : String) (r : w.Run m0 A0 c0 q qo N F Q m A c) {par :
   exact Goal.seq hx (k _ _ _ x r')
 
 /-- The result of building and validating the model. -/
-def DocR (w : World) (bin : Bin) (req : Bool) (vo : Validate.Options) (doc : Value) (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo : Nat)
+def DocR (w : World) (av : Nat) (bin : Bin) (req : Bool) (vo : Validate.Options) (doc : Value) (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo : Nat)
     (o : Outcome) (s : State) : Prop :=
   w.Bad m0 A0 c0 q qo 536 o s ∨ ∃ mo A' c', o = .ret (some (.int IntTy.u32 (Code.toC (Validate.validate vo mo)))) ∧
-    fromJson bin req doc = some mo ∧ w.To m0 A0 c0 s.mem A' c' (Reg q qo 536) ∧ ¬ hasErr c' ∧ ModelC q qo mo s.mem
+    fromJson bin req doc = some mo ∧ w.To m0 A0 c0 s.mem A' c' (Reg q qo 536) ∧ ¬ hasErr c' ∧
+      Holds w.ap w.cb s.mem A' (Rest m0 A0 q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 av) ∧ ModelC q qo mo m)
 
 /-- `tg3__str_eq_cstr(s, "literal")`; an empty string may be a null pointer. -/
 theorem str_eq_ev {s cs : Bytes} {k : Nat} (S : w.St m A c) (O : w.Out m A q qo N) (hj : lc jp = some (.ptr q qo))
@@ -325,12 +330,12 @@ theorem Goal.oom (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s) (r : w
 
 theorem code_ok {x : Validate.Code} : Code.toC x < 2147483648 := by cases x <;> decide
 
-theorem from_json_ok {bin : Bin} {req : Bool} {vo : Validate.Options} (H : w.DocOpts bin req vo) {doc : Value} {args : List Expr}
-    (S : w.St m A c) (O : w.Out m A q qo 536) (hi : ModelInit q qo m) (hv : w.JV op (some doc))
+theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options} (H : w.DocOpts bin req vo) {doc : Value} {args : List Expr}
+    (S : w.St m A c) (O : w.Out m A q qo 536) (hi : ModelInit av q qo m) (hv : w.JV op (some doc))
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, op, .ptr q qo]) :
     ∃ v s', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 207 args) .normal ⟨lc.upd d (.int IntTy.u32 v), s'.mem, false⟩ ∧
-      w.DocR bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 v))) s' := by
-  suffices X : Wp (w.DocR bin req vo doc m A c q qo) (frameLocals [0, 1, 2] [.ptr w.cb 0, op, .ptr q qo]) m Gen.tg3__parse_from_json.body by
+      w.DocR av bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 v))) s' := by
+  suffices X : Wp (w.DocR av bin req vo doc m A c q qo) (frameLocals [0, 1, 2] [.ptr w.cb 0, op, .ptr q qo]) m Gen.tg3__parse_from_json.body by
     obtain ⟨o, s', hx, h⟩ := X
     have : ∃ v, o = .ret (some (.int IntTy.u32 v)) := by
       rcases h with ⟨v, _, _, _, _, h, _⟩ | ⟨mo, _, _, h, _⟩ <;> exact ⟨_, h⟩
@@ -340,14 +345,14 @@ theorem from_json_ok {bin : Bin} {req : Bool} {vo : Validate.Options} (H : w.Doc
   generalize frameLocals [0, 1, 2] [.ptr w.cb 0, op, .ptr q qo] = l at a ⊢
   have r := init_fds S O hi
   clear ha
-  have fail : ∀ o s, w.Bad m A c q qo 536 o s → w.DocR bin req vo doc m A c q qo o s := fun _ _ h => Or.inl h
+  have fail : ∀ o s, w.Bad m A c q qo 536 o s → w.DocR av bin req vo doc m A c q qo o s := fun _ _ h => Or.inl h
   have hst := H.noStream
   have hopt := H.base
   refine Goal.get "asset" S a.ho hv (by key_lit S) fun p hp => ?_
   replace a : w.Args (l.upd 3 p) 1 2 op doc q qo := a.upd (by omega)
   have b3 : (l.upd 3 p) 3 = some p := rfl
   generalize l.upd 3 p = l3 at a b3 ⊢
-  refine Goal.either (fun l1 m1 => l1 = l3 ∧ ∃ A1 c1 v, w.Run m A c q qo 536 (⟨328, 136, AssetC q (qo + 328) v⟩ :: cutFd 328 136 (initFds q qo)) (True ∧ assetSpec req doc = some v) m1 A1 c1) ?_ ?_
+  refine Goal.either (fun l1 m1 => l1 = l3 ∧ ∃ A1 c1 v, w.Run m A c q qo 536 (⟨328, 136, AssetC q (qo + 328) v⟩ :: cutFd 328 136 (initFds av q qo)) (True ∧ assetSpec req doc = some v) m1 A1 c1) ?_ ?_
   · refine Goal.isObj S b3 hp (fun v hov hv3 => ?_) fun hn => ?_
     · obtain ⟨m', hx, hr⟩ := asset_ok hopt S (O.sub (qo' := qo + 328) (n' := 136) (by omega) (by omega)) hv3
         (args := [.var 0, .var 3, .field (.var 2) 328]) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var b3) (EvArgs.cons (O.offE a.hp rfl (by omega)) EvArgs.nil)))
@@ -498,28 +503,28 @@ theorem from_json_ok {bin : Bin} {req : Bool} {vo : Validate.Options} (H : w.Doc
   refine Goal.extras hopt r a rfl (by omega) fun m2 A2 c2 r => ?_
   norm_run r
   refine Goal.oom fail r a.h0 ?_
-  have hM : ModelC q qo { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } m2 := {
-    accessors := r.now (off := 8) (wd := 12) (by fd_mem)
-    animations := r.now (off := 24) (wd := 12) (by fd_mem)
-    buffers := r.now (off := 40) (wd := 12) (by fd_mem)
-    bufferViews := r.now (off := 56) (wd := 12) (by fd_mem)
-    materials := r.now (off := 72) (wd := 12) (by fd_mem)
-    meshes := r.now (off := 88) (wd := 12) (by fd_mem)
-    nodes := r.now (off := 104) (wd := 12) (by fd_mem)
-    textures := r.now (off := 120) (wd := 12) (by fd_mem)
-    images := r.now (off := 136) (wd := 12) (by fd_mem)
-    skins := r.now (off := 152) (wd := 12) (by fd_mem)
-    samplers := r.now (off := 168) (wd := 12) (by fd_mem)
-    cameras := r.now (off := 184) (wd := 12) (by fd_mem)
-    scenes := r.now (off := 200) (wd := 12) (by fd_mem)
-    lights := r.now (off := 216) (wd := 12) (by fd_mem)
-    audioEmitters := r.now (off := 232) (wd := 12) (by fd_mem)
-    audioSources := r.now (off := 248) (wd := 12) (by fd_mem)
-    thumbnails := r.now (off := 280) (wd := 12) (by fd_mem)
-    defaultScene := r.now (off := 292) (wd := 4) (by fd_mem)
-    extensionsUsed := r.now (off := 296) (wd := 12) (by fd_mem)
-    extensionsRequired := r.now (off := 312) (wd := 12) (by fd_mem)
-    version := r.now (off := 328) (wd := 136) (by fd_mem) }
+  have hH : Holds w.ap w.cb m2 A2 (Rest m A q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 av) ∧ ModelC q qo { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } m) := r.all.imp fun m h => ⟨fdNow h (off := 0) (wd := 8) (by fd_mem), {
+    accessors := fdNow h (off := 8) (wd := 12) (by fd_mem)
+    animations := fdNow h (off := 24) (wd := 12) (by fd_mem)
+    buffers := fdNow h (off := 40) (wd := 12) (by fd_mem)
+    bufferViews := fdNow h (off := 56) (wd := 12) (by fd_mem)
+    materials := fdNow h (off := 72) (wd := 12) (by fd_mem)
+    meshes := fdNow h (off := 88) (wd := 12) (by fd_mem)
+    nodes := fdNow h (off := 104) (wd := 12) (by fd_mem)
+    textures := fdNow h (off := 120) (wd := 12) (by fd_mem)
+    images := fdNow h (off := 136) (wd := 12) (by fd_mem)
+    skins := fdNow h (off := 152) (wd := 12) (by fd_mem)
+    samplers := fdNow h (off := 168) (wd := 12) (by fd_mem)
+    cameras := fdNow h (off := 184) (wd := 12) (by fd_mem)
+    scenes := fdNow h (off := 200) (wd := 12) (by fd_mem)
+    lights := fdNow h (off := 216) (wd := 12) (by fd_mem)
+    audioEmitters := fdNow h (off := 232) (wd := 12) (by fd_mem)
+    audioSources := fdNow h (off := 248) (wd := 12) (by fd_mem)
+    thumbnails := fdNow h (off := 280) (wd := 12) (by fd_mem)
+    defaultScene := fdNow h (off := 292) (wd := 4) (by fd_mem)
+    extensionsUsed := fdNow h (off := 296) (wd := 12) (by fd_mem)
+    extensionsRequired := fdNow h (off := 312) (wd := 12) (by fd_mem)
+    version := fdNow h (off := 328) (wd := 136) (by fd_mem) }⟩
   have hspec : ¬ hasErr c2 → fromJson bin req doc = some { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } := fun he => by
     have h := r.sp he
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20, h21, h22⟩ := h
@@ -542,16 +547,17 @@ theorem from_json_ok {bin : Bin} {req : Bool} {vo : Validate.Options} (H : w.Doc
         simp only [Option.bind_eq_bind, Option.bind_some, h5, h4, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, e2, e3]
         rfl
   have hT := r.T
-  generalize hmo : ({ version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } : Model) = mo at hM hspec
+  generalize hmo : ({ version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } : Model) = mo at hH hspec
   clear r hmo
+  have hM := (hH.now hT.st.env.own).2
   obtain ⟨mblk, ⟨hL⟩⟩ := modelLayout hT.st.lits hM
   have hcl := hT.st.env.ctxLen
   have hval := validate_model_call l5 m2 4 [.var 0, .var 2] w.cb 0 q qo mblk vo mo (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))
     ⟨⟨c2, hT.st.env.ctx, by omega⟩⟩ (H.at hT.st) hL
   refine Goal.seq hval ?_
   have hcode := code_ok (x := Validate.validate vo mo)
-  have ok : ¬ hasErr c2 → ∀ {l' : Locals}, w.DocR bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 (Code.toC (Validate.validate vo mo))))) ⟨l', m2, false⟩ :=
-    fun he l' => Or.inr ⟨mo, A2, c2, rfl, hspec he, hT, he, hM⟩
+  have ok : ¬ hasErr c2 → ∀ {l' : Locals}, w.DocR av bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 (Code.toC (Validate.validate vo mo))))) ⟨l', m2, false⟩ :=
+    fun he l' => Or.inr ⟨mo, A2, c2, rfl, hspec he, hT, he, hH⟩
   have ef := ctx_flag (lc := l5.upd 4 (.int IntTy.u32 (Code.toC (Validate.validate vo mo)))) hT.st a.h0 (k := 284) (by omega)
   refine Goal.guard (ne_ev (i := 4) rfl (by omega)) (truthy_boolVal _) (fun h => ?_) fun h => ?_
   · refine ⟨_, _, ExS.ret (EvE.var (i := 4) rfl), ⟨_, rfl⟩, ?_⟩
@@ -568,32 +574,16 @@ theorem from_json_ok {bin : Bin} {req : Bool} {vo : Validate.Options} (H : w.Doc
       have := ok he (l' := l5.upd 4 (.int IntTy.u32 (Code.toC (Validate.validate vo mo))))
       rw [h0] at this ⊢; exact this
 
-/-- `tg3__model_init(out)` establishes the precondition of `from_json_ok`. -/
-theorem model_init_ok {args : List Expr} (S : w.St m A c) (O : w.Out m A q qo 536) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr q qo]) :
-    ∃ m' A' c', ExS Gen.prog ⟨lc, m, false⟩ (.call none 142 args) .normal ⟨lc, m', false⟩ ∧
-      w.To m A c m' A' c' (Reg q qo 536) ∧ ModelInit q qo m' := by
-  obtain ⟨m1, A1, c1, x1, T1, z⟩ := zero_call (lc := frameLocals [0] [.ptr q qo]) (args := [.var 0, .const (.int IntTy.u64 536)]) S O (by omega)
-    (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.const _) EvArgs.nil))
-  have O1 := O.next T1
-  obtain ⟨m2, x2, T2, a2⟩ := store_i32 (lc := frameLocals [0] [.ptr q qo]) (vE := .un .neg IntTy.i32 (.const (.int IntTy.i32 1))) (v := wrap32 (-1)) T1.st (O1.sub (qo' := qo + 292) (n' := 4) (by omega) (by omega))
-    (O1.ev_field (k := 292) (EvE.var (i := 0) rfl) (by omega)) (EvE.un (EvE.const _) rfl)
-  have keep : ∀ d k, d + k ≤ 536 → (d + k ≤ 292 ∨ 296 ≤ d) → Zs q (qo + d) k m2 := fun d k h1 h2 => by
-    have := (zs_holds O T1 z h1).step (R := Reg q (qo + 292) 4) T2.step (fun x i _ _ h => ⟨by
-      obtain ⟨rfl, h3, h4⟩ := h; exact O.old (by omega) (by omega), fun h' => by have := h.2; have := h'.2; omega⟩) T2.st.env.nodup
-    exact this.now T2.st.env.own
-  refine ⟨m2, A1, c1, ExS.call_any (fn := Gen.tg3__model_init) ha rfl rfl (ExS.seq x1 x2) (Or.inl rfl), T1.trans T2 fun x i _ _ h => ⟨h.1, by have := h.2; omega, by have := h.2; omega⟩, ?_, a2, ?_⟩
-  · exact keep 0 292 (by omega) (by omega)
-  · exact keep 296 240 (by omega) (by omega)
-
 /-- If the parser returns `TG3_OK`, the document has a model by the
     specification, the model passes validation, and it is what the output
     struct holds, in the layout of the validator's theorems. -/
-theorem DocR.ok {bin : Bin} {req : Bool} {vo : Validate.Options} {doc : Value} {s : State}
-    (h : w.DocR bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 0))) s) :
+theorem DocR.ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options} {doc : Value} {s : State}
+    (h : w.DocR av bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 0))) s) :
     ∃ mo mblk, fromJson bin req doc = some mo ∧ Validate.validate vo mo = .ok ∧ ModelC q qo mo s.mem ∧ Nonempty (ModelLayout s.mem q qo mblk mo) := by
   rcases h with ⟨v, _, _, _, hv, h, _⟩ | ⟨mo, A', c', h, h1, T, _, h2⟩
   · simp at h; omega
-  · obtain ⟨mblk, hL⟩ := modelLayout T.st.lits h2
+  · have h2 := (h2.now T.st.env.own).2
+    obtain ⟨mblk, hL⟩ := modelLayout T.st.lits h2
     refine ⟨mo, mblk, h1, ?_, h2, hL⟩
     have h0 : Code.toC (Validate.validate vo mo) = 0 := by simpa using h.symm
     revert h0
