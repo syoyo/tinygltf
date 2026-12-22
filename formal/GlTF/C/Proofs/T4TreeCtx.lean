@@ -122,7 +122,9 @@ def TreeOutFrame (m m' : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V V' : PV)
   (∃ sblk' : Block, m' sp = some sblk' ∧ sblk'.length = 3064) ∧
   ValAt m' ob oo v ids ∧ FreshIds m ids ∧
   Keep m m' (pp :: pb :: sp :: ob :: ids) ∧ NoNew m m' ids ∧
-  m' 4096 = some Gen.literals
+  m' 4096 = some Gen.literals ∧
+  (∃ blk blk' : Block, m ob = some blk ∧ m' ob = some blk' ∧ blk'.length = blk.length ∧
+    blk'.take oo = blk.take oo)
 
 /-- Frame after a failed parse call: all call allocations are gone, output and
     input are unchanged, and the scratch block still has its fixed size. -/
@@ -130,7 +132,7 @@ def TreeFailFrame (m m' : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V V' : PV) : P
   LexCtx m' pp pb inp V' ∧ ParserFail V V' ∧ m' pb = m pb ∧ m' ob = m ob ∧
   (∃ sblk' : Block, m' sp = some sblk' ∧ sblk'.length = 3064) ∧
   Keep m m' [pp, pb, sp, ob] ∧ NoNew m m' [] ∧
-  m' 4096 = some Gen.literals
+  m' 4096 = some Gen.literals ∧ ErrOK V' ∧ (∃ k, k ≤ inp.length ∧ CurAt V' pb k)
 
 theorem TreeCtx.lex {m pp pb sp ob inp V k0 e oo f32}
     (h : TreeCtx m pp pb sp ob inp V k0 e oo f32) : LexCtx m pp pb inp V := h.1
@@ -177,7 +179,7 @@ theorem ValAt_root_live {m : Mem} {b o : Nat} {v : Value} {ids : List Nat}
 theorem TreeOutFrame.live {m m' : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V V' : PV}
     {oo : Nat} {v : Value} {ids : List Nat}
     (h : TreeOutFrame m m' pp pb sp ob inp V V' oo v ids) : LiveSub m m' := by
-  obtain ⟨hlex, hps, hpb, hsp, hval, hfr, hkeep, hno, hlit⟩ := h
+  obtain ⟨hlex, hps, hpb, hsp, hval, hfr, hkeep, hno, hlit, _⟩ := h
   intro x hxmeta hx
   by_cases hxpp : x = pp
   · subst x; have : m' pp = some V'.enc := hlex.1; rw [this]; simp
@@ -207,7 +209,7 @@ theorem TreeOutFrame.live {m m' : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V V' :
 
 theorem TreeFailFrame.live {m m' : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V V' : PV}
     (h : TreeFailFrame m m' pp pb sp ob inp V V') : LiveSub m m' := by
-  obtain ⟨hlex, hpf, hpb, hob, hsp, hkeep, hno, hlit⟩ := h
+  obtain ⟨hlex, hpf, hpb, hob, hsp, hkeep, hno, hlit, _⟩ := h
   intro x hxmeta hx
   by_cases hxpp : x = pp
   · subst x; have : m' pp = some V'.enc := hlex.1; rw [this]; simp

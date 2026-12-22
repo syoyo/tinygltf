@@ -19,7 +19,7 @@ set_option maxHeartbeats 16000000
 def VFreePost (m m' : Mem) (b o : Nat) (ids : List Nat) : Prop :=
   ValAt m' b o .null [] ∧
   (∃ blk0 blk', m b = some blk0 ∧ m' b = some blk' ∧ blk'.length = blk0.length ∧
-      blk'.drop (o + 24) = blk0.drop (o + 24)) ∧
+      blk'.drop (o + 24) = blk0.drop (o + 24) ∧ blk'.take o = blk0.take o) ∧
   (∀ x ∈ ids, m' x = none) ∧
   (∀ x, x ≠ b → x ∉ ids → m' x = m x) ∧
   readAllocMeta m' = readAllocMeta m ∧
@@ -86,13 +86,13 @@ inductive ValListW (m : Mem) : Nat → Nat → List Value → List Nat → Prop
 
 inductive ObjListW (m : Mem) : Nat → Nat → List (Bytes × Value) → List Nat → Prop
   | nil {b o : Nat} : ObjListW m b o [] []
-  | cons {b o : Nat} {k : Bytes} {v : Value} {es : List (Bytes × Value)}
+  | cons {b o : Nat} {kz : Bool} {k : Bytes} {v : Value} {es : List (Bytes × Value)}
       {kb vptr : Nat} {kblk : Block} {vids rids : List Nat} :
-      (k = [] ∨ (kb < 4294967295 ∧ kb ≠ b ∧ kb ≠ allocMetaBlockId ∧
+      (kz = true ∨ (kb < 4294967295 ∧ kb ≠ b ∧ kb ≠ allocMetaBlockId ∧
         m kb = some kblk ∧ k.length + 1 ≤ kblk.length ∧
         List.take (k.length + 1) kblk = k ++ [0])) →
       (∃ blk : Block, m b = some blk ∧ o + 24 ≤ blk.length ∧
-        Fld blk o (if k = [] then 0 else ptrPack (.ptr kb 0)) ∧
+        Fld blk o (if kz = true then 0 else ptrPack (.ptr kb 0)) ∧
         Fld blk (o + 8) k.length) →
       vptr < 4294967295 → vptr ≠ allocMetaBlockId →
       (∃ vblk : Block, m vptr = some vblk ∧ 24 ≤ vblk.length) →
@@ -100,7 +100,7 @@ inductive ObjListW (m : Mem) : Nat → Nat → List (Bytes × Value) → List Na
       (∃ blk : Block, m b = some blk ∧ Fld blk (o + 16) (ptrPack (.ptr vptr 0))) →
       ObjListW m b (o + 24) es rids →
       ObjListW m b o ((k, v) :: es)
-        ((if k = [] then [] else [kb]) ++ (vptr :: (vids ++ rids)))
+        ((if kz = true then [] else [kb]) ++ (vptr :: (vids ++ rids)))
 
 end
 
@@ -175,9 +175,9 @@ theorem vfree_ValAt_to_ValW :
           have hwt : ObjListW m b (o + 24) eess rids1 :=
             (ih (vfObjRank eess) ht).2.2 (Nat.le_refl _) htail
           rcases hblock with ⟨blk, hm, hlen, hf0, hf8, hf16⟩
-          exact ObjListW.cons (kb := 0) (kblk := []) (Or.inl rfl) ⟨blk, hm, hlen, hf0, hf8⟩
+          exact ObjListW.cons (kz := true) (kb := 0) (kblk := []) (Or.inl rfl) ⟨blk, hm, hlen, hf0, hf8⟩
             hp hvmeta hvblk hwv ⟨blk, hm, hf16⟩ hwt
-      | @cons_some _ _ kk hk vv eess kb1 vptr1 kblk1 vids1 rids1
+      | @cons_some _ _ kk vv eess kb1 vptr1 kblk1 vids1 rids1
           hkb hbne hkbmeta hkblk hklen hktake hblock
           hvptr hvmeta hvblk hval hfield htail =>
           have hv : vfValRank vv < n := by simp [vfObjRank] at hle; omega
@@ -185,15 +185,15 @@ theorem vfree_ValAt_to_ValW :
           have hwv : ValW m vptr1 0 vv vids1 := (ih (vfValRank vv) hv).1 (Nat.le_refl _) hval
           have hwt : ObjListW m b (o + 24) eess rids1 :=
             (ih (vfObjRank eess) ht).2.2 (Nat.le_refl _) htail
-          have hkOr : kk = [] ∨ (kb1 < 4294967295 ∧ kb1 ≠ b ∧ kb1 ≠ allocMetaBlockId ∧
+          have hkOr : false = true ∨ (kb1 < 4294967295 ∧ kb1 ≠ b ∧ kb1 ≠ allocMetaBlockId ∧
               m kb1 = some kblk1 ∧ kk.length + 1 ≤ kblk1.length ∧
               List.take (kk.length + 1) kblk1 = kk ++ [0]) :=
             Or.inr ⟨hkb, hbne, hkbmeta, hkblk, hklen, hktake⟩
           rcases hblock with ⟨blk, hm, hlen, hfp, hfl⟩
           have hcons := ObjListW.cons hkOr
-            ⟨blk, hm, hlen, by simpa [hk] using hfp, hfl⟩
+            ⟨blk, hm, hlen, by simpa using hfp, hfl⟩
             hvptr hvmeta hvblk hwv hfield hwt
-          simpa [hk] using hcons
+          simpa using hcons
 
 theorem vfree_ValAt_to_ValW' {m b o v ids} (h : ValAt m b o v ids) : ValW m b o v ids :=
   (vfree_ValAt_to_ValW (vfValRank v)).1 (Nat.le_refl _) h
@@ -371,26 +371,26 @@ theorem vfree_frame_all :
     · intro m m' b o es ids hle h fr
       cases h with
       | nil => exact ObjListW.nil
-      | @cons _ _ kk vv eess kb1 vptr1 kblk1 vids1 rids1
+      | @cons _ _ kz kk vv eess kb1 vptr1 kblk1 vids1 rids1
           hkOr hblock hvptr hvmeta hvblk hval hfield htail =>
           have hv : vfValRank vv < n := by simp [vfObjRank] at hle; omega
           have ht : vfObjRank eess < n := by simp [vfObjRank] at hle; omega
           -- key-block condition
-          have hkOr' : kk = [] ∨ (kb1 < 4294967295 ∧ kb1 ≠ b ∧ kb1 ≠ allocMetaBlockId ∧
+          have hkOr' : kz = true ∨ (kb1 < 4294967295 ∧ kb1 ≠ b ∧ kb1 ≠ allocMetaBlockId ∧
               m' kb1 = some kblk1 ∧ kk.length + 1 ≤ kblk1.length ∧
               List.take (kk.length + 1) kblk1 = kk ++ [0]) := by
-            by_cases hk : kk = []
+            by_cases hk : kz = true
             · exact Or.inl hk
             · rcases hkOr with hk0 | hr
               · exact absurd hk0 hk
               · rcases hr with ⟨ha, hbne, hbmeta, hmb, hlenk, htake⟩
-                have hkbids : kb1 ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+                have hkbids : kb1 ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
                   simp [hk]
                 have heq : m' kb1 = m kb1 := fr.ids kb1 hkbids
                 exact Or.inr ⟨ha, hbne, hbmeta, by rw [heq]; exact hmb, hlenk, htake⟩
           -- block b fields
           have hblock' : ∃ blk : Block, m' b = some blk ∧ o + 24 ≤ blk.length ∧
-              Fld blk o (if kk = [] then 0 else ptrPack (.ptr kb1 0)) ∧ Fld blk (o + 8) kk.length := by
+              Fld blk o (if kz = true then 0 else ptrPack (.ptr kb1 0)) ∧ Fld blk (o + 8) kk.length := by
             rcases hblock with ⟨blk, hm, hlen, hf, hlenk⟩
             obtain ⟨blk', hm', hlen', hd'⟩ := fr.blk blk hm
             exact ⟨blk', hm', by rw [hlen']; exact hlen,
@@ -403,20 +403,20 @@ theorem vfree_frame_all :
             exact ⟨blk', hm', vfree_Fld_of_drop hlen' hd' (by omega) hf⟩
           have hvptr' : ∃ vblk, m' vptr1 = some vblk ∧ 24 ≤ vblk.length := by
             rcases hvblk with ⟨vblk, hmv, hsz⟩
-            have hvids : vptr1 ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+            have hvids : vptr1 ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
               simp
             have heq : m' vptr1 = m vptr1 := fr.ids vptr1 hvids
             exact ⟨vblk, by rw [heq]; exact hmv, hsz⟩
           have hfr_val : VFrame m m' vptr1 0 vids1 := by
             refine ⟨?_, ?_⟩
             · intro vb hmv
-              have hvids : vptr1 ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+              have hvids : vptr1 ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
                 simp
               have heq : m' vptr1 = m vptr1 := fr.ids vptr1 hvids
               exact ⟨vb, by rw [heq]; exact hmv, rfl, rfl⟩
             · intro x hx
               apply fr.ids
-              show x ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1))
+              show x ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1))
               simp [hx]
           have hval' : ValW m' vptr1 0 vv vids1 :=
             (ih (vfValRank vv) hv).1 (Nat.le_refl _) hval hfr_val
@@ -428,7 +428,7 @@ theorem vfree_frame_all :
               exact vfree_drop_ge hd' (by omega)
             · intro x hx
               apply fr.ids
-              show x ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1))
+              show x ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1))
               simp [hx]
           have htail' : ObjListW m' b (o + 24) eess rids1 :=
             (ih (vfObjRank eess) ht).2.2 (Nat.le_refl _) htail hfr_tail
@@ -628,7 +628,7 @@ theorem vfree_init_body_correct (lc : Locals) (m : Mem) (b o : Nat) (blk : Block
     (hmeta0 : b ≠ allocMetaBlockId) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__init_value.body .normal ⟨lc, m', false⟩ ∧
       (∃ blk', m' b = some blk' ∧ blk'.length = blk.length ∧
-          blk'.drop (o + 24) = blk.drop (o + 24) ∧ Fld32 blk' o 0) ∧
+          blk'.drop (o + 24) = blk.drop (o + 24) ∧ blk'.take o = blk.take o ∧ Fld32 blk' o 0) ∧
       (∀ x, x ≠ b → m' x = m x) ∧
       readAllocMeta m' = readAllocMeta m ∧
       (AllocInv m → AllocInv m') := by
@@ -714,6 +714,16 @@ theorem vfree_init_body_correct (lc : Locals) (m : Mem) (b o : Nat) (blk : Block
       apply drop_splice_after (blk := blk) (o := o) (bs := encodeLE 4 0) (k := o + 24)
       all_goals (simp only [encodeLE_length]; omega)
     rw [hd1, hd2, hd3]
+  have htk : ∀ (B : Block) (q : Nat) (bs : Block), o ≤ q → o ≤ B.length →
+      (splice B q bs).take o = B.take o := by
+    intro B q bs h1 h2
+    unfold splice
+    rw [List.append_assoc, List.take_append, List.take_take, Nat.min_eq_left h1, List.length_take]
+    rw [show o - min q B.length = 0 by omega]; simp
+  have htake3 : blk3.take o = blk.take o := by
+    unfold blk3; rw [htk _ _ _ (by omega) (by omega)]
+    unfold blk2; rw [htk _ _ _ (by omega) (by omega)]
+    unfold blk1; rw [htk _ _ _ (by omega) (by omega)]
   have hfld3 : Fld32 blk3 o 0 := by
     have hf1 : Fld32 blk1 o 0 :=
       Fld32.splice_same (blk := blk) (o := o) (v := 0) (by omega) (by decide)
@@ -737,7 +747,7 @@ theorem vfree_init_body_correct (lc : Locals) (m : Mem) (b o : Nat) (blk : Block
     have h3 : readAllocMeta m3 = readAllocMeta m2 := by
       unfold m3; exact readAllocMeta_upd hmeta0
     exact h3.trans (h2.trans h1)
-  refine ⟨m3, ?_, ⟨blk3, hm3, by rw [hlen3, hlen2, hlen1], hdrop3, hfld3⟩, hkeep, hmetaEq, ?_⟩
+  refine ⟨m3, ?_, ⟨blk3, hm3, by rw [hlen3, hlen2, hlen1], hdrop3, htake3, hfld3⟩, hkeep, hmetaEq, ?_⟩
   · exact ExS.seq hite0 (ExS.seq hst1 (ExS.seq hst2 hst3))
   · intro hA
     have hA1 : AllocInv m1 := vfree_AllocInv_upd hA hmeta0 hm
@@ -751,7 +761,7 @@ theorem vfree_init_call (lc : Locals) (m : Mem) (b o : Nat) (blk : Block)
     (hmeta0 : b ≠ allocMetaBlockId) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 102 [(.var 0)]) .normal ⟨lc, m', false⟩ ∧
       (∃ blk', m' b = some blk' ∧ blk'.length = blk.length ∧
-          blk'.drop (o + 24) = blk.drop (o + 24) ∧ Fld32 blk' o 0) ∧
+          blk'.drop (o + 24) = blk.drop (o + 24) ∧ blk'.take o = blk.take o ∧ Fld32 blk' o 0) ∧
       (∀ x, x ≠ b → m' x = m x) ∧
       readAllocMeta m' = readAllocMeta m ∧
       (AllocInv m → AllocInv m') := by
@@ -989,7 +999,7 @@ theorem vfree_loop0_correct (N : Nat)
         have hfr_tail_raw : VFrame m m1 ab (i * 24 + 24) ids2 := by
           refine ⟨?_, ?_⟩
           · intro blkA hmA
-            rcases hblk1 with ⟨blk0, blk', hm0, hm1', hlenb, hdrop⟩
+            rcases hblk1 with ⟨blk0, blk', hm0, hm1', hlenb, hdrop, _⟩
             have hEq : blkA = blk0 := Option.some.inj (hmA.symm.trans hm0)
             subst hEq
             exact ⟨blk', hm1', hlenb, hdrop⟩
@@ -1136,7 +1146,7 @@ theorem vfree_loop1_correct (N : Nat)
         rw [show Gen.tg3json_value_free_loop1 = vfLoop1 from rfl]
         exact ⟨lc, m, hloop, rfl, by intro x hx; simp at hx,
           by intro x _ _; rfl, hablive, rfl, fun hA => hA⟩
-    | @cons _ _ kk vv eess kb1 vptr1 kblk1 vids1 rids1
+    | @cons _ _ kz kk vv eess kb1 vptr1 kblk1 vids1 rids1
         hkOr hblock hvptr hvmeta hvblk hval hfield htail =>
         -- basic arithmetic/length facts
         have hcount_gt : i < count := by
@@ -1149,7 +1159,7 @@ theorem vfree_loop1_correct (N : Nat)
         have hsum' : (i + 1) + eess.length = count := by
           simp [List.length_cons] at hsum; omega
         -- list membership/disjointness from the full ids
-        have hnd_full : (((if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1))).Nodup) := hnd
+        have hnd_full : (((if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1))).Nodup) := hnd
         have hnd_l2 : (vptr1 :: vids1 ++ rids1).Nodup :=
           (List.nodup_append.mp hnd_full).2.1
         have hv_not_rest : vptr1 ∉ vids1 ++ rids1 := (List.nodup_cons.mp hnd_l2).1
@@ -1157,7 +1167,7 @@ theorem vfree_loop1_correct (N : Nat)
         have hnd_r : rids1.Nodup := (List.nodup_append.mp hnd_vr).2.1
         have hdisj_vr : ∀ x, x ∈ vids1 → ∀ y, y ∈ rids1 → x ≠ y :=
           (List.nodup_append.mp hnd_vr).2.2
-        have hdisj_key_l2 : ∀ x, x ∈ (if kk = [] then [] else [kb1]) →
+        have hdisj_key_l2 : ∀ x, x ∈ (if kz = true then [] else [kb1]) →
             ∀ y, y ∈ vptr1 :: vids1 ++ rids1 → x ≠ y :=
           (List.nodup_append.mp hnd_full).2.2
         -- head block fields
@@ -1180,11 +1190,11 @@ theorem vfree_loop1_correct (N : Nat)
         have hkey_free : ∃ mK : Mem,
             ExS Gen.prog ⟨lc, m, false⟩ (.freeAny vfKeyLoad) .normal ⟨lc, mK, false⟩ ∧
             mK ab = some ablk ∧ mK b = some blk ∧
-            ((kk = [] ∧ mK = m) ∨ (kk ≠ [] ∧ mK = m.erase kb1)) ∧
-            (∀ x ∈ (if kk = [] then [] else [kb1]), mK x = none) ∧
+            ((kz = true ∧ mK = m) ∨ (kz ≠ true ∧ mK = m.erase kb1)) ∧
+            (∀ x ∈ (if kz = true then [] else [kb1]), mK x = none) ∧
             readAllocMeta mK = readAllocMeta m ∧
             (AllocInv m → AllocInv mK) := by
-          by_cases hk : kk = []
+          by_cases hk : kz = true
           · refine ⟨m, ?_, hmab, hm, Or.inl ⟨hk, rfl⟩, ?_, rfl, fun hA => hA⟩
             · have hf0 : Fld ablk (i * 24) 0 := by
                 have h := hkeyfld
@@ -1197,7 +1207,7 @@ theorem vfree_loop1_correct (N : Nat)
             · intro x hx
               rw [if_pos hk] at hx
               simp at hx
-          · have hkne : kk ≠ [] := hk
+          · have hkne : kz ≠ true := hk
             rcases hkOr with hk0 | hr
             · exact absurd hk0 hkne
             · rcases hr with ⟨hkb_lt, hkb_ne_ab, hkb_meta, hkb_live, hkb_len, hkb_take⟩
@@ -1214,7 +1224,7 @@ theorem vfree_loop1_correct (N : Nat)
               · have hbne_kb : b ≠ kb1 := by
                   intro hbkle
                   apply hbids
-                  have hmem : kb1 ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+                  have hmem : kb1 ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
                     simp [hkne]
                   rw [hbkle]; exact hmem
                 simp [Mem.erase, hbne_kb, hm]
@@ -1277,7 +1287,7 @@ theorem vfree_loop1_correct (N : Nat)
         have hcallV := ExS.call (f := 110) (fn := Gen.tg3json_value_free)
           hargsV rfl rfl hbodyV (Or.inl rfl)
         -- facts for blocks preserved by the recursive value call
-        have hmem_vptr : vptr1 ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+        have hmem_vptr : vptr1 ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
           simp
         have hvptr_ne_ab : vptr1 ≠ ab := by
           intro h; subst h; exact habids hmem_vptr
@@ -1288,13 +1298,13 @@ theorem vfree_loop1_correct (N : Nat)
         have hab_not_l2 : ab ∉ vptr1 :: vids1 ++ rids1 := by
           intro h
           apply habids
-          have : ab ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) :=
+          have : ab ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) :=
             List.mem_append.mpr (Or.inr h)
           exact this
         have hb_not_l2 : b ∉ vptr1 :: vids1 ++ rids1 := by
           intro h
           apply hbids
-          have : b ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) :=
+          have : b ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) :=
             List.mem_append.mpr (Or.inr h)
           exact this
         have hmV_ab : mV ab = mK ab := hkeepV ab (Ne.symm hvptr_ne_ab) (by
@@ -1407,7 +1417,7 @@ theorem vfree_loop1_correct (N : Nat)
           rw [hlc20, h0u]
         · -- all ids erased
           intro x hx
-          have hmem_full : x ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := hx
+          have hmem_full : x ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := hx
           simp only [List.mem_append, List.mem_cons] at hmem_full
           rcases hmem_full with hxkey | hxvptr | hxvids | hxrids
           · -- key block
@@ -1433,7 +1443,7 @@ theorem vfree_loop1_correct (N : Nat)
             rw [hkeep2 x hx_ne_ab hx_not_rids, hmstepx]
           · -- value root pointer block
             subst x
-            have hvmem : vptr1 ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+            have hvmem : vptr1 ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
               simp
             have hv_ne_ab : vptr1 ≠ ab := by
               intro h; subst h; exact habids hvmem
@@ -1472,12 +1482,12 @@ theorem vfree_loop1_correct (N : Nat)
             exact hxnot (by rw [h]; simp)
           have hxnot_vids : x ∉ vids1 := by
             intro h
-            have hmem : x ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+            have hmem : x ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
               simp [h]
             exact hxnot hmem
-          have hxnot_key : x ∉ (if kk = [] then [] else [kb1]) := by
+          have hxnot_key : x ∉ (if kz = true then [] else [kb1]) := by
             intro h
-            have hmem : x ∈ (if kk = [] then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
+            have hmem : x ∈ (if kz = true then [] else [kb1]) ++ (vptr1 :: (vids1 ++ rids1)) := by
               simp [h]
             exact hxnot hmem
           have hmstepx : mstep x = mV x := by
@@ -1522,11 +1532,11 @@ theorem vfree_finish {lc lc1 : Locals} {m m1 : Mem} {b o : Nat} {blk : Block} {i
     ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_value_free.body .normal
       ⟨lc', m', false⟩ ∧ VFreePost m m' b o ids := by
   have hm1 : m1 b = some blk := by rw [hkeep b hb]; exact hm
-  obtain ⟨m2, hinit, ⟨blk2, hm2, hlen2, hdrop2, hf2⟩, hk2, hr2, hA2⟩ :=
+  obtain ⟨m2, hinit, ⟨blk2, hm2, hlen2, hdrop2, htk2, hf2⟩, hk2, hr2, hA2⟩ :=
     vfree_init_call lc1 m1 b o blk (h01.trans h0) hm1 hlen hmeta
   have hchk : ExS Gen.prog ⟨lc, m, false⟩ vfNullCheck .normal ⟨lc, m, false⟩ :=
     ExS.ite (bc := false) (vfree_evNotNullCond (rr := false) h0) (truthy_boolVal false) ExS.skip
-  refine ⟨lc1, m2, ExS.seq hchk (ExS.seq hdisp hinit), ?_, ⟨blk, blk2, hm, hm2, hlen2, hdrop2⟩,
+  refine ⟨lc1, m2, ExS.seq hchk (ExS.seq hdisp hinit), ?_, ⟨blk, blk2, hm, hm2, hlen2, hdrop2, htk2⟩,
     ?_, ?_, hr2.trans hrm, fun h => hA2 (hA h)⟩
   · exact ValAt.null hm2 hmeta (by omega) hf2
   · intro x hx

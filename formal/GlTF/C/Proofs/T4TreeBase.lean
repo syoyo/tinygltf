@@ -117,7 +117,7 @@ inductive ObjListAt (m : Mem) : Nat → Nat → List (Bytes × Value) → List N
         Fld blk (o + 16) (ptrPack (.ptr vptr 0))) →
       ObjListAt m b (o + 24) es rids →
       ObjListAt m b o (([], v) :: es) (vptr :: (vids ++ rids))
-  | cons_some {b o : Nat} {k : Bytes} (hk : k ≠ []) {v : Value}
+  | cons_some {b o : Nat} {k : Bytes} {v : Value}
       {es : List (Bytes × Value)} {kb vptr : Nat} {kblk : Block}
       {vids rids : List Nat} :
       kb < 4294967295 → kb ≠ b → kb ≠ allocMetaBlockId →

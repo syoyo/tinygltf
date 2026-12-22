@@ -1565,7 +1565,7 @@ private theorem np_fail_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V 
     sbA_AI_upd (sbA_AI_upd hAI (by simp [hsb0]) hspM) (by simp [Mem.upd, hpsp, hmP]) hpM⟩,
     ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, hBZ, hverr, fun h => by simp [npErrV, h]⟩,
     by simp [Mem.upd, hppb.symm, hpbsp], by simp [Mem.upd, hpob.symm, hobsp],
-    ⟨sblk, by simp [Mem.upd, hpsp.symm], hsl⟩, ?_, ?_, by simp [Mem.upd, l1, l3, hlit]⟩
+    ⟨sblk, by simp [Mem.upd, hpsp.symm], hsl⟩, ?_, ?_, by simp [Mem.upd, l1, l3, hlit], ?_, k0, by omega, hCur⟩
   · exact PV.WF_err hW (by split; exact hEpk; exact hW.2.2.1)
   · intro x hx _ _
     simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hx
@@ -1574,6 +1574,10 @@ private theorem np_fail_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V 
     have h1 : x ≠ pp := by rintro rfl; rw [hmP] at hx; cases hx
     have h2 : x ≠ sp := by rintro rfl; rw [hsb0] at hx; cases hx
     simp [Mem.upd, h1, h2, hx]
+  · unfold ErrOK npErrV
+    by_cases h : V.err = 0
+    · right; exact ⟨pb, k0, by simp [h], hpb, hk0⟩
+    · simp only [h, if_false]; unfold ErrOK at hE; simpa [h] using hE
 
 private theorem np_ok_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V : PV}
     {k0 e oo q w k : Nat} {f32 : Bool} {v : Value} (T : TreeCtx m pp pb sp ob inp V k0 e oo f32)
@@ -1610,7 +1614,7 @@ private theorem np_ok_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V : 
     hppb, hpM, hbM, hpb, hil, hA3⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hBZ⟩,
     by simp [Mem.upd, hppb.symm, hpbsp, hpbob], ⟨sblk, by simp [Mem.upd, hpsp.symm, hobsp.symm], hsl⟩,
     hv _ B (by simp [Mem.upd, hpob.symm]) hobM (by omega) hf3 hf2, by intro x hx; simp at hx, ?_, ?_,
-    by simp [Mem.upd, l1, l3, l4, hlit]⟩
+    by simp [Mem.upd, l1, l3, l4, hlit], oblk, B, hmO, by simp [Mem.upd, hpob.symm], hl2, ?_⟩
   · intro x hx _ _
     simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hx
     simp [Mem.upd, hx.1, hx.2.2.1, hx.2.2.2]
@@ -1619,6 +1623,14 @@ private theorem np_ok_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V : 
     have h2 : x ≠ sp := by rintro rfl; rw [hsb0] at hx; cases hx
     have h3 : x ≠ ob := by rintro rfl; rw [hmO] at hx; cases hx
     simp [Mem.upd, h1, h2, h3, hx]
+  · rw [← hB]
+    have htk : ∀ (B : Block) (q : Nat) (bs : Block), oo ≤ q → oo ≤ B.length →
+        (splice B q bs).take oo = B.take oo := by
+      intro B q bs h1 h2
+      unfold splice
+      rw [List.append_assoc, List.take_append, List.take_take, Nat.min_eq_left h1, List.length_take]
+      rw [show oo - min q B.length = 0 by omega]; simp
+    rw [htk _ _ _ (Nat.le_refl _) (by omega), htk _ _ _ (by omega) (by omega)]
 
 private theorem np_store_f64 {lc : Locals} {m : Mem} {addrE valE : Expr} {b q : Nat} {blk : Block}
     {v : Nat} (ha : EvE Gen.prog ⟨lc, m, false⟩ addrE (.ptr b q))

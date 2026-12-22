@@ -18,12 +18,12 @@ set_option maxHeartbeats 16000000
 /-- All three grammar refinements at remaining input length `L`. -/
 theorem tree_parse_claims (L : Nat) :
     ValueClaim L ∧ ArrayClaim L ∧ ObjectClaim L := by
-  induction L using Nat.strong_induction_on with
-  | h L ih =>
+  induction L using Nat.strongRecOn with
+  | ind L ih =>
     have hIH : ∀ L' < L, ValueClaim L' := fun L' hL => (ih L' hL).1
     have hA : ArrayClaim L := array_claim L hIH
     have hO : ObjectClaim L := object_claim L hIH
-    have hV : ValueClaim L := value_claim_succ L hIH hA hO
+    have hV : ValueClaim L := value_claim_succ L hIH
     exact ⟨hV, hA, hO⟩
 
 theorem value_claim_all (L : Nat) : ValueClaim L := (tree_parse_claims L).1

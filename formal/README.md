@@ -19,6 +19,27 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-22** -- T4 JSON tree parser: value, array and object verified:
+  * `T4TreeParse.lean` closes the induction over the remaining input:
+    `value_claim_all`, `array_claim_all`, `object_claim_all` for
+    `tg3json__parse_value`, `tg3json__parse_array`, `tg3json__parse_object`.
+    For every in-bounds input the calls terminate without UB. A return of 1
+    means the specification `Json.parseValue` accepts the input, the cursor is
+    behind the value, and the output cell holds exactly the specified value in
+    freshly allocated blocks. A return of 0 leaves the output cell unchanged
+    and every block allocated by the call released.
+  * The claims do not yet say when the calls must succeed: a return of 0 is
+    allowed on any input (depth, budget, string-length and allocation limits
+    are not yet singled out as the only reasons to reject valid input).
+  * Supporting files: `T4TreeFrame` (values survive unrelated writes and block
+    moves), `T4TreeStep` (running parser state), `T4TreeContainer` (the code
+    shared by arrays and objects), `T4TreeSuffix`, `T4TreeArray`,
+    `T4TreeObject`, `T4TreeValue`. Also new: `grow_parser_correct`,
+    `parse_number_correct`, `f64_to_f32_widen_bits_correct`,
+    `value_free_correct`.
+  * Remaining for T4: the success direction above, `tg3json__parse_impl` and
+    the public wrappers `tg3json_parse*`.
+
 - **2026-12-22** -- T4 JSON tree parser: translation fix and helper proofs:
   * `tg3json__parse_object` stored the result of `tg3json__parser_alloc`
     directly into memory, which was translated as a read-only expression call
@@ -29,10 +50,6 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
   * `T4ValueFree` (loops of `tg3json_value_free`), `T4F32` (binary32 widening
     lemmas), `T4Number` and `T4TreeAux` (`init_value_correct`,
     `grow_cap_correct`, `parser_alloc_correct`) are now part of `lake build`.
-  * Remaining for T4: the top-level theorems for `grow_parser`,
-    `parse_number`, `f64_to_f32_widen_bits` and `value_free`, then the
-    array/object/value induction and `parse_impl`. `T4TreeParse.lean` is the
-    skeleton of that induction and is not built yet.
 
 - **2026-12-21** -- T4 `tg3json__parse_f64_c` verified:
   * JSON number conversion now has a machine-checked refinement:
@@ -998,7 +1015,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T1 (layout) | `tg3__glb_layout` | **`glb_layout_correct`**: for every input, no UB, terminates, returns 1 iff `Glb.layout` is `some`, and on success leaves exactly the specified `tg3__glb_frame` (as `frameBytes`) and total size in `*total_out` | **done** |
 | T2 | `tg3__spec_*_mask`, `tg3__indices_ok`, `tg3__ranges_ok`, `tg3__spec_ok`, `tg3__validate_code`, the reporting passes `tg3__validate_indices` / `tg3__validate_resources` / `tg3__validate_spec`, and `tg3__validate_model` | verdicts equal `Validate.*`; reporting passes are UB-free, terminate and do not change the verdict | **done**: all eleven `*_mask_correct`, **`ranges_ok_correct`**, **`indices_ok_correct`**, **`spec_ok_correct`**, **`validate_code_correct_layout`**, the reporting passes (**`validate_indices_call`**, **`validate_resources_call`**, **`validate_spec_call`**, with **`spec_report_call`** = `Report.specReport`), and **`validate_model_call`**: the real wrapper returns `Validate.validate o mo`. Only the sink's message text is unverified | **done** |
 | T3 | base64, data-URI, `tg3_component_size`, `tg3_num_components`, `tg3_accessor_byte_stride`, the arena (`tg3__arena_init/new_block/alloc/strdup/destroy`) | `GlTF/B64.lean`, `GlTF/Arena.lean`, `GlTF/DataUri.lean`; **`component_size_correct`**, **`num_components_correct`**, **`b64_decoded_len_correct`**, **`b64_decode_char_correct`**, **`accessor_byte_stride_correct`**, **`b64_decode_into_correct`**, **`b64_trim_len_correct`**, **`is_data_uri_ptr/null_correct`**, **`parse_data_uri_ptr/null_correct`**, **`decode_trimPad`** / **`decode_fits`**; arena: **`arena_init_call`**, **`new_block_call`**, **`arena_alloc_call`**, **`strdup_body`**, **`destroy_body`** with the invariant `ArenaAt` and `ArenaKeep` for T5; glue over the arena: **`b64_decode_arena`**, **`decode_data_uri_arena`**. `tg3__arena_create` (allocator selection) stays unverified | **done** |
-| T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | in progress: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). Remaining: JSON tree/value parser and `parse_float32` |
+| T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | in progress: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. Remaining: valid input within the limits must succeed, and `tg3json__parse_impl` with its public wrappers |
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | todo |
 | T6 | `tg3_parse` / `tg3_parse_glb` | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`) | todo |
 | T7 | serializer | `parse (write m) ≈ m` | optional |

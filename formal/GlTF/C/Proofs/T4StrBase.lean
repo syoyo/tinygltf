@@ -225,7 +225,7 @@ def EscOnly (V V' : PV) : Prop :=
     string, otherwise a fresh NUL-terminated block holding `dec`. -/
 def OutStr (m m' : Mem) (dec : Bytes) (p : Nat) : Prop :=
   (dec = [] ∧ p = 0 ∧ NoNew m m' []) ∨
-  (∃ sb sblk, p = ptrPack (.ptr sb 0) ∧ m sb = none ∧ sb ≠ allocMetaBlockId ∧
+  (∃ sb sblk, p = ptrPack (.ptr sb 0) ∧ sb < 4294967295 ∧ m sb = none ∧ sb ≠ allocMetaBlockId ∧
     m' sb = some sblk ∧ List.take (dec.length + 1) sblk = dec ++ [0] ∧ NoNew m m' [sb])
 
 /-- A new buffer block was dead before the call, and an abandoned old buffer
