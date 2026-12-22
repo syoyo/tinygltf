@@ -2248,7 +2248,7 @@ static void *nth_failing_realloc(void *ptr, size_t old_size, size_t new_size, vo
 /* Fail each arena allocation in turn: no string or array may be dropped
  * silently, whatever it belongs to. */
 static int check_every_model_alloc_failure_reported(void) {
-  static const char *const docs[2] = {
+  static const char *const docs[3] = {
       "{\"asset\":{\"version\":\"2.0\",\"generator\":\"g\"},"
       "\"extensionsUsed\":[\"KHR_lights_punctual\",\"VENDOR_x\"],"
       "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,1]}],"
@@ -2265,9 +2265,12 @@ static int check_every_model_alloc_failure_reported(void) {
       "\"extras\":{\"x\":null}}",
       /* Buffer payloads report their own error codes. */
       "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":3,"
+      "\"uri\":\"data:application/octet-stream;base64,AAAA\"}]}",
+      /* A payload lost to a failed allocation is reported even if no bytes are declared. */
+      "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":0,"
       "\"uri\":\"data:application/octet-stream;base64,AAAA\"}]}"};
   int d;
-  for (d = 0; d < 2; ++d) {
+  for (d = 0; d < 3; ++d) {
     unsigned total = 0;
     unsigned n;
     for (n = 0; n == 0 || n <= total; ++n) {
@@ -2292,7 +2295,7 @@ static int check_every_model_alloc_failure_reported(void) {
         total = st.calls;
         ok = err == TG3_OK && total > (d == 0 ? 40u : 4u);
       } else {
-        ok = (d == 0 ? err == TG3_ERR_OUT_OF_MEMORY : err != TG3_OK) &&
+        ok = (d != 1 ? err == TG3_ERR_OUT_OF_MEMORY : err != TG3_OK) &&
              tg3_errors_has_error(&errors);
       }
       tg3_model_free(&model);

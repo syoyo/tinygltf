@@ -1486,6 +1486,8 @@ static int tg3__parse_buffer_bin(tg3__parse_ctx *ctx, tg3_buffer *buf) {
 static int tg3__parse_buffer_data_uri(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_buffer *buf) {
     const tg3json_value *uri_it = tg3__json_get(o, "uri");
     uint8_t *decoded;
+    tg3__data_uri_result *parts;
+    int parsed;
     ctx->decoded_len = 0;
     decoded = tg3__decode_data_uri(ctx->arena, uri_it->u.string.ptr, buf->uri.len,
                                    &ctx->decoded_len, NULL, 0);
@@ -1493,6 +1495,17 @@ static int tg3__parse_buffer_data_uri(tg3__parse_ctx *ctx, const tg3json_value *
         TG3__CTX_ERROR(ctx, TG3_ERR_DATA_URI_DECODE,
                        "Failed to decode buffer data URI", NULL);
         return 0;
+    }
+    if (!decoded) {
+        /* No bytes are declared, so an empty or malformed payload is fine. A
+         * payload that did not fit in the arena is not. */
+        parts = (tg3__data_uri_result *)tg3__ctx_alloc(ctx, sizeof(tg3__data_uri_result), NULL);
+        if (!parts) return 0;
+        parsed = tg3__parse_data_uri(uri_it->u.string.ptr, buf->uri.len, parts);
+        if (parsed && parts->data_len > 0) {
+            tg3__ctx_out_of_memory(ctx, NULL);
+            return 0;
+        }
     }
     buf->data.data = decoded;
     buf->data.count = ctx->decoded_len;
