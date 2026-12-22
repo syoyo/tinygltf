@@ -888,7 +888,7 @@ theorem varLoadAt (loc : Locals) (m : Mem) (ro : Bool) (i bf q : Nat) (fblk : Bl
     (he : List.take w (List.drop (q + o) fblk) = encodeLE w v) :
     EvE Gen.prog ⟨loc, m, ro⟩ (.load (Ty.int t) (.field (.var i) o)) (.int t v) := by
   refine EvE.of_eq 25 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, load, readBytes, ptrAddN,
+  simp [evalExpr, evalBin, evalBinInt, binInt, load, readBytes, ptrAddN,
     decodeLE_encodeLE, IntTy.toInt, IntTy.bytes, Ty.size, Nat.mod_eq_of_lt, isPtr, ptrEq,
     C.guard, hp, hm, show q + o ≤ fblk.length by omega, hq, hw, hv, Nat.mod_eq_of_lt hv, he]
 
@@ -2020,7 +2020,7 @@ theorem varLoadAt2 (loc : Locals) (m : Mem) (ro : Bool) (i bf base o1 o2 : Nat) 
     (he : List.take w (List.drop (base + o1 + o2) fblk) = encodeLE w v) :
     EvE Gen.prog ⟨loc, m, ro⟩ (.load (Ty.int t) (.field (.field (.var i) o1) o2)) (.int t v) := by
   refine EvE.of_eq 25 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, load, readBytes, ptrAddN,
+  simp [evalExpr, evalBin, evalBinInt, binInt, load, readBytes, ptrAddN,
     decodeLE_encodeLE, IntTy.toInt, IntTy.bytes, Ty.size, Nat.mod_eq_of_lt, isPtr, ptrEq,
     C.guard, hp, hm, show base + o1 ≤ fblk.length by omega,
     show base + o1 + o2 ≤ fblk.length by omega, hq, hw, hv, Nat.mod_eq_of_lt hv, he]

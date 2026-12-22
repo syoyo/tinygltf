@@ -188,7 +188,83 @@ FUNCTIONS = [
     "tg3__parse_int_array",
     "tg3__parse_number_to_fixed",
     "tg3__parse_string_array",
+    # T5: object parsers
+    "tg3__zero",
+    "tg3__model_init",
+    "tg3json_object_size",
+    "tg3json_object_at",
+    "tg3__json_to_value",
+    "tg3__parse_extensions",
+    "tg3__parse_extras_and_extensions",
+    "tg3__init_texture_info",
+    "tg3__init_normal_texture_info",
+    "tg3__init_occlusion_texture_info",
+    "tg3__init_pbr",
+    "tg3__init_node",
+    "tg3_gltf_version_supported",
+    "tg3__parse_asset",
+    "tg3__parse_texture_info",
+    "tg3__parse_normal_texture_info",
+    "tg3__parse_occlusion_texture_info",
+    "tg3__accessor_type_from_string",
+    "tg3__parse_accessor_sparse",
+    "tg3__parse_accessor_type",
+    "tg3__parse_accessor",
+    "tg3__u64_fits_size",
+    "tg3__parse_buffer_bin",
+    "tg3__parse_buffer_data_uri",
+    "tg3__parse_buffer",
+    "tg3__parse_buffer_view",
+    "tg3__parse_image",
+    "tg3__parse_sampler",
+    "tg3__parse_texture",
+    "tg3__parse_material",
+    "tg3__parse_attributes",
+    "tg3__parse_targets",
+    "tg3__parse_primitive",
+    "tg3__parse_primitives",
+    "tg3__parse_mesh",
+    "tg3__parse_node",
+    "tg3__parse_skin",
+    "tg3__parse_animation_channel",
+    "tg3__parse_animation_sampler",
+    "tg3__parse_animation_channels",
+    "tg3__parse_animation_samplers",
+    "tg3__parse_animation",
+    "tg3__parse_camera",
+    "tg3__parse_scene",
+    "tg3__parse_light",
+    "tg3__parse_audio_source",
+    "tg3__parse_file",
+    "tg3__parse_audio_emitter",
+    "tg3__parse_files",
+    "tg3__parse_buffers",
+    "tg3__parse_buffer_views",
+    "tg3__parse_accessors",
+    "tg3__parse_meshes",
+    "tg3__parse_nodes",
+    "tg3__parse_materials",
+    "tg3__parse_textures",
+    "tg3__parse_samplers",
+    "tg3__parse_images",
+    "tg3__parse_skins",
+    "tg3__parse_animations",
+    "tg3__parse_cameras",
+    "tg3__parse_scenes",
+    "tg3__parse_lights",
+    "tg3__parse_audio_sources",
+    "tg3__parse_audio_emitters",
+    "tg3__parse_khr_extensions",
+    "tg3__parse_from_json",
 ]
+
+# Functions outside the proof: the JSON writer, and code that runs user
+# callbacks. They get ids that are not in `Gen.prog`, and calling an unknown
+# function is UB in MiniC, so every theorem has to show that they are not
+# reached. Only plain statement-level calls to them are accepted.
+EXTERNAL = {"tg3__store_original_json": 1000000,
+            "tg3__parse_buffer_file": 1000001,
+            "tg3__stream_section": 1000002}
 
 # External diagnostic functions: statement-level calls become MiniC `.sink`
 # (arguments evaluated, no modelled effect). Anything else that is not
@@ -319,6 +395,8 @@ def scalar_ty(t, node=None):
         return ".f64"
     if t.endswith("*"):
         return ".ptr"
+    if "(*)(" in t:
+        return ".ptr"  # function pointer: may be loaded and tested, never called
     w, s = int_ty(t, node)
     return f"(.int {lean_intty(w, s)})"
 
@@ -361,6 +439,11 @@ class FnTranslator:
             die(f"unsupported lvalue ref kind {ref['kind']}", n)
         if k == "MemberExpr":
             base = n["inner"][0]
+            if base["kind"] == "MemberExpr" and not base.get("name"):
+                # member of an anonymous struct/union: C11 6.7.2.1p13 makes it
+                # a member of the enclosing record, so measure it there
+                n = dict(base, name=n["name"], type=n["type"])
+                base = n["inner"][0]
             off = self.member_offset(n)
             if n["isArrow"]:
                 return ("mem", f"(.field {self.rvalue(base)} {off})", ctype(n))
@@ -655,6 +738,8 @@ class FnTranslator:
         if callee["kind"] != "DeclRefExpr" or callee["referencedDecl"]["kind"] != "FunctionDecl":
             die("indirect call", n)
         name = callee["referencedDecl"]["name"]
+        if name in EXTERNAL:
+            return EXTERNAL[name], [self.rvalue(x) for x in n["inner"][1:]]
         if name not in self.fids:
             die(f"call to untranslated function {name}", n)
         return self.fids[name], [self.rvalue(x) for x in n["inner"][1:]]
@@ -800,6 +885,11 @@ class FnTranslator:
                 inner = inner["inner"][0]
             if inner["kind"] == "CallExpr":
                 return self.stmt(inner)
+            if inner["kind"] == "ImplicitCastExpr" and inner["castKind"] == "LValueToRValue":
+                inner = inner["inner"][0]
+            if (inner["kind"] == "DeclRefExpr"
+                    and inner["referencedDecl"]["kind"] == "ParmVarDecl"):
+                return ".skip"  # `(void)param;`: parameters are always initialised
             die("(void) cast of a non-call expression", n)
         die(f"unsupported statement {k}", n)
 
@@ -1004,10 +1094,13 @@ def check_expr_calls(out):
         if not more:
             break
         writers |= more
+    names = {i: o[0] for i, o in enumerate(out)}
+    names.update({i: name for name, i in EXTERNAL.items()})
+    writers |= set(EXTERNAL.values())
     for i, t in enumerate(texts):
         for c in expr_call.findall(t):
             if int(c) in writers:
-                die(f"{out[i][0]}: call to {out[int(c)][0]}, which writes memory, "
+                die(f"{out[i][0]}: call to {names[int(c)]}, which writes memory, "
                     "inside an expression; assign its result to a local first")
 
 

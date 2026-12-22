@@ -36,7 +36,7 @@ theorem frameLoad (loc : Locals) (m : Mem) (ro : Bool) (bf _b : Nat) (fblk : Blo
     EvE Gen.prog ⟨loc, m, ro⟩ (.load (Ty.int t) (.field (.var 1) o))
       (.int t v) := by
   refine EvE.of_eq 25 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, load, readBytes, ptrAddN, decodeLE_encodeLE,
+  simp [evalExpr, evalBin, evalBinInt, binInt, load, readBytes, ptrAddN, decodeLE_encodeLE,
     IntTy.toInt, IntTy.bytes, Ty.size, Nat.mod_eq_of_lt, isPtr, ptrEq, C.guard, hp, hm,
     show o ≤ fblk.length by omega, ho, hw, hv, Nat.mod_eq_of_lt hv, he,
     show t.width / 8 = w from hw]

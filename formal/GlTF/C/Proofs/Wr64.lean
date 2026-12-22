@@ -62,7 +62,7 @@ theorem evLow (loc : Locals) (m : Mem) (ro : Bool) (v : Nat)
         (.cast IntTy.u64 (.const (.int IntTy.u32 4294967295)))))
       (.int IntTy.u32 (v % 4294967296)) := by
   refine EvE.of_eq 20 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u64, IntTy.u32,
+  simp [evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u64, IntTy.u32,
     IntTy.i32, IntTy.toInt, IntTy.modulus, Nat.mod_eq_of_lt, isPtr, C.guard, h2, and255,
     Nat.mod_mod]
 
@@ -73,7 +73,7 @@ theorem evHigh (loc : Locals) (m : Mem) (ro : Bool) (v : Nat)
       (.cast IntTy.u32 (.bin .shr (some IntTy.u64) (.var 2) (.const (.int IntTy.i32 32))))
       (.int IntTy.u32 (v / 4294967296)) := by
   refine EvE.of_eq 20 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u64, IntTy.u32,
+  simp [evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u64, IntTy.u32,
     IntTy.i32, IntTy.toInt, IntTy.modulus, Nat.mod_eq_of_lt, isPtr, C.guard, h2,
     show (2 : Nat) ^ 32 = 4294967296 from rfl, (by omega : v / 4294967296 < 4294967296)]
 
@@ -84,7 +84,7 @@ theorem evOff4 (loc : Locals) (m : Mem) (ro : Bool) (off : Nat)
       (.bin .add (some IntTy.u64) (.var 1) (.cast IntTy.u64 (.const (.int IntTy.u32 4))))
       (.int IntTy.u64 (off + 4)) := by
   refine EvE.of_eq 20 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u64, IntTy.u32,
+  simp [evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u64, IntTy.u32,
     IntTy.i32, IntTy.toInt, IntTy.modulus, isPtr, C.guard, h1, h, Nat.mod_eq_of_lt]
 
 end GlTF.C.Proofs

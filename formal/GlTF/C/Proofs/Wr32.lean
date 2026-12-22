@@ -31,7 +31,7 @@ theorem evByte (loc : Locals) (m : Mem) (ro : Bool) (v kb : Nat)
       (.int IntTy.u8 (v / 2 ^ kb % 256)) := by
   rcases hkb with rfl | rfl | rfl | rfl <;>
     refine EvE.of_eq 20 (fun n => ?_) <;>
-    simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u32, IntTy.u8,
+    simp [evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, IntTy.u32, IntTy.u8,
       IntTy.i32, IntTy.toInt, IntTy.modulus, Nat.mod_eq_of_lt, isPtr, C.guard, h2, hv, Nat.mod_mod]
 
 /-- Evaluation of the pointer `p + off + k`. -/
@@ -43,7 +43,7 @@ theorem evPtr (loc : Locals) (m : Mem) (ro : Bool) (b : Nat) (blk : Block) (hm :
         (.cast IntTy.u64 (.const (.int IntTy.u32 k)))) 1)
       (.ptr b (o + k)) := by
   refine EvE.of_eq 25 (fun n => ?_)
-  simp [Gen.prog, evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, load, readBytes, ptrAddN,
+  simp [evalExpr, evalBin, evalBinInt, binInt, evalCast, intOf, load, readBytes, ptrAddN,
     IntTy.u64, IntTy.u32, IntTy.toInt, IntTy.modulus, Ty.size, Nat.mod_eq_of_lt, C.guard,
     h0, h1, hm, hk, hbl, isPtr, ptrEq, C.guard, Nat.mod_eq_of_lt (by omega : o + k < 18446744073709551616)]
 
@@ -54,7 +54,7 @@ namespace GlTF.C.Proofs
 /-- `simp` set for evaluating one byte store of `tg3__wr_u32le`. -/
 syntax "wsimp" ("[" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 macro_rules
-  | `(tactic| wsimp [$ts,*]) => `(tactic| simp [Gen.prog, execStmt, evalExpr,
+  | `(tactic| wsimp [$ts,*]) => `(tactic| simp [execStmt, evalExpr,
       evalArgs, evalBin, evalBinInt, binInt, evalCast, evalUn, intOf, load, C.store, readBytes,
       writeBytes, ptrAddN, IntTy.u64, IntTy.u32, IntTy.u8, IntTy.i32, IntTy.toInt, IntTy.bytes,
       IntTy.modulus, Ty.size, Nat.mod_eq_of_lt, C.guard, truthy, boolVal, isPtr, ptrEq, $ts,*, *])

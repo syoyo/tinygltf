@@ -995,7 +995,7 @@ theorem decode_data_uri_arena
     (h1 : loc 1 = some (.ptr ub uo))
     (h2 : loc 2 = some (.int IntTy.u32 len))
     (h3 : loc 3 = some (.ptr obp oop))
-    (h4 : loc 4 = some (.ptr mb mo))
+    {mv : Val} (h4 : loc 4 = some mv) (hmv : mv = .ptr mb mo ∨ (mv = .null ∧ cap = 0))
     (h5 : loc 5 = some (.int IntTy.u64 cap))
     (hA : ArenaAt m ap A)
     (hm_u : m ub = some blk) (hm_o : m obp = some olblk) (hm_m : m mb = some mblk)
@@ -1201,11 +1201,12 @@ theorem decode_data_uri_arena
         · rw [hFr' x a b c d]
           exact hfr3 x a b (fun hx => c (hsubR x hx)) e
         · rw [hFr' mb hmb_f.1 hmb_f.2.1 hmbR hdisj_mb_o]; exact hm3m
-      have h4P : lP 4 = some (.ptr mb mo) := by simp [lP, lA, Locals.upd, h4]
+      have h4P : lP 4 = some mv := by simp [lP, lA, Locals.upd, h4]
       have h5P : lP 5 = some (.int IntTy.u64 cap) := by simp [lP, lA, Locals.upd, h5]
       have h6P : lP 6 = some (.ptr rb ro) := by simp [lP, lA, Locals.upd]
       by_cases hcap : 0 < cap
-      · simp only [hcap, if_true]
+      · obtain rfl : mv = .ptr mb mo := hmv.resolve_right (fun h => by omega)
+        simp only [hcap, if_true]
         have hcopy := decode_data_uri_mime_copy lP m2 rb ro mb mo cap pb mblk mime h4P h5P h6P
           hm2_r hm2_m (Ne.symm hmb_rb) (by omega) sl16 hmlen hcap hcap64 hcap_room
         dsimp only at hcopy
@@ -1232,7 +1233,10 @@ theorem decode_data_uri_arena
         have hc0 : cap = 0 := by omega
         have hMime : ExS Gen.prog ⟨lP, m2, false⟩ (.ite duMimeCond duMimeBody .skip) .normal
             ⟨lP, m2, false⟩ :=
-          ExS.ite (bc := false) (evMimeCond_false_cap0 lP m2 false mb mo h4P (by rw [← hc0]; exact h5P))
+          ExS.ite (bc := false) (by
+              rcases hmv with rfl | ⟨rfl, _⟩
+              · exact evMimeCond_false_cap0 lP m2 false mb mo h4P (by rw [← hc0]; exact h5P)
+              · exact EvE.land_false (EvE.var h4P) rfl)
             (truthy_boolVal false) ExS.skip
         exact tail lP m2 mblk hMime (by simp [lP, lA, Locals.upd, h0])
           (by simp [lP, lA, Locals.upd, h3]) h6P hA2 hK2
