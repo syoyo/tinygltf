@@ -164,6 +164,18 @@ def cases(rng, n):
         for kind in "iudb":
             for req in "01":
                 out.append(f"field {kind} {req} {d.encode().hex()}")
+    # strings and arrays in an arena, with budgets around the point where an
+    # allocation fails (each one takes a 32-byte header plus its size)
+    avals = vals + ['"abcdefg"', '"abcdefgh"', '"a\\u0000b"', '"\\u00e9"', "[1,2,3]", "[0.5,-1,2,4]",
+                    '[1,"x"]', "[1.5]", "[2147483648]", '["a","bcdefghij",""]', '["a",1,null,"b"]',
+                    "[null]", '[[1],"a"]']
+    adocs = [f'{{"k":{v}}}' for v in avals] + ["{}", "[]", "3", '{"k":1,"k":[1]}', '{"a":0,"k":["z"]}']
+    for _ in range(n // 20):
+        adocs.append('{"k":[' + ",".join(rng.choice(avals) for _ in range(rng.randint(0, 6))) + "]}")
+    for d in adocs:
+        for kind in "snitf":
+            for bud in [0, 1, rng.choice([39, 40, 41, 47, 48, 56]), rng.randint(32, 260)]:
+                out.append(f"afield {kind} {rng.randint(0, 1)} {bud} {d.encode().hex()}")
 
     # f64: fixed exact/edge vectors plus random long decimals.  The exact
     # midpoint of 1.0 and the next double, padded to 800 digits with a

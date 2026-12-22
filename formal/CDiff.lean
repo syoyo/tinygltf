@@ -279,6 +279,132 @@ def docMiniC (f32 : Bool) (bs : List UInt8) : String :=
   | .ub => "UB"
   | .timeout => "TIMEOUT"
 
+
+/-- `tg3__parse_string`, the array parsers and `tg3__parse_number_to_fixed` on
+    member "k" of a document, with model memory from an arena of `bud` bytes
+    (one block per allocation). Prints the result, the two context flags, the
+    element count and the stored elements. -/
+def arenaField (kind : String) (req : Bool) (bud : Nat) (bs : List UInt8) : String :=
+  let m0 : Mem := fun b =>
+    if b = 0 then some bs
+    else if b = 1 then some (List.replicate 80 0)
+    else if b = 2 then some (List.replicate 24 0)
+    else if b = 3 then some (List.replicate 8 0)
+    else if b = 4 then some (encodeLE 8 (ptrPack (.ptr 1 0)) ++ List.replicate 288 0)
+    else if b = 5 then some (encodeLE 8 0 ++ List.replicate 24 0x11)
+    else if b = 6 then some [107, 0]
+    else if b = 7 then some (List.replicate 4 0x11)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+    else if b = 4096 then some Gen.literals else none
+  let i32 := fun n => Val.int IntTy.i32 n
+  let sentinel := 0x11111111
+  let ptrAt := fun (m : Mem) b o => ptrUnpack (decodeLE (docRead m b o 8))
+  let strAt := fun (m : Mem) b o =>
+    let n := decodeLE (docRead m b (o + 8) 4)
+    match ptrAt m b o with
+    | .ptr sb so => "s" ++ hexOf (docRead m sb so (n + 1))
+    | _ => s!"N{n}"
+  let minic := match callFunc Gen.prog 5000000 Gen.fid_tg3json__parse_impl
+      [.ptr 0 0, .int IntTy.u64 bs.length, .int IntTy.u64 100000,
+       .int IntTy.u64 0, .int IntTy.u64 0, .int IntTy.u64 0, i32 0, .ptr 2 0, .ptr 3 0] m0 with
+    | .ok (some (.int _ 1), m1) =>
+      match callFunc Gen.prog fuel Gen.fid_tg3__arena_init
+          [.ptr 1 0, .int IntTy.u64 bud, .int IntTy.u64 0, .int IntTy.u32 1] m1 with
+      | .ok (_, m2) =>
+        let flags := fun (m : Mem) => s!"{decodeLE (docRead m 4 284 4)} {decodeLE (docRead m 4 288 4)}"
+        let r := i32 (if req then 1 else 0)
+        if kind == "f" then
+          match callFunc Gen.prog fuel Gen.fid_tg3__parse_number_to_fixed
+              [.ptr 2 0, .ptr 6 0, .ptr 5 0, .int IntTy.u32 3] m2 with
+          | .ok (_, m) => s!"{flags m} {decodeLE (docRead m 5 0 8)} {decodeLE (docRead m 5 8 8)} {decodeLE (docRead m 5 16 8)} {decodeLE (docRead m 5 24 8)}"
+          | .ub => "UB"
+          | _ => "ERR"
+        else if kind == "s" then
+          match callFunc Gen.prog fuel Gen.fid_tg3__parse_string
+              [.ptr 4 0, .ptr 2 0, .ptr 6 0, .ptr 5 0, r, .ptr 6 0] m2 with
+          | .ok (some (.int _ v), m) =>
+            if decodeLE (docRead m 5 8 4) = sentinel then s!"{v} {flags m} U"
+            else s!"{v} {flags m} {strAt m 5 0}"
+          | .ub => "UB"
+          | _ => "ERR"
+        else
+          let fid := match kind with
+            | "n" => Gen.fid_tg3__parse_number_array
+            | "i" => Gen.fid_tg3__parse_int_array
+            | _ => Gen.fid_tg3__parse_string_array
+          match callFunc Gen.prog fuel fid
+              [.ptr 4 0, .ptr 2 0, .ptr 6 0, .ptr 5 0, .ptr 7 0, r, .ptr 6 0] m2 with
+          | .ok (some (.int _ v), m) =>
+            let n := decodeLE (docRead m 7 0 4)
+            if n = sentinel then s!"{v} {flags m} U" else
+            let es := match ptrAt m 5 0 with
+              | .ptr ab ao => (List.range n).map fun i => " " ++ match kind with
+                | "n" => toString (decodeLE (docRead m ab (ao + 8 * i) 8))
+                | "i" => toString (decodeLE (docRead m ab (ao + 4 * i) 4))
+                | _ => strAt m ab (ao + 16 * i)
+              | _ => [" N"]
+            s!"{v} {flags m} {n}{String.join es}"
+          | .ub => "UB"
+          | _ => "ERR"
+      | _ => "INITERR"
+    | _ => "NODOC"
+  let A := Arena.init bud 0 1 100 100000000
+  let str := fun (A : Arena) (s : Bytes) =>
+    -- the JSON parser stores "" as a null pointer, which is not copied
+    if s = [] then ("N0", false, A) else
+    let (p, A') := A.alloc (s.length + 1)
+    (if p.isSome then "s" ++ hexOf (s ++ [0]) else "N0", p.isNone, A')
+  let spec := match Json.parseDocument false bs with
+    | none => "NODOC"
+    | some o =>
+      if kind == "f" then
+        let xs := (FromJson.toFixed o [107] 3).map Json.Binary64.toBits
+        let old := [0, 0x1111111111111111, 0x1111111111111111, 0x1111111111111111]
+        "0 0 " ++ " ".intercalate ((xs ++ old.drop xs.length).map toString)
+      else if kind == "s" then
+        match FromJson.field FromJson.toString? o [107] req with
+        | .error => "0 1 0 U"
+        | .absent => "1 0 0 N0"
+        | .value s =>
+          let (t, bad, _) := str A s
+          if bad then "0 1 1 N0" else s!"1 0 0 {t}"
+      else
+        let arr := fun (w : Nat) (xs : List String) =>
+          if xs = [] then "1 0 0 0 N"
+          else if (A.alloc (w * xs.length)).1.isNone then "0 1 1 U"
+          else s!"1 0 0 {xs.length} {" ".intercalate xs}"
+        -- the element block is allocated before the elements are checked
+        let bad := fun (w : Nat) => match FromJson.get? o [107] with
+          | some (.array vs) => if (A.alloc (w * vs.length)).1.isNone then "0 1 1 U" else "0 1 0 U"
+          | _ => "0 1 0 U"
+        match kind with
+        | "n" => match FromJson.field FromJson.toDoubles? o [107] req with
+          | .error => bad 8
+          | .absent => "1 0 0 0 N"
+          | .value xs => arr 8 (xs.map fun (x : Json.Binary64) => toString x.toBits)
+        | "i" => match FromJson.field FromJson.toInt32s? o [107] req with
+          | .error => bad 4
+          | .absent => "1 0 0 0 N"
+          | .value xs => arr 4 (xs.map fun (x : Int) => toString (IntTy.i32.wrap x))
+        | _ => match FromJson.field FromJson.toStrings? o [107] req with
+          -- a member that is not an array is ignored without an error
+          | .error => if (FromJson.get? o [107]).isNone then "0 1 0 U" else "0 0 0 U"
+          | .absent => "1 0 0 0 N"
+          | .value xs =>
+            if xs = [] then "1 0 0 0 N" else
+            let (p, A1) := A.alloc (16 * xs.length)
+            if p.isNone then "0 1 1 U" else
+            let vs := match FromJson.get? o [107] with | some (.array vs) => vs | _ => []
+            let (out, oom, _) := vs.foldl (fun (acc : String × Bool × Arena) v =>
+              match FromJson.toString? v with
+              | none => (acc.1 ++ " N0", acc.2)
+              | some s =>
+                let (t, b, A') := str acc.2.2 s
+                (acc.1 ++ " " ++ t, acc.2.1 || b, A')) ("", false, A1)
+            let f := if oom then "1 1" else "0 0"
+            s!"1 {f} {xs.length}{out}"
+  s!"{minic} | {spec}"
+
 def runLine (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
   | ["frame", hex] =>
@@ -485,6 +611,7 @@ def runLine (line : String) : String :=
         | .absent => s!"1 0 {sentinel}"
         | .value n => s!"1 0 {n}"
     s!"{minic} | {spec}"
+  | ["afield", kind, req, bud, hex] => arenaField kind (req == "1") bud.toNat! (parseHex hex)
   | ["unit", hex] =>
     let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
     let r := callFunc Gen.prog fuel Gen.fid_tg3__unit_interval

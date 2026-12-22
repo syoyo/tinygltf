@@ -74,3 +74,5 @@ import GlTF.C.Proofs.T5Query
 import GlTF.C.Proofs.T5Lookup
 import GlTF.C.Proofs.T5Field
 import GlTF.C.Proofs.T5Fits
+import GlTF.C.Proofs.T5Step
+import GlTF.C.Proofs.T5String

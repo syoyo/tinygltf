@@ -392,6 +392,85 @@ int main(void) {
             else printf("%d %d %llu\n", r, ctx.has_error, (unsigned long long)out.u);
             tg3_error_stack_free(&es);
             tg3json_value_free(&v);
+        } else if (strncmp(line, "afield ", 7) == 0) {
+            /* afield KIND REQ BUDGET HEX: strings and arrays, with model memory
+             * from an arena of BUDGET bytes (one block per allocation). */
+            static char d[1 << 15];
+            unsigned long long bud;
+            char kind;
+            int req, off = 0, r = 0;
+            size_t len, i;
+            uint32_t n, sentinel = 0x11111111u;
+            tg3json_value v;
+            tg3json_parse_options opt;
+            const char *errpos = NULL;
+            tg3__parse_ctx ctx;
+            tg3_error_stack es;
+            uint64_t raw[4];
+            tg3_str str;
+            const void *arr = NULL;
+            if (sscanf(line + 7, "%c %d %llu %n", &kind, &req, &bud, &off) != 3) { puts("BADLINE"); continue; }
+            len = strlen(line + 7 + off) / 2;
+            if (len > sizeof(d)) { puts("TOOBIG"); continue; }
+            for (i = 0; i < len; ++i)
+                d[i] = (char)(hexval(line[7 + off + 2 * i]) * 16 + hexval(line[7 + off + 2 * i + 1]));
+            memset(&v, 0, sizeof(v));
+            memset(&opt, 0, sizeof(opt));
+            opt.depth_limit = 100000;
+            if (!tg3json_parse_n_opts(d, len, &opt, &v, &errpos)) { puts("NODOC"); continue; }
+            cd_n = 0;
+            cd_rem = 100000000;
+            cd_bad = 0;
+            cd_frees = 0;
+            memset(&cd_arena, 0, sizeof(cd_arena));
+            cd_arena.alloc.alloc = cd_alloc;
+            cd_arena.alloc.free = cd_free;
+            tg3__arena_init(&cd_arena, bud, 0, 1);
+            memset(&ctx, 0, sizeof(ctx));
+            tg3_error_stack_init(&es);
+            ctx.errors = &es;
+            ctx.arena = &cd_arena;
+            memset(raw, 0x11, sizeof(raw));
+            raw[0] = 0;
+            str.data = NULL;
+            str.len = sentinel;
+            n = sentinel;
+            if (kind == 'f') tg3__parse_number_to_fixed(&v, "k", (double *)raw, 3);
+            else if (kind == 's') r = tg3__parse_string(&ctx, &v, "k", &str, req, "/p");
+            else if (kind == 'n') r = tg3__parse_number_array(&ctx, &v, "k", (const double **)&arr, &n, req, "/p");
+            else if (kind == 'i') r = tg3__parse_int_array(&ctx, &v, "k", (const int32_t **)&arr, &n, req, "/p");
+            else r = tg3__parse_string_array(&ctx, &v, "k", (const tg3_str **)&arr, &n, req, "/p");
+            tg3json_value_free(&v); /* results must not point into the document */
+            if ((es.count != 0) != (ctx.has_error != 0)) printf("BADSTACK ");
+            if (kind != 'f') printf("%d ", r);
+            printf("%d %d", ctx.has_error, ctx.out_of_memory);
+            if (kind == 'f') {
+                for (i = 0; i < 4; ++i) printf(" %llu", (unsigned long long)raw[i]);
+            } else if ((kind == 's' ? str.len : n) == sentinel) {
+                printf(" U");
+            } else {
+                uint32_t cnt = kind == 's' ? 1u : n, k2;
+                if (kind != 's') printf(" %u", n);
+                if (kind != 's' && !arr) printf(" N");
+                for (k2 = 0; k2 < cnt; ++k2) {
+                    if (kind == 'n') {
+                        uint64_t w;
+                        memcpy(&w, (const double *)arr + k2, 8);
+                        printf(" %llu", (unsigned long long)w);
+                    } else if (kind == 'i') {
+                        printf(" %u", (unsigned)((const int32_t *)arr)[k2]);
+                    } else {
+                        tg3_str e = kind == 's' ? str : ((const tg3_str *)arr)[k2];
+                        uint32_t q2;
+                        if (!e.data) { printf(" N%u", e.len); continue; }
+                        printf(" s");
+                        for (q2 = 0; q2 <= e.len; ++q2) printf("%02x", (unsigned)(uint8_t)e.data[q2]);
+                    }
+                }
+            }
+            puts("");
+            tg3_error_stack_free(&es);
+            tg3__arena_destroy(&cd_arena);
         } else if (strncmp(line, "unit ", 5) == 0) {
             unsigned long long bits = strtoull(line + 5, NULL, 16);
             double v;

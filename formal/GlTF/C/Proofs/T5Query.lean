@@ -20,6 +20,26 @@ def OptValAt (m : Mem) (p : Val) : Option Value → Prop
   | none => p = .null
   | some v => ∃ b o ids, p = .ptr b o ∧ ValAt m b o v ids
 
+/-- `OptValAt`, with every block of the value satisfying `F`. Used to show that
+    writing the model leaves the JSON tree alone. -/
+def OptValIn (F : Nat → Prop) (m : Mem) (p : Val) : Option Value → Prop
+  | none => p = .null
+  | some v => ∃ b o ids, p = .ptr b o ∧ ValAt m b o v ids ∧ F b ∧ ∀ x ∈ ids, F x
+
+theorem OptValIn.at {F : Nat → Prop} {m : Mem} {p : Val} {ov : Option Value}
+    (h : OptValIn F m p ov) : OptValAt m p ov := by
+  cases ov with
+  | none => exact h
+  | some v => obtain ⟨b, o, ids, h1, h2, _⟩ := h; exact ⟨b, o, ids, h1, h2⟩
+
+theorem OptValAt.in {m : Mem} {p : Val} {ov : Option Value} (h : OptValAt m p ov) :
+    OptValIn (fun _ => True) m p ov := by
+  cases ov with
+  | none => exact h
+  | some v =>
+    obtain ⟨b, o, ids, h1, h2⟩ := h
+    exact ⟨b, o, ids, h1, h2, trivial, fun _ _ => trivial⟩
+
 /-- The payload of a number node is a representable C number. -/
 def NumFits : Value → Prop
   | .int n => -9223372036854775808 ≤ n ∧ n < 9223372036854775808

@@ -178,6 +178,16 @@ FUNCTIONS = [
     "tg3__parse_uint64",
     "tg3__parse_double",
     "tg3__parse_bool",
+    # T5: model strings and allocations
+    "tg3__ctx_out_of_memory",
+    "tg3__ctx_alloc",
+    "tg3__ctx_str",
+    "tg3__parse_string",
+    "tg3__array_count_ok",
+    "tg3__parse_number_array",
+    "tg3__parse_int_array",
+    "tg3__parse_number_to_fixed",
+    "tg3__parse_string_array",
 ]
 
 # External diagnostic functions: statement-level calls become MiniC `.sink`

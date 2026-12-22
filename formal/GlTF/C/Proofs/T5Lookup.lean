@@ -21,7 +21,8 @@ def arrItems : Value → List Value
   | _ => []
 
 theorem valListAt_get {m : Mem} {vs : List Value} : ∀ {b o : Nat} {ids : List Nat} {i : Nat} {v : Value},
-    ValListAt m b o vs ids → vs[i]? = some v → ∃ ids', ValAt m b (o + 24 * i) v ids' := by
+    ValListAt m b o vs ids → vs[i]? = some v →
+    ∃ ids', ValAt m b (o + 24 * i) v ids' ∧ ∀ x ∈ ids', x ∈ ids := by
   induction vs with
   | nil => intro b o ids i v _ h; simp at h
   | cons w vs ih =>
@@ -29,10 +30,11 @@ theorem valListAt_get {m : Mem} {vs : List Value} : ∀ {b o : Nat} {ids : List 
     cases h with
     | cons hw hrest =>
       cases i with
-      | zero => simp at hi; subst hi; exact ⟨_, hw⟩
+      | zero => simp at hi; subst hi; exact ⟨_, hw, fun x hx => List.mem_append_left _ hx⟩
       | succ i =>
-        obtain ⟨ids', h'⟩ := ih hrest (by simpa using hi)
-        exact ⟨ids', by rwa [show o + 24 * (i + 1) = o + 24 + 24 * i by omega]⟩
+        obtain ⟨ids', h', hs⟩ := ih hrest (by simpa using hi)
+        exact ⟨ids', by rwa [show o + 24 * (i + 1) = o + 24 + 24 * i by omega],
+          fun x hx => List.mem_append_right _ (hs x hx)⟩
 
 /-- The count and items of an array node. -/
 theorem valAt_array {m : Mem} {b o : Nat} {vs : List Value} {ids : List Nat}
@@ -40,12 +42,13 @@ theorem valAt_array {m : Mem} {b o : Nat} {vs : List Value} {ids : List Nat}
     ∃ blk, m b = some blk ∧ o + 24 ≤ blk.length ∧ Fld blk (o + 16) vs.length ∧
       (vs ≠ [] → ∃ ab ablk ids', ab < 4294967295 ∧ m ab = some ablk ∧
         24 * vs.length ≤ ablk.length ∧ Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧
-        ValListAt m ab 0 vs ids') := by
+        ValListAt m ab 0 vs ids' ∧ ab ∈ ids ∧ ∀ x ∈ ids', x ∈ ids) := by
   cases h with
   | array_nil hm _ hlen _ _ h16 => exact ⟨_, hm, hlen, h16, fun h => absurd rfl h⟩
   | array_cons hm _ hlen _ hab _ _ hblk h8 h16 hl _ _ =>
     obtain ⟨ablk, ha, hlen'⟩ := hblk
-    exact ⟨_, hm, hlen, h16, fun _ => ⟨_, ablk, _, hab, ha, hlen', h8, hl⟩⟩
+    exact ⟨_, hm, hlen, h16, fun _ => ⟨_, ablk, _, hab, ha, hlen', h8, hl,
+      List.mem_cons_self, fun x hx => List.mem_cons_of_mem _ hx⟩⟩
 
 private def notType (t : Nat) : Expr :=
   .bin .ne (some IntTy.u32) (.cast IntTy.u32 vfTypeE) (.cast IntTy.u32 (.const (.int IntTy.i32 t)))
@@ -98,26 +101,26 @@ theorem array_size_ev {s : State} {a : Expr} {p : Val} {ov : Option Value}
   exact EvE.call (fn := Gen.tg3json_array_size) (EvArgs.cons ha EvArgs.nil) rfl rfl hs
 
 /-- **`tg3json_array_get`** returns element `i`, or null when there is none. -/
-theorem array_get_ev {s : State} {a ie : Expr} {p : Val} {ov : Option Value} {i : Nat}
+theorem array_get_in_ev {s : State} {a ie : Expr} {p : Val} {ov : Option Value} {i : Nat}
     (ha : EvE Gen.prog s a p) (hi : EvE Gen.prog s ie (.int IntTy.u64 i))
-    (hi64 : i < 18446744073709551616) (h : OptValAt s.mem p ov) :
+    (hi64 : i < 18446744073709551616) {F : Nat → Prop} (h : OptValIn F s.mem p ov) :
     ∃ r, EvE Gen.prog s (.call 123 [a, ie]) r ∧
-      OptValAt s.mem r (((ov.map arrItems).getD [])[i]?) := by
+      OptValIn F s.mem r (((ov.map arrItems).getD [])[i]?) := by
   have hbod : ∃ r s', ExS Gen.prog ⟨frameLocals [0, 1] [p, .int IntTy.u64 i], s.mem, true⟩
       Gen.tg3json_array_get.body (.ret (some r)) s' ∧
-      OptValAt s.mem r (((ov.map arrItems).getD [])[i]?) := by
+      OptValIn F s.mem r (((ov.map arrItems).getD [])[i]?) := by
     change ∃ r s', ExS Gen.prog _ (.seq (.ite (.lor (.lor (.un .lnot IntTy.i32 (.var 0)) (notType 5))
         (.bin .ge (some IntTy.u64) (.var 1) vfCountE))
       (.ret (some (.const .null))) .skip) (.ret (some (.index vfItemsE (.var 1) 24)))) _ s' ∧ _
     generalize hlc : frameLocals [0, 1] [p, .int IntTy.u64 i] = lc
     have h0 : lc 0 = some p := by rw [← hlc]; rfl
     have h1 : lc 1 = some (.int IntTy.u64 i) := by rw [← hlc]; rfl
-    have hg := guard_ev (ro := true) h0 h 5 (by omega)
+    have hg := guard_ev (ro := true) h0 h.at 5 (by omega)
     by_cases harr : ov.any (fun v => valTypeCode v = 5) = true
     · cases ov with
       | none => simp at harr
       | some v =>
-        obtain ⟨b, o, ids, rfl, hv⟩ := h
+        obtain ⟨b, o, ids, rfl, hv, _, hF⟩ := h
         cases v with
         | array vs =>
           obtain ⟨blk, hm, hlen, h16, hne⟩ := valAt_array hv
@@ -127,15 +130,16 @@ theorem array_get_ev {s : State} {a ie : Expr} {p : Val} {ov : Option Value} {i 
             simp [evalBin, isPtr, evalBinInt, binInt, intOf, IntTy.u64, IntTy.toInt]
           have hc := ev_lor hg (fun _ => hge)
           by_cases hlt : i < vs.length
-          · obtain ⟨ab, ablk, ids', hab, ha', hal, h8, hl⟩ := hne (by
+          · obtain ⟨ab, ablk, ids', hab, ha', hal, h8, hl, hin, hsub⟩ := hne (by
               intro h; rw [h] at hlt; simp at hlt)
             have hidx := vfree_evIndex (vfree_evItems (rr := true) h0 hm hlen h8 hab) h1 ha'
               (by omega)
             refine ⟨_, _, ExS.seq (ExS.ite (bc := false) (by
               simpa [valTypeCode, Nat.not_le.mpr hlt] using hc) rfl ExS.skip) (ExS.ret hidx), ?_⟩
-            obtain ⟨ids2, h2⟩ := valListAt_get hl (List.getElem?_eq_getElem hlt)
+            obtain ⟨ids2, h2, hs2⟩ := valListAt_get hl (List.getElem?_eq_getElem hlt)
             simp only [Option.map_some, Option.getD_some, arrItems, List.getElem?_eq_getElem hlt]
-            exact ⟨ab, i * 24, ids2, rfl, by rwa [show i * 24 = 0 + 24 * i by omega]⟩
+            exact ⟨ab, i * 24, ids2, rfl, by rwa [show i * 24 = 0 + 24 * i by omega],
+              hF _ hin, fun x hx => hF _ (hsub _ (hs2 _ hx))⟩
           · refine ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) (by
               have hge' : vs.length ≤ i := by omega
               simpa [valTypeCode, hge'] using hc) rfl (ExS.ret (EvE.const _))), ?_⟩
@@ -155,6 +159,14 @@ theorem array_get_ev {s : State} {a ie : Expr} {p : Val} {ov : Option Value} {i 
   exact ⟨r, EvE.call (fn := Gen.tg3json_array_get) (EvArgs.cons ha (EvArgs.cons hi EvArgs.nil))
     rfl rfl hs, hr⟩
 
+theorem array_get_ev {s : State} {a ie : Expr} {p : Val} {ov : Option Value} {i : Nat}
+    (ha : EvE Gen.prog s a p) (hi : EvE Gen.prog s ie (.int IntTy.u64 i))
+    (hi64 : i < 18446744073709551616) (h : OptValAt s.mem p ov) :
+    ∃ r, EvE Gen.prog s (.call 123 [a, ie]) r ∧
+      OptValAt s.mem r (((ov.map arrItems).getD [])[i]?) := by
+  obtain ⟨r, h1, h2⟩ := array_get_in_ev ha hi hi64 h.in
+  exact ⟨r, h1, h2.at⟩
+
 /-! ### Objects -/
 
 /-- One entry of an object: key pointer, key length, value pointer. -/
@@ -165,7 +177,7 @@ theorem objListAt_get {m : Mem} {es : List (Bytes × Value)} :
     (k ≠ [] → ∃ kb, ∃ kblk : Block, kb < 4294967295 ∧ m kb = some kblk ∧ k.length + 1 ≤ kblk.length ∧
       kblk.take (k.length + 1) = k ++ [0] ∧ Fld blk (o + 24 * i) (ptrPack (.ptr kb 0))) ∧
     ∃ vptr vids, vptr < 4294967295 ∧ Fld blk (o + 24 * i + 16) (ptrPack (.ptr vptr 0)) ∧
-      ValAt m vptr 0 v vids := by
+      ValAt m vptr 0 v vids ∧ vptr ∈ ids ∧ ∀ x ∈ vids, x ∈ ids := by
   induction es with
   | nil => intro b o ids i k v blk _ _ h; simp at h
   | cons e es ih =>
@@ -174,11 +186,13 @@ theorem objListAt_get {m : Mem} {es : List (Bytes × Value)} :
     | succ i =>
       cases h with
       | cons_nil _ _ _ _ _ hrest =>
-        have := ih hm hrest (by simpa using hi)
-        rwa [show o + 24 + 24 * i = o + 24 * (i + 1) by omega] at this
+        obtain ⟨g1, g2, g3, vp, vi, g4, g5, g6, g7, g8⟩ := ih hm hrest (by simpa using hi)
+        rw [show o + 24 + 24 * i = o + 24 * (i + 1) by omega] at g1 g2 g3 g5
+        exact ⟨g1, g2, g3, vp, vi, g4, g5, g6, by simp [g7], fun x hx => by simp [g8 x hx]⟩
       | cons_some _ _ _ _ _ _ _ _ _ _ _ _ hrest =>
-        have := ih hm hrest (by simpa using hi)
-        rwa [show o + 24 + 24 * i = o + 24 * (i + 1) by omega] at this
+        obtain ⟨g1, g2, g3, vp, vi, g4, g5, g6, g7, g8⟩ := ih hm hrest (by simpa using hi)
+        rw [show o + 24 + 24 * i = o + 24 * (i + 1) by omega] at g1 g2 g3 g5
+        exact ⟨g1, g2, g3, vp, vi, g4, g5, g6, by simp [g7], fun x hx => by simp [g8 x hx]⟩
     | zero =>
       simp at hi; subst hi
       cases h with
@@ -186,25 +200,27 @@ theorem objListAt_get {m : Mem} {es : List (Bytes × Value)} :
         obtain ⟨blk1, hm1, hl1, hk0, hk8, hv16⟩ := hblk
         rw [hm] at hm1; cases hm1
         exact ⟨by omega, by simpa using hk8, fun h => absurd rfl h, _, _, hv1,
-          by simpa using hv16, hval⟩
+          by simpa using hv16, hval, by simp, fun x hx => by simp [hx]⟩
       | cons_some hk1 _ _ hkm hkl hkt hblk hv1 _ _ hval hvp _ =>
         obtain ⟨blk1, hm1, hl1, hk0, hk8⟩ := hblk
         obtain ⟨blk2, hm2, hv16⟩ := hvp
         rw [hm] at hm1 hm2; cases hm1; cases hm2
         exact ⟨by omega, by simpa using hk8,
           fun _ => ⟨_, _, hk1, hkm, hkl, hkt, by simpa using hk0⟩, _, _, hv1,
-          by simpa using hv16, hval⟩
+          by simpa using hv16, hval, by simp, fun x hx => by simp [hx]⟩
 
 theorem valAt_object {m : Mem} {b o : Nat} {es : List (Bytes × Value)} {ids : List Nat}
     (h : ValAt m b o (.object es) ids) :
     ∃ blk, m b = some blk ∧ o + 24 ≤ blk.length ∧ Fld blk (o + 16) es.length ∧
       (es ≠ [] → ∃ ab ablk ids', ab < 4294967295 ∧ m ab = some ablk ∧
-        Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt m ab 0 es ids') := by
+        Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt m ab 0 es ids' ∧
+        ab ∈ ids ∧ ∀ x ∈ ids', x ∈ ids) := by
   cases h with
   | object_nil hm _ hlen _ _ h16 => exact ⟨_, hm, hlen, h16, fun h => absurd rfl h⟩
   | object_cons hm _ hlen _ hab _ _ hblk h8 h16 hl _ _ =>
     obtain ⟨ablk, ha, hlen'⟩ := hblk
-    exact ⟨_, hm, hlen, h16, fun _ => ⟨_, ablk, _, hab, ha, h8, hl⟩⟩
+    exact ⟨_, hm, hlen, h16, fun _ => ⟨_, ablk, _, hab, ha, h8, hl,
+      List.mem_cons_self, fun x hx => List.mem_cons_of_mem _ hx⟩⟩
 
 private def ogTest : Expr :=
   .land (.bin .eq (some IntTy.u64) (.load (.int IntTy.u64) (.field (.var 4) 8)) (.var 2))
@@ -263,10 +279,10 @@ private theorem ogTest_ev {lc : Locals} {m : Mem} {ro : Bool} {ab q kb ko : Nat}
     exact EvE.land_false (by simpa [hl] using e1) (truthy_boolVal false)
 
 private theorem ogLoop_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk kblk : Block}
-    {es : List (Bytes × Value)} {ids : List Nat} {key : Bytes}
+    {es : List (Bytes × Value)} {ids : List Nat} {key : Bytes} {F : Nat → Prop}
     (hm : m b = some blk) (hlen : o + 24 ≤ blk.length) (h16 : Fld blk (o + 16) es.length)
     (h8 : es ≠ [] → ab < 4294967295 ∧ m ab = some ablk ∧
-      Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt m ab 0 es ids)
+      Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt m ab 0 es ids ∧ ∀ x ∈ ids, F x)
     (hkb : m kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
     (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
     (hk64 : key.length < 18446744073709551616) :
@@ -275,7 +291,7 @@ private theorem ogLoop_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk 
       lc 3 = some (.int IntTy.u64 i) →
       match (es.drop i).find? (fun e => e.1 == key) with
       | some e => ∃ r s', ExS Gen.prog ⟨lc, m, ro⟩ ogLoop (.ret (some r)) s' ∧
-          OptValAt m r (some e.2)
+          OptValIn F m r (some e.2)
       | none => ∃ s', ExS Gen.prog ⟨lc, m, ro⟩ ogLoop .normal s' := by
   intro n
   induction n with
@@ -293,9 +309,9 @@ private theorem ogLoop_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk 
     have hc := aevLtU64 (EvE.var h3) (vfree_evCount (rr := ro) h0 hm hlen h16) (by omega) h64
     have hc' : EvE Gen.prog ⟨lc, m, ro⟩ (.bin .lt (some IntTy.u64) (.var 3) vfCountE)
         (boolVal true) := by simpa [hlt] using hc
-    obtain ⟨hab, ha, hf8, hl⟩ := h8 (by intro h; rw [h] at hlt; simp at hlt)
+    obtain ⟨hab, ha, hf8, hl, hF⟩ := h8 (by intro h; rw [h] at hlt; simp at hlt)
     have hget : es[i]? = some (es[i].1, es[i].2) := List.getElem?_eq_getElem hlt
-    obtain ⟨hq, hk8, hkp, vptr, vids, hvp, hv16, hval⟩ := objListAt_get ha hl hget
+    obtain ⟨hq, hk8, hkp, vptr, vids, hvp, hv16, hval, hvin, hvsub⟩ := objListAt_get ha hl hget
     simp only [Nat.zero_add] at hq hk8 hkp hv16
     have hidx : EvE Gen.prog ⟨lc, m, ro⟩ (.index vfItemsE (.var 3) 24) (.ptr ab (24 * i)) := by
       refine EvE.index (vfree_evItems h0 hm hlen hf8 hab) (EvE.var h3) ?_
@@ -312,7 +328,7 @@ private theorem ogLoop_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk 
       refine ⟨_, _, ExS.loop_ret (ExS.ite (bc := true) hc' rfl (ExS.seq hs
         (ExS.ite (bc := true) ht rfl (ExS.ret (vfree_evLoadPtrAt
           (evFieldVar (j := 4) (q := 24 * i) (by simp [Locals.upd]) ha (by omega)) ha hv16 hvp))))),
-        vptr, 0, vids, rfl, hval⟩
+        vptr, 0, vids, rfl, hval, hF _ hvin, fun x hx => hF _ (hvsub x hx)⟩
     | false =>
       rw [hkeq] at ht
       simp only
@@ -334,18 +350,18 @@ private theorem ogLoop_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk 
 /-- **`tg3json_object_get_n`** returns the value of the first member with the
     given non-empty key, or null when the node is not an object or has no such
     member. (An empty key would reach `memcmp` with a null pointer.) -/
-theorem object_get_n_ev {s : State} {a ke ne : Expr} {p : Val} {ov : Option Value}
+theorem object_get_n_in_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {p : Val} {ov : Option Value}
     {kb ko : Nat} {kblk : Block} {key : Bytes}
     (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke (.ptr kb ko))
-    (hn : EvE Gen.prog s ne (.int IntTy.u64 key.length)) (h : OptValAt s.mem p ov)
+    (hn : EvE Gen.prog s ne (.int IntTy.u64 key.length)) (h : OptValIn F s.mem p ov)
     (hkb : s.mem kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
     (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
     (hk64 : key.length < 18446744073709551616) :
-    ∃ r, EvE Gen.prog s (.call 124 [a, ke, ne]) r ∧ OptValAt s.mem r (ov.bind (get? · key)) := by
+    ∃ r, EvE Gen.prog s (.call 124 [a, ke, ne]) r ∧ OptValIn F s.mem r (ov.bind (get? · key)) := by
   have hbod : ∃ r s', ExS Gen.prog
       ⟨frameLocals [0, 1, 2] [p, .ptr kb ko, .int IntTy.u64 key.length], s.mem, true⟩
       Gen.tg3json_object_get_n.body (.ret (some r)) s' ∧
-      OptValAt s.mem r (ov.bind (get? · key)) := by
+      OptValIn F s.mem r (ov.bind (get? · key)) := by
     change ∃ r s', ExS Gen.prog _ (.seq (.ite (.lor (.un .lnot IntTy.i32 (.var 0)) (notType 6))
         (.ret (some (.const .null))) .skip)
       (.seq (.seq (.set 3 (.cast IntTy.u64 (.const (.int IntTy.i32 0)))) ogLoop)
@@ -354,12 +370,12 @@ theorem object_get_n_ev {s : State} {a ke ne : Expr} {p : Val} {ov : Option Valu
     have h0 : lc 0 = some p := by rw [← hlc]; rfl
     have h1 : lc 1 = some (.ptr kb ko) := by rw [← hlc]; rfl
     have h2 : lc 2 = some (.int IntTy.u64 key.length) := by rw [← hlc]; rfl
-    have hg := guard_ev (ro := true) h0 h 6 (by omega)
+    have hg := guard_ev (ro := true) h0 h.at 6 (by omega)
     by_cases hobj : ov.any (fun v => valTypeCode v = 6) = true
     · cases ov with
       | none => simp at hobj
       | some v =>
-        obtain ⟨b, o, ids, rfl, hv⟩ := h
+        obtain ⟨b, o, ids, rfl, hv, _, hF⟩ := h
         cases v with
         | object es =>
           obtain ⟨blk, hm, hlen, h16, h8⟩ := valAt_object hv
@@ -368,11 +384,12 @@ theorem object_get_n_ev {s : State} {a ke ne : Expr} {p : Val} {ov : Option Valu
           have g1 := ExS.set (p := Gen.prog) (s := ⟨lc, s.mem, true⟩) (i := 3)
             (EvE.cast (EvE.const (.int IntTy.i32 0)) vfree_cast_u64_i32_zero)
           have hloop : ∃ ab ablk ids', es ≠ [] → ab < 4294967295 ∧ s.mem ab = some ablk ∧
-              Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt s.mem ab 0 es ids' := by
+              Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt s.mem ab 0 es ids' ∧ ∀ x ∈ ids', F x := by
             by_cases he : es = []
             · exact ⟨0, [], [], fun h => absurd he h⟩
             · obtain ⟨ab, ablk, ids', h⟩ := h8 he
-              exact ⟨ab, ablk, ids', fun _ => h⟩
+              exact ⟨ab, ablk, ids', fun _ =>
+                ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => hF _ (h.2.2.2.2.2 x hx)⟩⟩
           obtain ⟨ab, ablk, ids', h8'⟩ := hloop
           have hx := ogLoop_exs (ro := true) hm hlen h16 h8' hkb hkl hkt hne hk64 es.length 0
             (lc.upd 3 (.int IntTy.u64 0)) (by omega) (by simpa [Locals.upd] using h0)
@@ -403,10 +420,10 @@ theorem object_get_n_ev {s : State} {a ke ne : Expr} {p : Val} {ov : Option Valu
 
 /-- **`tg3json_object_get`** and **`tg3__json_get`**: member lookup by a
     non-empty NUL-terminated key. -/
-theorem object_get_ev {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
-    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValAt s.mem p ov)
+theorem object_get_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
+    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValIn F s.mem p ov)
     (hkey : KeyAt s.mem k key) (hne : key ≠ []) (hk64 : key.length < 18446744073709551616) :
-    ∃ r, EvE Gen.prog s (.call 125 [a, ke]) r ∧ OptValAt s.mem r (ov.bind (get? · key)) := by
+    ∃ r, EvE Gen.prog s (.call 125 [a, ke]) r ∧ OptValIn F s.mem r (ov.bind (get? · key)) := by
   obtain ⟨kb, ko, kblk, rfl, hkb, hkt, h0key⟩ := hkey
   have hl := congrArg List.length hkt
   simp only [List.length_take, List.length_drop, List.length_append, List.length_singleton] at hl
@@ -426,7 +443,7 @@ theorem object_get_ev {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} 
   generalize hlc : frameLocals [0, 1] [p, .ptr kb ko] = lc
   have h0 : lc 0 = some p := by rw [← hlc]; rfl
   have h1 : lc 1 = some (.ptr kb ko) := by rw [← hlc]; rfl
-  obtain ⟨r, hr, hrv⟩ := object_get_n_ev (s := ⟨lc, s.mem, true⟩) (a := .var 0) (ke := .var 1)
+  obtain ⟨r, hr, hrv⟩ := object_get_n_in_ev (s := ⟨lc, s.mem, true⟩) (a := .var 0) (ke := .var 1)
     (ne := .strlen (.var 1)) (EvE.var h0) (EvE.var h1)
     (EvE.strlen (EvE.var h1) (by simp [strlenAt, hkb, hstr])) h hkb (by omega) hkt' hne hk64
   have hb : ExS Gen.prog ⟨lc, s.mem, true⟩ Gen.tg3json_object_get.body (.ret (some r)) _ :=
@@ -435,14 +452,21 @@ theorem object_get_ev {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} 
   exact ⟨r, EvE.call (fn := Gen.tg3json_object_get) (EvArgs.cons ha (EvArgs.cons hk EvArgs.nil))
     rfl rfl hb, hrv⟩
 
-theorem json_get_ev {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
-    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValAt s.mem p ov)
+theorem json_get_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
+    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValIn F s.mem p ov)
     (hkey : KeyAt s.mem k key) (hne : key ≠ []) (hk64 : key.length < 18446744073709551616) :
-    ∃ r, EvE Gen.prog s (.call 126 [a, ke]) r ∧ OptValAt s.mem r (ov.bind (get? · key)) := by
-  obtain ⟨r, hr, hrv⟩ := object_get_ev
+    ∃ r, EvE Gen.prog s (.call 126 [a, ke]) r ∧ OptValIn F s.mem r (ov.bind (get? · key)) := by
+  obtain ⟨r, hr, hrv⟩ := object_get_in_ev
     (s := ⟨frameLocals [0, 1] [p, k], s.mem, true⟩) (a := .var 0) (ke := .var 1)
     (EvE.var rfl) (EvE.var rfl) h hkey hne hk64
   exact ⟨r, EvE.call (fn := Gen.tg3__json_get) (EvArgs.cons ha (EvArgs.cons hk EvArgs.nil))
     rfl rfl (ExS.ret hr), hrv⟩
+
+theorem json_get_ev {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
+    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValAt s.mem p ov)
+    (hkey : KeyAt s.mem k key) (hne : key ≠ []) (hk64 : key.length < 18446744073709551616) :
+    ∃ r, EvE Gen.prog s (.call 126 [a, ke]) r ∧ OptValAt s.mem r (ov.bind (get? · key)) := by
+  obtain ⟨r, h1, h2⟩ := json_get_in_ev ha hk h.in hkey hne hk64
+  exact ⟨r, h1, h2.at⟩
 
 end GlTF.C.Proofs

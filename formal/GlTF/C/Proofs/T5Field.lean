@@ -27,11 +27,11 @@ def FieldPost (m : Mem) (cb cq : Nat) (cblk : Block) (q qo w : Nat) (qblk : Bloc
   | .absent => r = boolVal true ∧ m' = m
   | .value n => r = boolVal true ∧ m' = m.upd q (splice qblk qo (encodeLE w n))
 
-private def fRet0 : Stmt := .ret (some (.const (.int IntTy.i32 0)))
-private def fRet1 : Stmt := .ret (some (.const (.int IntTy.i32 1)))
+def fRet0 : Stmt := .ret (some (.const (.int IntTy.i32 0)))
+def fRet1 : Stmt := .ret (some (.const (.int IntTy.i32 1)))
 
 /-- `TG3__CTX_ERRORF(ctx, code, parent, fmt, key); return 0;` -/
-private def errS (code fmt : Nat) : Stmt :=
+def errS (code fmt : Nat) : Stmt :=
   .seq (.seq (.store (.int IntTy.i32) (.field (.var 0) 284) (.const (.int IntTy.i32 1)))
     (.sink [(.load .ptr (.field (.var 0) 8)), (.load .ptr (.field (.var 0) 0)),
       (.cast IntTy.u32 (.const (.int IntTy.i32 2))), (.cast IntTy.u32 (.const (.int IntTy.i32 code))),
@@ -43,13 +43,13 @@ private theorem load_ptr_ok {lc : Locals} {m : Mem} {ro : Bool} {e : Expr} {b q 
   ⟨_, EvE.load he (by simp only [load, readBytes, hm, Ty.size, h, if_true, Res.bind_eq, Res.bind_ok]; rfl)⟩
 
 /-- The locals a field parser runs with after the lookup. -/
-private structure FLoc (lc : Locals) (cb cq q qo : Nat) (kv par : Val) : Prop where
+structure FLoc (lc : Locals) (cb cq q qo : Nat) (kv par : Val) : Prop where
   h0 : lc 0 = some (.ptr cb cq)
   h2 : lc 2 = some kv
   h3 : lc 3 = some (.ptr q qo)
   h5 : lc 5 = some par
 
-private theorem errS_exs {lc : Locals} {m : Mem} {cb cq q qo : Nat} {kv par : Val} {cblk : Block}
+theorem errS_exs {lc : Locals} {m : Mem} {cb cq q qo : Nat} {kv par : Val} {cblk : Block}
     (hl : FLoc lc cb cq q qo kv par) (hc : m cb = some cblk) (hcl : cq + 288 ≤ cblk.length)
     (code fmt : Nat) :
     ExS Gen.prog ⟨lc, m, false⟩ (errS code fmt) (.ret (some (boolVal false)))

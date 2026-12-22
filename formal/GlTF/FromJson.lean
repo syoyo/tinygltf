@@ -74,4 +74,32 @@ def field {α : Type} (conv : Value → Option α) (o : Value) (key : Bytes) (re
     | none => .error
     | some a => .value a
 
+/-! ### Strings and arrays -/
+
+def toString? : Value → Option Bytes
+  | .string s => some s
+  | _ => none
+
+/-- Arrays of numbers: one element of another kind rejects the whole array. -/
+def toDoubles? : Value → Option (List Binary64)
+  | .array vs => vs.mapM toDouble?
+  | _ => none
+
+def toInt32s? : Value → Option (List Int)
+  | .array vs => vs.mapM toInt32?
+  | _ => none
+
+/-- Arrays of strings: an element that is not a string becomes the empty string. -/
+def toStrings? : Value → Option (List Bytes)
+  | .array vs => some (vs.map fun v => (toString? v).getD [])
+  | _ => none
+
+/-- The leading elements (at most `n`) of an array member read into a fixed-size
+    field; an element that is not a number reads as `+0`. Members that are
+    missing or not arrays give no elements. -/
+def toFixed (o : Value) (key : Bytes) (n : Nat) : List Binary64 :=
+  match get? o key with
+  | some (.array vs) => (vs.take n).map toDouble
+  | _ => []
+
 end GlTF.FromJson

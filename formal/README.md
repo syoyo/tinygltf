@@ -19,6 +19,29 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-22** -- T5: model strings and allocations.
+  * C rewrites, behaviour unchanged: `tg3__ctx_str` writes through an output
+    pointer instead of returning a struct (`tg3__arena_str` is gone), and the
+    array parsers assign call results to a local before testing them.
+  * `T5Step` is the frame layer for the model builder. `Env` is the state (arena
+    plus parse context); `StepTo` says the arena only grows and that nothing
+    readable before changes outside one output region; steps compose. Outputs
+    may lie inside arena blocks. `Env` assumes an arena budget below 4 GiB.
+  * `T5String` proves `tg3__ctx_out_of_memory`, `tg3__ctx_alloc` (is
+    `Arena.alloc`), `tg3__ctx_str` and `tg3__parse_string`. For
+    `parse_string_exs` this means no UB, and the result follows
+    `field toString?`: the output is a NUL-terminated copy in newly allocated
+    memory, or an error is recorded. If memory runs out, both error flags are
+    set and the output is empty. Assumes a non-empty key, a string shorter than
+    4 GiB, and a JSON tree in blocks separate from the arena, the context and
+    the output.
+  * The lookup theorems now say which blocks the value found lives in
+    (`OptValIn`).
+  * Translated and compared by cdiff (new `afield` cases, with memory budgets
+    that make allocations fail), not proved yet: `tg3__array_count_ok`,
+    `tg3__parse_number_array`, `tg3__parse_int_array`,
+    `tg3__parse_string_array`, `tg3__parse_number_to_fixed`.
+
 - **2026-12-22** -- C change for T5: no silent loss when memory runs out.
   * Strings and nested arrays (primitives, attributes, targets, animation
     channels/samplers, extras, extensions, raw JSON copies) that could not be
@@ -1126,7 +1149,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T2 | `tg3__spec_*_mask`, `tg3__indices_ok`, `tg3__ranges_ok`, `tg3__spec_ok`, `tg3__validate_code`, the reporting passes `tg3__validate_indices` / `tg3__validate_resources` / `tg3__validate_spec`, and `tg3__validate_model` | verdicts equal `Validate.*`; reporting passes are UB-free, terminate and do not change the verdict | **done**: all eleven `*_mask_correct`, **`ranges_ok_correct`**, **`indices_ok_correct`**, **`spec_ok_correct`**, **`validate_code_correct_layout`**, the reporting passes (**`validate_indices_call`**, **`validate_resources_call`**, **`validate_spec_call`**, with **`spec_report_call`** = `Report.specReport`), and **`validate_model_call`**: the real wrapper returns `Validate.validate o mo`. Only the sink's message text is unverified. `ModelLayout` locates arrays by block and offset and allows null pointers for empty arrays (`modelLayout_empty`) | **done** |
 | T3 | base64, data-URI, `tg3_component_size`, `tg3_num_components`, `tg3_accessor_byte_stride`, the arena (`tg3__arena_init/new_block/alloc/strdup/destroy`) | `GlTF/B64.lean`, `GlTF/Arena.lean`, `GlTF/DataUri.lean`; **`component_size_correct`**, **`num_components_correct`**, **`b64_decoded_len_correct`**, **`b64_decode_char_correct`**, **`accessor_byte_stride_correct`**, **`b64_decode_into_correct`**, **`b64_trim_len_correct`**, **`is_data_uri_ptr/null_correct`**, **`parse_data_uri_ptr/null_correct`**, **`decode_trimPad`** / **`decode_fits`**; arena: **`arena_init_call`**, **`new_block_call`**, **`arena_alloc_call`**, **`strdup_body`**, **`destroy_body`** with the invariant `ArenaAt` and `ArenaKeep` for T5; glue over the arena: **`b64_decode_arena`**, **`decode_data_uri_arena`**. `tg3__arena_create` (allocator selection) stays unverified | **done** |
 | T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | **done**: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. `tg3json__parse_impl` and the public wrappers are verified in the same sense (`parse_impl_call`, `parse_n_opts_correct`, `parse_n_correct`, `parse_correct`). Valid input is accepted unless the depth limit or a resource limit is reached (`DocPost.accept`) |
-| T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | in progress: queries, number narrowing and scalar field parsers verified; strings, arrays, extras, object parsers and `tg3__parse_from_json` open |
+| T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | in progress: queries, number narrowing and scalar and string field parsers verified; arrays (translated and tested), extras, object parsers and `tg3__parse_from_json` open |
 | T6 | `tg3_parse` / `tg3_parse_glb` | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`) | todo |
 | T7 | serializer | `parse (write m) ≈ m` | optional |
 
