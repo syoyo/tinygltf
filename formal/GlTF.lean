@@ -98,3 +98,7 @@ import GlTF.C.Proofs.T5Layout
 import GlTF.C.Proofs.T5Model
 import GlTF.C.Proofs.T5Step
 import GlTF.C.Proofs.T5String
+import GlTF.C.Proofs.T6Raw
+import GlTF.C.Proofs.T6Small
+import GlTF.C.Proofs.T6Text
+import GlTF.C.Proofs.T6Parse

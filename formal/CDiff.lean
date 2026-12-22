@@ -422,6 +422,57 @@ def modelSpec (bin : String) (req : Nat) (bs : List UInt8) : String :=
     | none => "E"
     | some mo => "0 " ++ showModel mo
 
+/-- The options of an `entry` line: `none` for a null pointer, otherwise
+    required sections, strictness, index and range validation, `parse_float32`
+    and the memory budget. -/
+def entryOpts (s : String) : Option (List Nat) :=
+  if s == "n" then none else some ((s.splitOn ",").map String.toNat!)
+
+/-- An entry point (`tg3__parse_{json,glb,auto}_core`) in MiniC. -/
+def entryMiniC (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
+  let o := (opt.getD []).toArray
+  let ob : List UInt8 := encodeLE 4 o[0]! ++ encodeLE 4 o[1]! ++ encodeLE 8 o[5]! ++ encodeLE 8 0 ++ encodeLE 4 1 ++
+    List.replicate 184 (0 : UInt8) ++ encodeLE 4 o[4]! ++ encodeLE 4 o[2]! ++ encodeLE 4 o[3]! ++ List.replicate 8 (0 : UInt8)
+  let m0 : Mem := fun b =>
+    if b = 0 then some bs
+    else if b = 1 then some (List.replicate 304 0x11)
+    else if b = 2 then some (List.replicate 24 0x11)
+    else if b = 3 then some (List.replicate 312 0x11)
+    else if b = 4 then some (List.replicate 48 0x11)
+    else if b = 5 then some (List.replicate 536 0x11)
+    else if b = 6 then some ob
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+    else if b = 4096 then some Gen.literals else none
+  let tl : List Val := [.ptr 5 0, .null, .ptr 0 0, .int IntTy.u64 bs.length, .null, .int IntTy.u32 0,
+    if opt.isSome then .ptr 6 0 else .null]
+  let sc : List Val := [.ptr 1 0, .ptr 2 0, .ptr 3 0]
+  let r := match kind with
+    | "j" => callFunc Gen.prog 5000000 Gen.fid_tg3__parse_json_core (sc ++ tl) m0
+    | "g" => callFunc Gen.prog 5000000 Gen.fid_tg3__parse_glb_core (sc ++ [Val.ptr 4 0] ++ tl) m0
+    | _ => callFunc Gen.prog 5000000 Gen.fid_tg3__parse_auto_core (sc ++ [Val.ptr 4 0] ++ tl) m0
+  match r with
+  | .ok (some (.int _ 0), m) => "0 " ++ showModel (readModel m 5)
+  | .ok (some (.int _ r), _) => s!"E{r}"
+  | .ub => "UB"
+  | _ => "ERR"
+
+/-- What the T6 theorems say about `TG3_OK`: `0` and the model, or `E`. -/
+def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
+  let o := (opt.getD [1, 0, 1, 1, 0, 0]).toArray
+  let vo : Validate.Options := ⟨o[2]! != 0, o[3]! != 0, if o[1]! == 1 then .strict else .permissive⟩
+  let text := fun (bin : FromJson.Bin) (src : List UInt8) =>
+    match Json.parseDocument (o[4]! = 1) src with
+    | none => "E"
+    | some doc => match FromJson.fromJson bin (o[0]! % 2 = 1) doc with
+      | none => "E"
+      | some mo => if Validate.validate vo mo = .ok then "0 " ++ showModel mo else "E"
+  let glb := kind == "g" || (kind == "a" && bs.take 4 == [0x67, 0x6C, 0x54, 0x46])
+  if glb then
+    match Glb.parseFrame bs with
+    | .error _ => "E"
+    | .ok f => text (some (if f.hasBin then some f.binLen else none)) ((bs.drop f.jsonOff).take f.jsonLen)
+  else text none bs
+
 /-- `tg3__parse_string`, the array parsers and `tg3__parse_number_to_fixed` on
     member "k" of a document, with model memory from an arena of `bud` bytes
     (one block per allocation). Prints the result, the two context flags, the
@@ -766,6 +817,19 @@ def runLine (line : String) : String :=
   | ["mdlspec", bin, req, hex] =>
     -- real C against the specification only (documents too large for MiniC)
     let spec := modelSpec bin req.toNat! (parseHex hex)
+    s!"{spec} | {spec}"
+  | ["entry", kind, opt, hex] =>
+    -- a failure is compared between C and MiniC with its code; the
+    -- specification says that the input is at fault, or the budget was small
+    let bs := if hex = "." then [] else parseHex hex
+    let opt := entryOpts opt
+    let minic := entryMiniC kind opt bs
+    let spec := entrySpec kind opt bs
+    let small := match opt with | some o => o.toArray[5]! < 1000000 | none => false
+    let same := minic.startsWith "E" && minic != "ERR" && (spec == "E" || small)
+    s!"{minic} | {if same then minic else spec}"
+  | ["entryspec", kind, opt, hex] =>
+    let spec := entrySpec kind (entryOpts opt) (if hex = "." then [] else parseHex hex)
     s!"{spec} | {spec}"
   | ["unit", hex] =>
     let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0

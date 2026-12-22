@@ -262,6 +262,45 @@ static void run_model(const char *bin, unsigned req, unsigned long long bud, con
     free(bd);
 }
 
+/* The public entry points. kind: j tg3_parse, g tg3_parse_glb, a tg3_parse_auto;
+ * opt: "n" for NULL or "required,strictness,indices,ranges,float32,budget".
+ * full: print the error code. */
+static void run_entry(char kind, const char *opt, const char *hex, int full) {
+    size_t len = strcmp(hex, ".") == 0 ? 0 : strlen(hex) / 2, i;
+    uint8_t *d = (uint8_t *)malloc(len ? len : 1);
+    tg3_parse_options o, *op = NULL;
+    tg3_error_stack es;
+    tg3_model m;
+    int r;
+    for (i = 0; i < len; ++i) d[i] = (uint8_t)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+    if (strcmp(opt, "n") != 0) {
+        unsigned req, st, vi, vr, f32;
+        unsigned long long bud;
+        if (sscanf(opt, "%u,%u,%u,%u,%u,%llu", &req, &st, &vi, &vr, &f32, &bud) != 6) { puts("BADLINE"); free(d); return; }
+        tg3_parse_options_init(&o);
+        o.required_sections = req;
+        o.strictness = (tg3_strictness)st;
+        o.validate_indices = (int32_t)vi;
+        o.validate_ranges = (int32_t)vr;
+        o.parse_float32 = (int32_t)f32;
+        o.memory.memory_budget = bud;
+        o.memory.arena_block_size = 1;
+        op = &o;
+    }
+    tg3_error_stack_init(&es);
+    memset(&m, 0x11, sizeof(m));
+    r = kind == 'j' ? (int)tg3_parse(&m, &es, d, len, "", 0, op)
+      : kind == 'g' ? (int)tg3_parse_glb(&m, &es, d, len, "", 0, op)
+                    : (int)tg3_parse_auto(&m, &es, d, len, "", 0, op);
+    free(d); /* the model must not point into the input */
+    if (r == 0) { printf("0 "); md_model(&m); }
+    else if (full) printf("E%d", r);
+    else printf("E");
+    puts("");
+    tg3_model_free(&m);
+    tg3_error_stack_free(&es);
+}
+
 int main(void) {
     static char line[1 << 20];
     while (fgets(line, sizeof(line), stdin)) {
@@ -637,6 +676,12 @@ int main(void) {
             if (es.count != ret - (uint32_t)r) printf("PUSHMISMATCH %u %u\n", es.count, ret);
             else printf("%u\n", ret);
             tg3_error_stack_free(&es);
+        } else if (strncmp(line, "entry", 5) == 0) {
+            /* entry[spec] KIND OPT HEX */
+            static char hx[1 << 20];
+            char cmd[16], kd[4], op[128];
+            if (sscanf(line, "%15s %3s %127s %1048575s", cmd, kd, op, hx) != 4) { puts("BADLINE"); continue; }
+            run_entry(kd[0], op, hx, strcmp(cmd, "entry") == 0);
         } else if (strncmp(line, "arena ", 6) == 0) {
             /* arena BUDGET MAXSINGLE BLOCKSIZE ALLOCBUDGET n1 n2 ... :
              * tg3__arena_init, the allocations, then tg3__arena_destroy. */

@@ -535,6 +535,57 @@ def model_cases(rng, n):
     return out
 
 
+def glb_file(rng, js, bn, v3):
+    """A GLB file with the JSON text `js` and the BIN chunk size `bn` (or None)."""
+    def chunk(tag, d, pad):
+        d += pad * (-len(d) % 4)
+        return struct.pack("<QI" if v3 else "<II", len(d), tag) + d
+    body = chunk(0x4E4F534A, js, b" ")
+    if rng.random() < 0.1:
+        body += chunk(0x12345678, b"abcd", b" ")
+    if bn is not None:
+        body += chunk(0x004E4942, b"\7" * bn, b"\0")
+    if v3:
+        return b"glTF" + struct.pack("<IQ", 3, 16 + len(body)) + body
+    return b"glTF" + struct.pack("<II", 2, 12 + len(body)) + body
+
+
+def entry_cases(rng, n):
+    """`entry` / `entryspec` lines: the public tg3_parse, tg3_parse_glb and
+    tg3_parse_auto on whole files, some of them damaged. Reuses the documents
+    of `model_cases`."""
+    out = []
+    for line in model_cases(rng, n):
+        w = line.split()
+        spec = w[0] == "mdlspec"
+        js = bytes.fromhex(w[-1])
+        d = js
+        kind = rng.choice("ja")
+        if rng.random() < 0.6:
+            kind = rng.choice("gggaaj")
+            d = glb_file(rng, js, rng.choice([None, 0, 4, 100, 5000]), rng.random() < 0.3)
+        if rng.random() < 0.15:
+            b = bytearray(d)
+            for _ in range(rng.choice([1, 1, 3])):
+                b[rng.randrange(min(len(b), rng.choice([24, 24, 10**6])))] = rng.choice([0, 1, 2, 3, 12, 32, 255, rng.randrange(256)])
+            d = bytes(b)
+        if rng.random() < 0.05:
+            d = d[:rng.randrange(len(d))]
+        bud = 1 << 30 if spec else rng.choice([10**7, 10**7, 10**7, rng.randint(1, 4000)])
+        opt = f"{rng.choice([0, 1, 0])},{rng.randint(0, 1)},{rng.choice([0, 1, 1])},{rng.choice([0, 1, 1])},{rng.randint(0, 1)},{bud}"
+        if spec and rng.random() < 0.2:
+            opt = "n"
+        out.append(f"{'entryspec' if spec else 'entry'} {kind} {opt} {d.hex() or '.'}")
+    ok = b'{"asset":{"version":"2.0"},"scenes":[{"name":"s"}],"scene":0}'
+    for d in (ok, glb_file(rng, ok, None, False), glb_file(rng, ok, 8, True), b"", b"glT", b"glTF", b"{}", b"[]", b"[1]", b"{", b"nul"):
+        for kind in "jga":
+            out.append(f"entry {kind} 1,1,1,1,0,10000000 {d.hex() or '.'}")
+            out.append(f"entryspec {kind} n {d.hex() or '.'}")
+    # the default options: one arena block of 256 KiB, slow in MiniC
+    out.append(f"entry a n {ok.hex()}")
+    return out
+
+
 def run_sharded(cmd, lines):
     """Run the line-in/line-out program `cmd` over `lines` in parallel shards;
     every line is an independent case, and the output order is that of `lines`."""
@@ -564,7 +615,7 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n) + model_cases(rng, n)
+    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
