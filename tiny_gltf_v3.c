@@ -87,9 +87,7 @@ static void *tg3__memchr(const void *s, int c, size_t size) {
 }
 
 static int tg3__isfinite(double v) {
-    uint64_t bits = 0;
-    tg3__memcpy(&bits, &v, sizeof(bits));
-    return (bits & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
+    return (tg3json__double_bits(v) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
 
 static double tg3__fabs(double v) {
@@ -737,7 +735,7 @@ static int tg3__json_number_to_uint64(const tg3json_value *v, uint64_t *out) {
     /* Doubles have a 53-bit mantissa, so 2^64 itself rounds up and would be UB
        on cast to uint64_t. Cap at the largest representable value strictly
        below 2^64 (== 2^64 - 2^11). */
-    const double max_safe_uint64_real = 18446744073709547520.0;
+    const double max_safe_uint64_real = 18446744073709549568.0;
     if (!tg3__json_is_number(v) || !out) return 0;
     if (v->type == TG3JSON_INT) {
         if (v->u.integer < 0) return 0;
@@ -832,6 +830,7 @@ static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const 
 static int tg3__parse_int(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key,
                           int32_t *out, int required, const char *parent) {
     const tg3json_value *it = tg3__json_get(o, key);
+    int converted;
     if (!it) {
         if (required) {
             TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
@@ -845,7 +844,8 @@ static int tg3__parse_int(tg3__parse_ctx *ctx, const tg3json_value *o, const cha
                         parent, "Field '%s' must be a number", key);
         return 0;
     }
-    if (!tg3__json_number_to_int32(it, out)) {
+    converted = tg3__json_number_to_int32(it, out);
+    if (!converted) {
         TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
                         parent, "Field '%s' must be a finite int32-valued number", key);
         return 0;
@@ -856,6 +856,7 @@ static int tg3__parse_int(tg3__parse_ctx *ctx, const tg3json_value *o, const cha
 static int tg3__parse_uint64(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key,
                              uint64_t *out, int required, const char *parent) {
     const tg3json_value *it = tg3__json_get(o, key);
+    int converted;
     if (!it) {
         if (required) {
             TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
@@ -869,7 +870,8 @@ static int tg3__parse_uint64(tg3__parse_ctx *ctx, const tg3json_value *o, const 
                         parent, "Field '%s' must be a number", key);
         return 0;
     }
-    if (!tg3__json_number_to_uint64(it, out)) {
+    converted = tg3__json_number_to_uint64(it, out);
+    if (!converted) {
         TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
                         parent, "Field '%s' must be a finite uint64-valued number", key);
         return 0;

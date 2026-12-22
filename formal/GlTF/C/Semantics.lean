@@ -9,7 +9,8 @@
 
   Scope (anything else is rejected by the translator):
   * integer types of width 8/16/32/64, signed and unsigned; `double`
-    (as IEEE bit patterns, comparisons only); pointers to objects;
+    (as IEEE bit patterns: comparisons and
+    conversions from and to integers, no arithmetic); pointers to objects;
     structs/arrays through computed byte offsets (from clang's record layout)
   * locals whose address is never taken (they live in a register file)
   * `if`, `while`, `for` (desugared), `break`, `continue`, `return`,
@@ -227,6 +228,11 @@ inductive Expr where
   | f64FromBits (a : Expr)
   /-- Reinterpret an IEEE binary64 as its exact `u64` bit pattern. -/
   | f64ToBits (a : Expr)
+  /-- Integer to `double` conversion (round to nearest, ties to even). -/
+  | f64OfInt (a : Expr)
+  /-- `double` to integer conversion: truncation toward zero, UB when the
+      truncated value is not representable (C11 6.3.1.4p1). -/
+  | f64ToInt (t : IntTy) (a : Expr)
   deriving Repr, Inhabited
 
 inductive Stmt where
@@ -427,6 +433,46 @@ def evalUn (op : UnOp) (t : IntTy) (v : Val) : Res Val :=
   | .lnot => do let b ← truthy v; pure (boolVal (!b))
   | .neg => do let a ← intOf t v; arith t (-(t.toInt a))
   | .bnot => do let a ← intOf t v; pure (.int t (t.modulus - 1 - a))
+
+/-- Binary64 bits of the double nearest to `n`, ties to even. Used for 64-bit
+    integers only, so the exponent never overflows. -/
+def f64OfNat (n : Nat) : Nat :=
+  if n = 0 then 0
+  else
+    let k := n.log2
+    if k ≤ 52 then (1023 + k) * 2 ^ 52 + (n * 2 ^ (52 - k) - 2 ^ 52)
+    else
+      let d := 2 ^ (k - 52)
+      let q := n / d
+      let r := n % d
+      -- a carry out of the 53-bit significand moves into the exponent field
+      let q' := if 2 * r > d ∨ (2 * r = d ∧ q % 2 = 1) then q + 1 else q
+      (1023 + k) * 2 ^ 52 + (q' - 2 ^ 52)
+
+def f64OfInt (z : Int) : Nat :=
+  if z < 0 then 2 ^ 63 + f64OfNat z.natAbs else f64OfNat z.natAbs
+
+/-- Truncation toward zero; `none` for infinities and NaN. -/
+def f64Trunc (bits : Nat) : Option Int :=
+  let e := bits / 2 ^ 52 % 2048
+  let m := bits % 2 ^ 52
+  if e = 2047 then none
+  else
+    let a : Nat := if e < 1023 then 0
+      else if e < 1075 then (2 ^ 52 + m) / 2 ^ (1075 - e)
+      else (2 ^ 52 + m) * 2 ^ (e - 1075)
+    some (if bits / 2 ^ 63 % 2 = 1 then -(a : Int) else a)
+
+def castToF64 : Val → Res Val
+  | .int t n => .ok (.f64 (f64OfInt (t.toInt n)))
+  | _ => .ub
+
+def castF64ToInt (t : IntTy) : Val → Res Val
+  | .f64 b =>
+    match f64Trunc b with
+    | some z => if t.inRange z then .ok (.int t (t.wrap z)) else .ub
+    | none => .ub
+  | _ => .ub
 
 def evalCast (t : IntTy) : Val → Res Val
   | .int t' n =>
@@ -631,6 +677,12 @@ def evalExpr (p : Prog) : Nat → State → Expr → Res Val
       match va with
       | .f64 n => .ok (.int .u64 n)
       | _ => .ub
+    | .f64OfInt a => do
+      let va ← evalExpr p fuel s a
+      castToF64 va
+    | .f64ToInt t a => do
+      let va ← evalExpr p fuel s a
+      castF64ToInt t va
     | .call f args => do
       let vs ← evalArgs p fuel s args
       match p f with

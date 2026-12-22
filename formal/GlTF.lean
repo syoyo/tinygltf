@@ -7,6 +7,7 @@ import GlTF.DataUri
 import GlTF.Glb
 import GlTF.Json
 import GlTF.JsonTree
+import GlTF.FromJson
 import GlTF.JsonTreeLemmas
 import GlTF.F64Sticky
 import GlTF.Safety
@@ -68,3 +69,7 @@ import GlTF.C.Proofs.T2ResourcesReport
 import GlTF.C.Proofs.T2ValidateModel
 import GlTF.B64
 import GlTF.Tests
+import GlTF.C.Proofs.T5Num
+import GlTF.C.Proofs.T5Query
+import GlTF.C.Proofs.T5Lookup
+import GlTF.C.Proofs.T5Field

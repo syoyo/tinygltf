@@ -2230,6 +2230,37 @@ static int check_errors_without_stack(void) {
   return 1;
 }
 
+/* Integer-valued numbers up to the largest double below 2^64 are accepted as
+ * uint64 fields; 2^64 itself is not. */
+static int check_uint64_upper_bound(void) {
+  static const char *const head = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":";
+  static const char *const values[2] = {"18446744073709549568.0", "18446744073709551616.0"};
+  uint64_t got[2] = {0, 0};
+  int mismatch[2] = {0, 0};
+  int i;
+  for (i = 0; i < 2; ++i) {
+    char json[256];
+    tg3_model model;
+    tg3_error_stack errors;
+    uint32_t e;
+    sprintf(json, "%s%s}]}", head, values[i]);
+    tg3_error_stack_init(&errors);
+    (void)tg3_parse(&model, &errors, (const uint8_t *)json, strlen(json), NULL, 0, NULL);
+    for (e = 0; e < tg3_errors_count(&errors); ++e) {
+      if (tg3_errors_get(&errors, e)->code == TG3_ERR_JSON_TYPE_MISMATCH) mismatch[i] = 1;
+    }
+    if (model.buffers_count == 1) got[i] = model.buffers[0].byte_length;
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+  }
+  if (mismatch[0] || !mismatch[1] || got[0] != 18446744073709549568ULL) {
+    fprintf(stderr, "uint64 upper bound: mismatch %d/%d, got %llu\n", mismatch[0], mismatch[1],
+            (unsigned long long)got[0]);
+    return 0;
+  }
+  return 1;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1) {
     int i;
@@ -2332,6 +2363,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_errors_without_stack()) {
+    return 1;
+  }
+  if (!check_uint64_upper_bound()) {
     return 1;
   }
   if (!check_error_stack_reuse()) {

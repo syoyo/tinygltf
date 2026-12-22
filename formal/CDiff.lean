@@ -17,6 +17,7 @@ import GlTF.Glb
 import GlTF.B64
 import GlTF.Json
 import GlTF.JsonTree
+import GlTF.FromJson
 import GlTF.C.Semantics
 import GlTF.C.Gen
 
@@ -418,6 +419,72 @@ def runLine (line : String) : String :=
       | _ => none
     let r := callFunc Gen.prog fuel Gen.fid_tg3__str_eq_cstr [.ptr 0 0, .null] mem
     s!"{showInt r} | {if a = ([] : List UInt8) then 1 else 0}"
+  | ["num", kind, hex] =>
+    -- number narrowing on a `tg3json_value` holding the given 64-bit payload
+    let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
+    let isInt := kind = "i"
+    let blk := encodeLE 8 (if isInt then 2 else 3) ++ encodeLE 8 bits ++ List.replicate 8 0
+    let mem : Mem := fun b => if b = 0 then some blk
+      else if b = 1 then some (List.replicate 8 0) else none
+    let narrow (fid n : Nat) : String :=
+      match callFunc Gen.prog fuel fid [.ptr 0 0, .ptr 1 0] mem with
+      | .ok (some (.int _ 1), m') => s!"{(m' 1).map fun b => decodeLE (b.take n)}"
+      | .ok (some (.int _ 0), m') =>
+        if m' 1 = some (List.replicate 8 0) then "none" else "MODIFIED"
+      | .ok _ => "ERR"
+      | .ub => "UB"
+      | .timeout => "TIMEOUT"
+    let dbl := match callFunc Gen.prog fuel Gen.fid_tg3__json_number_to_double [.ptr 0 0] mem with
+      | .ok (some (.f64 d), _) => s!"{d}"
+      | _ => "UB"
+    let v : Json.Value := if isInt then .int (IntTy.i64.toInt bits)
+      else .real (Json.Binary64.ofBits bits)
+    let si := (FromJson.toInt32? v).map IntTy.i32.wrap
+    let su := FromJson.toUInt64? v
+    s!"{narrow Gen.fid_tg3__json_number_to_int32 4} {narrow Gen.fid_tg3__json_number_to_uint64 8} {dbl} | {si} {su} {(FromJson.toDouble v).toBits}"
+  | ["field", kind, req, hex] =>
+    -- parse the document, then read member "k" of it with a scalar field parser
+    let bs := parseHex hex
+    let m0 : Mem := fun b =>
+      if b = 0 then some bs
+      else if b = 2 then some (List.replicate 24 0)
+      else if b = 3 then some (List.replicate 8 0)
+      else if b = 4 then some (List.replicate 288 0)
+      else if b = 5 then some (List.replicate 8 0x11)
+      else if b = 6 then some [107, 0]
+      else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+      else if b = 4096 then some Gen.literals else none
+    let req := req == "1"
+    let (fid, w) := match kind with
+      | "i" => (Gen.fid_tg3__parse_int, 4)
+      | "u" => (Gen.fid_tg3__parse_uint64, 8)
+      | "d" => (Gen.fid_tg3__parse_double, 8)
+      | _ => (Gen.fid_tg3__parse_bool, 4)
+    let sentinel := decodeLE (List.replicate w 0x11)
+    let minic := match callFunc Gen.prog 5000000 Gen.fid_tg3json__parse_impl
+        [.ptr 0 0, .int IntTy.u64 bs.length, .int IntTy.u64 100000,
+         .int IntTy.u64 0, .int IntTy.u64 0, .int IntTy.u64 0,
+         .int IntTy.i32 0, .ptr 2 0, .ptr 3 0] m0 with
+      | .ok (some (.int _ 1), m1) =>
+        match callFunc Gen.prog fuel fid [.ptr 4 0, .ptr 2 0, .ptr 6 0, .ptr 5 0,
+            .int IntTy.i32 (if req then 1 else 0), .ptr 6 0] m1 with
+        | .ok (some (.int _ r), m2) =>
+          s!"{r} {decodeLE (docRead m2 4 284 4)} {decodeLE (docRead m2 5 0 w)}"
+        | .ub => "UB"
+        | _ => "ERR"
+      | _ => "NODOC"
+    let conv : Json.Value → Option Nat := match kind with
+      | "i" => fun v => (FromJson.toInt32? v).map IntTy.i32.wrap
+      | "u" => FromJson.toUInt64?
+      | "d" => fun v => (FromJson.toDouble? v).map Json.Binary64.toBits
+      | _ => fun v => (FromJson.toBool? v).map fun b => if b then 1 else 0
+    let spec := match Json.parseDocument false bs with
+      | none => "NODOC"
+      | some v => match FromJson.field conv v [107] req with
+        | .error => s!"0 1 {sentinel}"
+        | .absent => s!"1 0 {sentinel}"
+        | .value n => s!"1 0 {n}"
+    s!"{minic} | {spec}"
   | ["unit", hex] =>
     let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
     let r := callFunc Gen.prog fuel Gen.fid_tg3__unit_interval

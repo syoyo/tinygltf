@@ -8,6 +8,7 @@ semantics) against the real compiler, and the spec against both.
 
 Usage: python3 formal/tools/cdiff.py [--n N] [--seed S]
 """
+import math
 import concurrent.futures
 import os
 import random
@@ -124,6 +125,45 @@ def cases(rng, n):
         i64.append(t)
     for t in i64:
         out.append("i64span " + (t.encode("latin-1").hex() or "."))
+    # number narrowing: integers and doubles around every range and
+    # rounding boundary, then random ones
+    ints = [0, 1, -1]
+    for k in (31, 32, 52, 53, 54, 55, 62, 63):
+        for d in (-3, -2, -1, 0, 1, 2, 3):
+            ints += [2**k + d, -(2**k) + d]
+    ints += [2**62 + 2**9 * j + d for j in range(1, 6) for d in (-1, 0, 1)]
+    reals = [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 1.5, 5e-324, float("inf"), float("-inf"),
+             float("nan"), 1.7976931348623157e308]
+    for k in (31, 32, 52, 53, 63, 64):
+        for v in (2.0**k, 2.0**k - 1, 2.0**k + 1, 2.0**k - 0.5, 2.0**k + 0.5,
+                  math.nextafter(2.0**k, 0), math.nextafter(2.0**k, math.inf)):
+            reals += [v, -v]
+    for _ in range(n):
+        ints.append(rng.randint(-(2**63), 2**63 - 1) >> rng.randint(0, 62))
+        reals.append(rng.choice([1.0, -1.0]) * rng.randint(0, 2**53) * 2.0 ** rng.randint(-60, 14))
+        reals.append(struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))[0])
+    for v in ints:
+        if -(2**63) <= v < 2**63:
+            out.append(f"num i {v % 2**64:016x}")
+    for v in reals:
+        out.append("num r " + struct.pack(">d", v).hex())
+    # scalar field parsers: every kind of value under "k", missing and
+    # duplicated members, non-object documents
+    vals = ["null", "true", "false", '""', '"k"', "[]", "[1]", "{}", '{"k":1}', "0", "-0", "-0.0",
+            "1", "1.0", "1.5", "1e2", "-1", "2147483647", "2147483648", "-2147483648",
+            "-2147483649", "2147483647.0", "2147483648.0", "9223372036854775807",
+            "9223372036854775808", "18446744073709549568", "18446744073709549569",
+            "18446744073709551615", "18446744073709551616", "1e300", "5e-324"]
+    docs = [f'{{"k":{v}}}' for v in vals] + ["{}", "[]", "3", '{"kk":1,"":2,"K":3}',
+            '{"a":1,"k":2}', '{"k":1,"k":"x"}', '{"k":"x","k":1}', '{"":0,"k":7}']
+    for _ in range(n // 20):
+        ms = [f'"{rng.choice(["k", "", "kk", "a", "l"])}":{rng.choice(vals)}'
+              for _ in range(rng.randint(0, 5))]
+        docs.append("{" + ",".join(ms) + "}")
+    for d in docs:
+        for kind in "iudb":
+            for req in "01":
+                out.append(f"field {kind} {req} {d.encode().hex()}")
 
     # f64: fixed exact/edge vectors plus random long decimals.  The exact
     # midpoint of 1.0 and the next double, padded to 800 digits with a

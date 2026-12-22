@@ -159,6 +159,25 @@ FUNCTIONS = [
     "tg3json_parse_n_opts",
     "tg3json_parse_n",
     "tg3json_parse",
+    # T5: JSON value queries and number narrowing
+    "tg3__isfinite",
+    "tg3__json_is_number",
+    "tg3__json_number_to_int32",
+    "tg3__json_number_to_uint64",
+    "tg3__json_number_to_double",
+    "tg3__json_is_object",
+    "tg3__json_is_array",
+    "tg3json_array_size",
+    "tg3json_array_get",
+    "tg3json_object_get_n",
+    "tg3json_object_get",
+    "tg3__json_get",
+    # T5: field parsers
+    "tg3__json_has",
+    "tg3__parse_int",
+    "tg3__parse_uint64",
+    "tg3__parse_double",
+    "tg3__parse_bool",
 ]
 
 # External diagnostic functions: statement-level calls become MiniC `.sink`
@@ -395,6 +414,18 @@ class FnTranslator:
             if ck == "IntegralCast":
                 w, s = int_ty(ctype(n), n)
                 return f"(.cast {lean_intty(w, s)} {self.rvalue(inner)})"
+            if ck == "IntegralToFloating":
+                if strip_quals(ctype(n)) != "double":
+                    die("integer conversion to a non-double type", n)
+                int_ty(ctype(inner), inner)  # reject anything but integers
+                return f"(.f64OfInt {self.rvalue(inner)})"
+            if ck == "FloatingToIntegral":
+                if strip_quals(ctype(inner)) != "double":
+                    die("conversion from a non-double type", n)
+                if strip_quals(ctype(n)) == "_Bool":
+                    die("conversion to _Bool", n)
+                w, s = int_ty(ctype(n), n)
+                return f"(.f64ToInt {lean_intty(w, s)} {self.rvalue(inner)})"
             if ck in ("NoOp", "BitCast"):
                 return self.rvalue(inner)
             if ck == "NullToPointer":
@@ -657,6 +688,16 @@ class FnTranslator:
             a = self.stmt(inner[1])
             b = self.stmt(inner[2]) if n.get("hasElse") else ".skip"
             return f"(.ite {c} {a} {b})"
+        if k == "DoStmt":
+            # only the macro idiom `do { ... } while (0)`: one pass over the body
+            body, cond = n["inner"]
+            while cond["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+                cond = cond["inner"][0]
+            if cond["kind"] != "IntegerLiteral" or int(cond["value"]) != 0:
+                die("do-while loop other than do { ... } while (0)", n)
+            if exits_enclosing(body):
+                die("break/continue inside do { ... } while (0)", n)
+            return self.stmt(body)
         if k == "WhileStmt":
             c, body = n["inner"]
             return self.hoist(f"(.loop (.ite {self.rvalue(c)} {self.stmt(body)} .brk) .skip)")
@@ -882,6 +923,19 @@ class Layout:
                                    f"-I{ROOT}", "-o", exe, c])
             vals = subprocess.check_output([exe]).decode().split()
         self.results = dict(zip(self.queries, (int(v) for v in vals)))
+
+
+def exits_enclosing(n):
+    """Does `n` contain a break/continue that binds to a statement around it?"""
+    if not isinstance(n, dict):
+        return False
+    k = n.get("kind")
+    if k in ("BreakStmt", "ContinueStmt"):
+        return True
+    if k in ("ForStmt", "WhileStmt", "DoStmt"):
+        return False
+    # a switch binds `break` but not `continue`; reject both to stay simple
+    return any(exits_enclosing(x) for x in n.get("inner", []))
 
 
 def load_ast():

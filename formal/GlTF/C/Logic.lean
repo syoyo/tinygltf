@@ -151,6 +151,18 @@ theorem EvE.f64ToBits {a va n} (ha : EvE p s a va)
   exact ⟨K1 + 1, shift fun m hm => by
     simp only [evalExpr, h1 m (by omega), hva, Res.bind_eq, Res.bind_ok]⟩
 
+theorem EvE.f64OfInt {a va v} (ha : EvE p s a va) (hv : castToF64 va = .ok v) :
+    EvE p s (.f64OfInt a) v := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), Res.bind_eq, Res.bind_ok, hv]⟩
+
+theorem EvE.f64ToInt {t a va v} (ha : EvE p s a va) (hv : castF64ToInt t va = .ok v) :
+    EvE p s (.f64ToInt t a) v := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), Res.bind_eq, Res.bind_ok, hv]⟩
+
 theorem EvE.call {f args vs fn v s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
     (hlen : fn.params.length = vs.length)
     (hbody : ExS p ⟨frameLocals fn.params vs, s.mem, true⟩ fn.body (.ret (some v)) s') :

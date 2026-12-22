@@ -8141,6 +8141,16 @@ theorem mono_all (p : Prog) : ∀ n, MonoAt p n := by
           | int _ _ => simp at hrest
           | ptr _ _ => simp at hrest
           | null => simp at hrest
+        | f64OfInt a =>
+          simp only [evalExpr] at h ⊢
+          rcases res_bind_ok' h with ⟨va, hva, hrest⟩
+          rw [HE' s a va hva]
+          simpa only [res_ok_bind] using hrest
+        | f64ToInt t a =>
+          simp only [evalExpr] at h ⊢
+          rcases res_bind_ok' h with ⟨va, hva, hrest⟩
+          rw [HE' s a va hva]
+          simpa only [res_ok_bind] using hrest
         | call f args =>
           simp only [evalExpr] at h ⊢
           rcases res_bind_ok' h with ⟨vs, hvs, hrest⟩

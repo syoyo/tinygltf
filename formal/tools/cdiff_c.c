@@ -343,6 +343,55 @@ int main(void) {
             memcpy(&obits, &out, sizeof(obits));
             if (r) printf("R %016llx\n", (unsigned long long)obits);
             else printf("%s\n", obits == sentinel ? "0" : "0 MODIFIED");
+        } else if (strncmp(line, "num ", 4) == 0) {
+            /* num i|r HEX64: number narrowing on an INT or REAL value. */
+            unsigned long long bits = strtoull(line + 6, NULL, 16);
+            tg3json_value v;
+            int32_t i32 = 0;
+            uint64_t u64 = 0, dbits;
+            double dv;
+            memset(&v, 0, sizeof(v));
+            v.type = line[4] == 'i' ? TG3JSON_INT : TG3JSON_REAL;
+            memcpy(&v.u, &bits, sizeof(bits));
+            if (tg3__json_number_to_int32(&v, &i32)) printf("(some %lu) ", (unsigned long)(uint32_t)i32);
+            else printf("%s ", i32 ? "MODIFIED" : "none");
+            if (tg3__json_number_to_uint64(&v, &u64)) printf("(some %llu) ", (unsigned long long)u64);
+            else printf("%s ", u64 ? "MODIFIED" : "none");
+            dv = tg3__json_number_to_double(&v);
+            memcpy(&dbits, &dv, sizeof(dbits));
+            printf("%llu\n", (unsigned long long)dbits);
+        } else if (strncmp(line, "field ", 6) == 0) {
+            /* field KIND REQ HEX: parse the document, then read member "k". */
+            static char d[1 << 15];
+            const char *hex = line + 10;
+            size_t len = strlen(hex) / 2, i;
+            char kind = line[6];
+            int req = line[8] == '1', r, small = kind == 'i' || kind == 'b';
+            tg3json_value v;
+            tg3json_parse_options opt;
+            const char *errpos = NULL;
+            tg3__parse_ctx ctx;
+            tg3_error_stack es;
+            union { int32_t i; uint64_t u; double d; } out;
+            if (len > sizeof(d)) { puts("TOOBIG"); continue; }
+            for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            memset(&v, 0, sizeof(v));
+            memset(&opt, 0, sizeof(opt));
+            opt.depth_limit = 100000;
+            if (!tg3json_parse_n_opts(d, len, &opt, &v, &errpos)) { puts("NODOC"); continue; }
+            memset(&ctx, 0, sizeof(ctx));
+            memset(&out, 0x11, sizeof(out));
+            tg3_error_stack_init(&es);
+            ctx.errors = &es;
+            r = kind == 'i' ? tg3__parse_int(&ctx, &v, "k", &out.i, req, "/p")
+              : kind == 'u' ? tg3__parse_uint64(&ctx, &v, "k", &out.u, req, "/p")
+              : kind == 'd' ? tg3__parse_double(&ctx, &v, "k", &out.d, req, "/p")
+                            : tg3__parse_bool(&ctx, &v, "k", &out.i, req, "/p");
+            if ((es.count != 0) != (ctx.has_error != 0)) puts("BADSTACK");
+            else if (small) printf("%d %d %lu\n", r, ctx.has_error, (unsigned long)(uint32_t)out.i);
+            else printf("%d %d %llu\n", r, ctx.has_error, (unsigned long long)out.u);
+            tg3_error_stack_free(&es);
+            tg3json_value_free(&v);
         } else if (strncmp(line, "unit ", 5) == 0) {
             unsigned long long bits = strtoull(line + 5, NULL, 16);
             double v;

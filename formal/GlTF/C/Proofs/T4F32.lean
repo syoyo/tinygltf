@@ -209,7 +209,7 @@ private theorem f32WidenBits_lt (b : Nat) : f32WidenBits b < 2 ^ 64 := by
     · omega
 
 
-private theorem ratFloorParts_pow2_neg (N k : Nat) :
+theorem ratFloorParts_pow2_neg (N k : Nat) :
     (ratFloorParts ((N : Rat) * pow2 (-(k : Int)))).1 = N / 2 ^ k ∧
     ((ratFloorParts ((N : Rat) * pow2 (-(k : Int)))).2.1 : Rat) /
         ((ratFloorParts ((N : Rat) * pow2 (-(k : Int)))).2.2 : Rat) =
