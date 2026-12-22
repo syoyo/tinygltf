@@ -283,21 +283,37 @@ def strEqCmpExpr : Expr :=
     (.const (.int IntTy.i32 1))
     (.const (.int IntTy.i32 0))
 
-theorem ev_strCmp (loc : Locals) (m : Mem) (ro : Bool) (da db : Nat)
+/-- Where an array lives: a block and the offset of its first element. An empty
+array may use any live block, since its pointer field is never followed. -/
+structure Loc where
+  b : Nat
+  o : Nat
+
+/-- The location fits the packed pointer representation. -/
+def Loc.Ok (l : Loc) : Prop := l.b < 4294967296 ∧ l.o < 4294967295
+
+theorem Loc.pack_lt {l : Loc} (h : l.Ok) : ptrPack (.ptr l.b l.o) < 256 ^ 8 := by
+  have h256 : (256 : Nat) ^ 8 = 18446744073709551616 := by decide
+  rw [h256]
+  obtain ⟨h1, h2⟩ := h
+  change 1 + l.b * 4294967296 + l.o < 18446744073709551616
+  omega
+
+theorem ev_strCmp (loc : Locals) (m : Mem) (ro : Bool) (da db : Loc)
     (adblk bdblk : Block) (x y : Bytes)
-    (hda_blk : m da = some adblk) (hdb_blk : m db = some bdblk)
-    (hx_le : x.length ≤ adblk.length) (hy_le : y.length ≤ bdblk.length)
-    (hx_take : List.take x.length adblk = x) (hy_take : List.take y.length bdblk = y)
+    (hda_blk : m da.b = some adblk) (hdb_blk : m db.b = some bdblk)
+    (hx_le : da.o + x.length ≤ adblk.length) (hy_le : db.o + y.length ≤ bdblk.length)
+    (hx_take : (adblk.drop da.o).take x.length = x) (hy_take : (bdblk.drop db.o).take y.length = y)
     (hxy : x.length = y.length)
-    (hdata_a : EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var 0) 0)) (.ptr da 0))
-    (hdata_b : EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var 1) 0)) (.ptr db 0))
+    (hdata_a : EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var 0) 0)) (.ptr da.b da.o))
+    (hdata_b : EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var 1) 0)) (.ptr db.b db.o))
     (hlen64 : EvE Gen.prog ⟨loc, m, ro⟩
       (.cast IntTy.u64 (.load (Ty.int IntTy.u32) (.field (.var 0) 8)))
       (.int IntTy.u64 x.length)) :
     EvE Gen.prog ⟨loc, m, ro⟩ strEqCmpExpr
       (.int IntTy.i32 (if x = y then 1 else 0)) := by
   obtain ⟨v, hmc, hv32⟩ := memcmpAt_result_lt
-    (m := m) (ba := da) (bb := db) (oa := 0) (ob := 0) (n := x.length)
+    (m := m) (ba := da.b) (bb := db.b) (oa := da.o) (ob := db.o) (n := x.length)
     hda_blk hdb_blk (by omega) (by omega)
   have hcmp : EvE Gen.prog ⟨loc, m, ro⟩
       (.memcmp (.load .ptr (.field (.var 0) 0))
@@ -315,12 +331,8 @@ theorem ev_strCmp (loc : Locals) (m : Mem) (ro : Bool) (da db : Nat)
     EvE.bin hcmp (EvE.const _) (evalBin_eq_i32_zero v hv32)
   have hveq : (v = 0) ↔ x = y := by
     have hm := memcmpAt_zero_iff hda_blk hdb_blk (by omega) (by omega) hmc
-    have hL : (adblk.drop 0).take x.length = x := by
-      rw [List.drop_zero]; exact hx_take
-    have hR : (bdblk.drop 0).take x.length = y := by
-      rw [List.drop_zero, hxy]
-      exact hy_take
-    rw [hm, hL, hR]
+    have hR : (bdblk.drop db.o).take x.length = y := by rw [hxy]; exact hy_take
+    rw [hm, hx_take, hR]
   show EvE Gen.prog ⟨loc, m, ro⟩
     (.cond (.bin .eq (some IntTy.i32)
         (.memcmp (.load .ptr (.field (.var 0) 0))
@@ -489,8 +501,9 @@ theorem str_eq_body_rest (loc : Locals) (m : Mem) (ro : Bool) (pa pb da db : Nat
     have hdata_a := ev_str_data_ptr loc m ro pa ablk da 0 h0 hma hab hda hda_lt
     have hdata_b := ev_str_data_ptr loc m ro pb bblk db 1 h1 hmb hbb hdb hdb_lt
     have hlen64 := ev_str_len64 loc m ro pa ablk x h0 hma hab hxlen halen
-    have hcond := ev_strCmp loc m ro da db adblk bdblk x y hda_blk hdb_blk
-      hx_le hy_le hx_take hy_take hxy hdata_a hdata_b hlen64
+    have hcond := ev_strCmp loc m ro ⟨da, 0⟩ ⟨db, 0⟩ adblk bdblk x y hda_blk hdb_blk
+      (by simpa using hx_le) (by simpa using hy_le) (by simpa using hx_take)
+      (by simpa using hy_take) hxy hdata_a hdata_b hlen64
     exact ExS.seq hskip2 (ExS.ret hcond)
 
 theorem str_eq_correct (loc : Locals) (m : Mem) (ro : Bool) (pa pb da db : Nat)

@@ -23,72 +23,72 @@ structure ModelLayout (m : Mem) (mp mq : Nat) (mblk : Block) (mo : Model) where
   hBVR : BVArrayAt m spec.bvbase spec.bvblk mo.bufferViews
   hAccR : AccArrayAt m spec.accbase spec.accblk mo.accessors
   -- index layouts
-  meshAbase : Nat → Nat → Nat
+  meshAbase : Nat → Nat → Loc
   meshAblk : Nat → Nat → Block
-  meshTbase : Nat → Nat → Nat
+  meshTbase : Nat → Nat → Loc
   meshTblk : Nat → Nat → Block
-  meshCbase : Nat → Nat → Nat
+  meshCbase : Nat → Nat → Loc
   meshCblk : Nat → Nat → Block
-  meshTpbase : Nat → Nat → Nat → Nat
+  meshTpbase : Nat → Nat → Nat → Loc
   meshTpblk : Nat → Nat → Nat → Block
   hMeshIdx : MeshIdxArrayAt m spec.meshbase spec.meshblk mo.meshes
     spec.pbase spec.pblk meshAbase meshAblk meshTbase meshTblk meshCbase meshCblk
     meshTpbase meshTpblk
-  matLbase : Nat → Nat
+  matLbase : Nat → Loc
   matLblk : Nat → Block
   hMatIdx : MaterialIdxArrayAt m spec.matbase spec.matblk mo.materials matLbase matLblk
-  jbase : Nat → Nat
+  jbase : Nat → Loc
   jblk : Nat → Block
   hSkinIdx : SkinIdxArrayAt m spec.skbase spec.skblk mo.skins jbase jblk
   hAnimIdx : AnimationIdxArrayAt m spec.anbase spec.anblk mo.animations
     spec.cbase spec.cblk spec.sbase spec.sblk
   -- nodes
-  nbase : Nat
+  nbase : Loc
   nblk : Block
-  ncbase : Nat → Nat
+  ncbase : Nat → Loc
   ncblk : Nat → Block
-  nlbase : Nat → Nat
+  nlbase : Nat → Loc
   nlblk : Nat → Block
-  hpNode : List.take 8 (List.drop (mq + 104) mblk) = encodeLE 8 (ptrPack (.ptr nbase 0))
-  bNode : nbase < 4294967296
+  hpNode : 0 < mo.nodes.length → List.take 8 (List.drop (mq + 104) mblk) = encodeLE 8 (ptrPack (.ptr nbase.b nbase.o))
+  bNode : nbase.Ok
   hNode : NodeIdxArrayAt m nbase nblk mo.nodes ncbase ncblk nlbase nlblk
   -- textures
-  texbase : Nat
+  texbase : Loc
   texblk : Block
-  hpTex : List.take 8 (List.drop (mq + 120) mblk) = encodeLE 8 (ptrPack (.ptr texbase 0))
-  bTex : texbase < 4294967296
+  hpTex : 0 < mo.textures.length → List.take 8 (List.drop (mq + 120) mblk) = encodeLE 8 (ptrPack (.ptr texbase.b texbase.o))
+  bTex : texbase.Ok
   hTex : TextureIdxArrayAt m texbase texblk mo.textures
   -- images
-  imgbase : Nat
+  imgbase : Loc
   imgblk : Block
-  hpImg : List.take 8 (List.drop (mq + 136) mblk) = encodeLE 8 (ptrPack (.ptr imgbase 0))
-  bImg : imgbase < 4294967296
+  hpImg : 0 < mo.images.length → List.take 8 (List.drop (mq + 136) mblk) = encodeLE 8 (ptrPack (.ptr imgbase.b imgbase.o))
+  bImg : imgbase.Ok
   hImg : I32FieldArrayAt m imgbase imgblk 176 56 (mo.images.map (fun im => im.bufferView))
   -- scenes
-  scbase : Nat
+  scbase : Loc
   scblk : Block
-  snbase : Nat → Nat
+  snbase : Nat → Loc
   snblk : Nat → Block
-  sebase : Nat → Nat
+  sebase : Nat → Loc
   seblk : Nat → Block
-  hpScene : List.take 8 (List.drop (mq + 200) mblk) = encodeLE 8 (ptrPack (.ptr scbase 0))
-  bScene : scbase < 4294967296
+  hpScene : 0 < mo.scenes.length → List.take 8 (List.drop (mq + 200) mblk) = encodeLE 8 (ptrPack (.ptr scbase.b scbase.o))
+  bScene : scbase.Ok
   hScene : SceneIdxArrayAt m scbase scblk mo.scenes snbase snblk sebase seblk
   -- audio sources / emitters / thumbnails
-  asbase : Nat
+  asbase : Loc
   asblk : Block
-  hpAS : List.take 8 (List.drop (mq + 248) mblk) = encodeLE 8 (ptrPack (.ptr asbase 0))
-  bAS : asbase < 4294967296
+  hpAS : 0 < mo.audioSources.length → List.take 8 (List.drop (mq + 248) mblk) = encodeLE 8 (ptrPack (.ptr asbase.b asbase.o))
+  bAS : asbase.Ok
   hAS : I32FieldArrayAt m asbase asblk 128 32 (mo.audioSources.map (fun a => a.bufferView))
-  aebase : Nat
+  aebase : Loc
   aeblk : Block
-  hpAE : List.take 8 (List.drop (mq + 232) mblk) = encodeLE 8 (ptrPack (.ptr aebase 0))
-  bAE : aebase < 4294967296
+  hpAE : 0 < mo.audioEmitters.length → List.take 8 (List.drop (mq + 232) mblk) = encodeLE 8 (ptrPack (.ptr aebase.b aebase.o))
+  bAE : aebase.Ok
   hAE : I32FieldArrayAt m aebase aeblk 264 184 (mo.audioEmitters.map (fun e => e.source))
-  thbase : Nat
+  thbase : Loc
   thblk : Block
-  hpTh : List.take 8 (List.drop (mq + 280) mblk) = encodeLE 8 (ptrPack (.ptr thbase 0))
-  bTh : thbase < 4294967296
+  hpTh : 0 < mo.thumbnails.length → List.take 8 (List.drop (mq + 280) mblk) = encodeLE 8 (ptrPack (.ptr thbase.b thbase.o))
+  bTh : thbase.Ok
   hTh : I32FieldArrayAt m thbase thblk 4 0 mo.thumbnails
   -- remaining model counts / lengths
   hcNode : List.take 4 (List.drop (mq + 112) mblk) = encodeLE 4 mo.nodes.length

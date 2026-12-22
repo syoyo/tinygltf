@@ -89,15 +89,15 @@ theorem evField3Load (loc : Locals) (m : Mem) (ro : Bool) (i bf q : Nat) (blk : 
 
 theorem evLoadPtrQ (loc : Locals) (m : Mem) (ro : Bool) (i bf q : Nat) (blk : Block)
     (hp : loc i = some (.ptr bf q)) (hm : m bf = some blk)
-    (o pb : Nat) (hq : q + o + 8 ≤ blk.length) (hpb : pb < 4294967296)
-    (he : List.take 8 (List.drop (q + o) blk) = encodeLE 8 (ptrPack (.ptr pb 0))) :
+    (o : Nat) (pb : Loc) (hq : q + o + 8 ≤ blk.length) (hpb : pb.Ok)
+    (he : List.take 8 (List.drop (q + o) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o))) :
     EvE Gen.prog ⟨loc, m, ro⟩
-      (.load .ptr (.field (.var i) o)) (.ptr pb 0) := by
+      (.load .ptr (.field (.var i) o)) (.ptr pb.b pb.o) := by
   have hf := evFieldPtr loc m ro i bf q blk hp hm o (by omega)
-  have hpval : ptrPack (.ptr pb 0) < 256 ^ 8 := ptrPack_lt pb hpb
-  have hload : load m .ptr (.ptr bf (q + o)) = .ok (.ptr pb 0) := by
-    have h := load_ptr_of_block m bf blk (q + o) (ptrPack (.ptr pb 0)) hm (by omega) hpval he
-    rw [ptrUnpack_pack pb 0 hpb (by decide)] at h
+  have hpval : ptrPack (.ptr pb.b pb.o) < 256 ^ 8 := Loc.pack_lt hpb
+  have hload : load m .ptr (.ptr bf (q + o)) = .ok (.ptr pb.b pb.o) := by
+    have h := load_ptr_of_block m bf blk (q + o) (ptrPack (.ptr pb.b pb.o)) hm (by omega) hpval he
+    rw [ptrUnpack_pack pb.b pb.o hpb.1 (by have := hpb.2; omega)] at h
     exact h
   exact EvE.load hf hload
 
@@ -438,13 +438,13 @@ theorem getIdx?_eq_some_of_lt {α : Type} (l : List α) (ix : Int32)
   rw [getIdx?_eq_getElem?_of_nonneg l ix hge]
   exact List.getElem?_eq_getElem hlt
 
-structure BufArrayAt (m : Mem) (base : Nat) (blk : Block) (bs : List Buffer) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < bs.length), i * 128 + 40 ≤ blk.length
+structure BufArrayAt (m : Mem) (base : Loc) (blk : Block) (bs : List Buffer) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < bs.length), base.o + i * 128 + 40 ≤ blk.length
   hbyte : ∀ i (hi : i < bs.length),
-    List.take 8 (List.drop (i * 128 + 16) blk) = encodeLE 8 (bs[i].byteLength.toNat)
+    List.take 8 (List.drop (base.o + i * 128 + 16) blk) = encodeLE 8 (bs[i].byteLength.toNat)
   hdata : ∀ i (hi : i < bs.length),
-    List.take 8 (List.drop (i * 128 + 32) blk) = encodeLE 8 (bs[i].dataCount.toNat)
+    List.take 8 (List.drop (base.o + i * 128 + 32) blk) = encodeLE 8 (bs[i].dataCount.toNat)
 
 theorem evIndexPtrSignedExpr (loc : Locals) (m : Mem) (ro : Bool) (bf q : Nat) (blk : Block)
     (base idxE : Expr) (off : Nat) (v : Nat) (stride : Nat)
@@ -474,12 +474,12 @@ theorem evIndexPtrSignedExpr (loc : Locals) (m : Mem) (ro : Bool) (bf q : Nat) (
 
 theorem buffer_view_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     (mp mq : Nat) (mblk : Block) (bvbp bvq : Nat) (bvblk : Block)
-    (mo : Model) (bv : BufferView) (bbase : Nat) (bblk : Block)
+    (mo : Model) (bv : BufferView) (bbase : Loc) (bblk : Block)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 52 ≤ mblk.length)
-    (hbptr : List.take 8 (List.drop (mq + 40) mblk) =
-      encodeLE 8 (ptrPack (.ptr bbase 0)))
-    (hbbase : bbase < 4294967296)
+    (hbptr : 0 < mo.buffers.length → List.take 8 (List.drop (mq + 40) mblk) =
+      encodeLE 8 (ptrPack (.ptr bbase.b bbase.o)))
+    (hbbase : bbase.Ok)
     (hbcount : List.take 4 (List.drop (mq + 48) mblk) =
       encodeLE 4 mo.buffers.length)
     (hblen : mo.buffers.length < 4294967296)
@@ -632,41 +632,41 @@ theorem buffer_view_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
         .normal ⟨loc, m, ro⟩ :=
       ExS.ite (bc := false) hcondE htruth ExS.skip
     have hbase : EvE Gen.prog ⟨loc, m, ro⟩
-        (.load .ptr (.field (.var 0) 40)) (.ptr bbase 0) :=
-      evLoadPtrQ loc m ro 0 mp mq mblk h0 hm 40 bbase (by omega) hbbase hbptr
-    have hbd0 : m bbase = some bblk := hbufs.hm
+        (.load .ptr (.field (.var 0) 40)) (.ptr bbase.b bbase.o) :=
+      evLoadPtrQ loc m ro 0 mp mq mblk h0 hm 40 bbase (by omega) hbbase (hbptr (by omega))
+    have hbd0 : m bbase.b = some bblk := hbufs.hm
     have hset2val : EvE Gen.prog ⟨loc, m, ro⟩
         (.index (.load .ptr (.field (.var 0) 40))
           (.load (.int IntTy.i32) (.field (.var 1) 16)) 128)
-        (.ptr bbase (iw * 128)) := by
+        (.ptr bbase.b (bbase.o + iw * 128)) := by
       have hval : IntTy.toInt IntTy.i32 (GlTF.wrap32 ix) = (iw : Int)
           := by
         rw [toInt_i32_wrap32']
         have : (ix.toInt.toNat : Int) = ix.toInt := Int.toNat_of_nonneg hnn
         rw [hiw]; exact this.symm
-      have htmp := evIndexPtrSignedExpr loc m ro bbase 0 bblk
+      have htmp := evIndexPtrSignedExpr loc m ro bbase.b bbase.o bblk
         (.load .ptr (.field (.var 0) 40))
         (.load (.int IntTy.i32) (.field (.var 1) 16))
         iw (GlTF.wrap32 ix) 128 hbase hbvLoad (t3_w32 ix) hval (by
           have := hbufs.hbnd iw hilt; omega) hbd0
       simpa using htmp
-    let loc2 : Locals := loc.upd 2 (.ptr bbase (iw * 128))
+    let loc2 : Locals := loc.upd 2 (.ptr bbase.b (bbase.o + iw * 128))
     have hset2 : ExS Gen.prog ⟨loc, m, ro⟩
         (.set 2 (.index (.load .ptr (.field (.var 0) 40))
           (.load (.int IntTy.i32) (.field (.var 1) 16)) 128)) .normal
         ⟨loc2, m, ro⟩ :=
-      ExS.set (v := .ptr bbase (iw * 128)) hset2val
-    have hloc2_2 : loc2 2 = some (.ptr bbase (iw * 128)) := Locals.upd_same loc 2 _
+      ExS.set (v := .ptr bbase.b (bbase.o + iw * 128)) hset2val
+    have hloc2_2 : loc2 2 = some (.ptr bbase.b (bbase.o + iw * 128)) := Locals.upd_same loc 2 _
     have hblLoad : EvE Gen.prog ⟨loc2, m, ro⟩
         (.load (.int IntTy.u64) (.field (.var 2) 16))
         (.int IntTy.u64 b.byteLength.toNat) :=
-      evFieldU64 loc2 m ro 2 bbase (iw * 128) bblk hloc2_2 hbd0 16
+      evFieldU64 loc2 m ro 2 bbase.b (bbase.o + iw * 128) bblk hloc2_2 hbd0 16
         b.byteLength.toNat (by have := hbufs.hbnd iw hilt; omega)
         (u64_toNat_lt _) (by simpa [b] using hbufs.hbyte iw hilt)
     have hdcLoad : EvE Gen.prog ⟨loc2, m, ro⟩
         (.load (.int IntTy.u64) (.field (.field (.var 2) 24) 8))
         (.int IntTy.u64 b.dataCount.toNat) :=
-      evField2Load loc2 m ro 2 bbase (iw * 128) bblk hloc2_2 hbd0 24 8
+      evField2Load loc2 m ro 2 bbase.b (bbase.o + iw * 128) bblk hloc2_2 hbd0 24 8
         IntTy.u64 8 b.dataCount.toNat rfl
         (by have := hbufs.hbnd iw hilt; omega)
         (u64_toNat_lt _) (by simpa [b, Nat.add_assoc] using hbufs.hdata iw hilt)
@@ -705,8 +705,8 @@ theorem buffer_view_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     have hloc23_1 : loc23 1 = some (.ptr bvbp bvq) := by
       show (loc2.upd 3 (.int IntTy.u64 capNat)) 1 = _
       rw [show (loc2.upd 3 (.int IntTy.u64 capNat)) 1 = loc2 1 from by simp [Locals.upd]]
-      show (loc.upd 2 (.ptr bbase (iw * 128))) 1 = _
-      rw [show (loc.upd 2 (.ptr bbase (iw * 128))) 1 = loc 1 from by simp [Locals.upd]]
+      show (loc.upd 2 (.ptr bbase.b (bbase.o + iw * 128))) 1 = _
+      rw [show (loc.upd 2 (.ptr bbase.b (bbase.o + iw * 128))) 1 = loc 1 from by simp [Locals.upd]]
       exact h1
     have hloc23_3 : loc23 3 = some (.int IntTy.u64 capNat) := Locals.upd_same loc2 3 _
     have hboLoad : EvE Gen.prog ⟨loc23, m, ro⟩
@@ -992,17 +992,17 @@ theorem exsCallNumComponentsDst (loc : Locals) (m : Mem) (ro : Bool) (d i : Nat)
       rw [← hval]
       exact hbody)
 
-structure BVArrayAt (m : Mem) (base : Nat) (blk : Block) (bvs : List BufferView) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < bvs.length), i * 128 + 44 ≤ blk.length
+structure BVArrayAt (m : Mem) (base : Loc) (blk : Block) (bvs : List BufferView) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < bvs.length), base.o + i * 128 + 44 ≤ blk.length
   hbuf : ∀ i (hi : i < bvs.length),
-    List.take 4 (List.drop (i * 128 + 16) blk) = encodeLE 4 (GlTF.wrap32 bvs[i].buffer)
+    List.take 4 (List.drop (base.o + i * 128 + 16) blk) = encodeLE 4 (GlTF.wrap32 bvs[i].buffer)
   hoff : ∀ i (hi : i < bvs.length),
-    List.take 8 (List.drop (i * 128 + 24) blk) = encodeLE 8 bvs[i].byteOffset.toNat
+    List.take 8 (List.drop (base.o + i * 128 + 24) blk) = encodeLE 8 bvs[i].byteOffset.toNat
   hlen : ∀ i (hi : i < bvs.length),
-    List.take 8 (List.drop (i * 128 + 32) blk) = encodeLE 8 bvs[i].byteLength.toNat
+    List.take 8 (List.drop (base.o + i * 128 + 32) blk) = encodeLE 8 bvs[i].byteLength.toNat
   hstride : ∀ i (hi : i < bvs.length),
-    List.take 4 (List.drop (i * 128 + 40) blk) = encodeLE 4 bvs[i].byteStride.toNat
+    List.take 4 (List.drop (base.o + i * 128 + 40) blk) = encodeLE 4 bvs[i].byteStride.toNat
 
 
 def i32ToU64 (x : Int32) : Nat := IntTy.wrap IntTy.u64 x.toInt
@@ -2276,13 +2276,13 @@ theorem evCallSpanOk (loc : Locals) (m : Mem) (ro : Bool)
 
 
 theorem accessor_bv_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
     (ap aq : Nat) (ablk : Block) (mo : Model) (a : Accessor) (cs nc : Int32)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hbvlen : mo.bufferViews.length < 4294967296)
@@ -2392,30 +2392,30 @@ theorem accessor_bv_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     have hbvget : mo.bufferViews[ix.toInt.toNat]'hltIdx = bv := by
       congr 1; omega
     have hbase : EvE Gen.prog ⟨loc, m, ro⟩
-        (.load .ptr (.field (.var 0) 56)) (.ptr bvbase 0) :=
-      evLoadPtrQ loc m ro 0 mp mq mblk h0 hm 56 bvbase (by omega) hbvbase hbvptr
-    have hbvblk : m bvbase = some bvblk := hbvs.hm
+        (.load .ptr (.field (.var 0) 56)) (.ptr bvbase.b bvbase.o) :=
+      evLoadPtrQ loc m ro 0 mp mq mblk h0 hm 56 bvbase (by omega) hbvbase (hbvptr (by omega))
+    have hbvblk : m bvbase.b = some bvblk := hbvs.hm
     have hset5val : EvE Gen.prog ⟨loc, m, ro⟩
         (.index (.load .ptr (.field (.var 0) 56))
           (.load (.int IntTy.i32) (.field (.var 1) 16)) 128)
-        (.ptr bvbase (iw * 128)) := by
+        (.ptr bvbase.b (bvbase.o + iw * 128)) := by
       have hval : IntTy.toInt IntTy.i32 iw = (iw : Int) := by
         rw [toInt_i32_wrap32']
         have : (ix.toInt.toNat : Int) = ix.toInt := Int.toNat_of_nonneg hnn
         rw [hiw]; exact this.symm
-      have htmp := evIndexPtrSignedExpr loc m ro bvbase 0 bvblk
+      have htmp := evIndexPtrSignedExpr loc m ro bvbase.b bvbase.o bvblk
         (.load .ptr (.field (.var 0) 56))
         (.load (.int IntTy.i32) (.field (.var 1) 16))
         iw iw 128 hbase hbvLoad (t3_w32 ix) hval
         (by have := hbvs.hbnd iw hilt; omega) hbvblk
       simpa using htmp
-    let l5 : Locals := loc.upd 5 (.ptr bvbase (iw * 128))
+    let l5 : Locals := loc.upd 5 (.ptr bvbase.b (bvbase.o + iw * 128))
     have hset5 : ExS Gen.prog ⟨loc, m, ro⟩
         (.set 5 (.index (.load .ptr (.field (.var 0) 56))
           (.load (.int IntTy.i32) (.field (.var 1) 16)) 128)) .normal
         ⟨l5, m, ro⟩ :=
-      ExS.set (v := .ptr bvbase (iw * 128)) hset5val
-    have hl5_5 : l5 5 = some (.ptr bvbase (iw * 128)) := Locals.upd_same loc 5 _
+      ExS.set (v := .ptr bvbase.b (bvbase.o + iw * 128)) hset5val
+    have hl5_5 : l5 5 = some (.ptr bvbase.b (bvbase.o + iw * 128)) := Locals.upd_same loc 5 _
     have hl5_0 : l5 0 = some (.ptr mp mq) := by simp [l5, Locals.upd, h0]
     have hl5_1 : l5 1 = some (.ptr ap aq) := by simp [l5, Locals.upd, h1]
     have hl5_2 : l5 2 = some (.int IntTy.i32 (GlTF.wrap32 cs)) := by simp [l5, Locals.upd, h2]
@@ -2448,12 +2448,12 @@ theorem accessor_bv_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     have hl4_0 : l4 0 = some (.ptr mp mq) := by simp [l4, Locals.upd, hl5_0]
     have hl4_1 : l4 1 = some (.ptr ap aq) := by simp [l4, Locals.upd, hl5_1]
     have hl4_4 : l4 4 = some (.int IntTy.u64 elem) := by simp [l4, Locals.upd]
-    have hl4_5 : l4 5 = some (.ptr bvbase (iw * 128)) := by simp [l4, Locals.upd, hl5_5]
+    have hl4_5 : l4 5 = some (.ptr bvbase.b (bvbase.o + iw * 128)) := by simp [l4, Locals.upd, hl5_5]
     let s : Nat := bv.byteStride.toNat
     have hs32 : s < 4294967296 := by simpa [s] using bv.byteStride.toNat_lt
     have hstrideLoad : EvE Gen.prog ⟨l4, m, ro⟩
         (.load (.int IntTy.u32) (.field (.var 5) 40)) (.int IntTy.u32 s) :=
-      evFieldU32 l4 m ro 5 bvbase (iw * 128) bvblk hl4_5 hbvblk 40 s
+      evFieldU32 l4 m ro 5 bvbase.b (bvbase.o + iw * 128) bvblk hl4_5 hbvblk 40 s
         (by have := hbvs.hbnd iw hilt; omega) hs32
         (by simpa [s, bv] using hbvs.hstride iw hilt)
     let strideVal : Nat := if s != 0 then s else elem
@@ -2491,7 +2491,7 @@ theorem accessor_bv_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     have hl6_0 : l6 0 = some (.ptr mp mq) := by simp [l6, Locals.upd, hl4_0]
     have hl6_1 : l6 1 = some (.ptr ap aq) := by simp [l6, Locals.upd, hl4_1]
     have hl6_4 : l6 4 = some (.int IntTy.u64 elem) := by simp [l6, Locals.upd, hl4_4]
-    have hl6_5 : l6 5 = some (.ptr bvbase (iw * 128)) := by simp [l6, Locals.upd, hl4_5]
+    have hl6_5 : l6 5 = some (.ptr bvbase.b (bvbase.o + iw * 128)) := by simp [l6, Locals.upd, hl4_5]
     have hl6_6 : l6 6 = some (.int IntTy.u64 strideVal) := by simp [l6, Locals.upd]
     have hstrideValLt : strideVal < 18446744073709551616 := by
       unfold strideVal
@@ -2511,7 +2511,7 @@ theorem accessor_bv_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     have hbvLenL : EvE Gen.prog ⟨l6, m, ro⟩
         (.load (.int IntTy.u64) (.field (.var 5) 32))
         (.int IntTy.u64 bv.byteLength.toNat) :=
-      evFieldU64 l6 m ro 5 bvbase (iw * 128) bvblk hl6_5 hbvblk 32
+      evFieldU64 l6 m ro 5 bvbase.b (bvbase.o + iw * 128) bvblk hl6_5 hbvblk 32
         bv.byteLength.toNat (by have := hbvs.hbnd iw hilt; omega)
         (u64_toNat_lt _) (by simpa [bv] using hbvs.hlen iw hilt)
     have helemVar : EvE Gen.prog ⟨l6, m, ro⟩ (.var 4)
@@ -2955,13 +2955,13 @@ theorem accessorSparseSpec_eq (mo : Model) (a : Accessor) (elem : Nat)
 
 
 theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
     (ap aq : Nat) (ablk : Block) (mo : Model) (a : Accessor) (elem : Nat)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hbvlen : mo.bufferViews.length < 4294967296)
@@ -3046,13 +3046,11 @@ theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
     match GlTF.getIdx? mo.bufferViews a.sparse.values.bufferView with
     | none => true
     | some bv => sparseValuesSpec nVal elem a.sparse.values.byteOffset.toNat bv.byteLength.toNat
-  have hvalPtr : EvE Gen.prog ⟨loc, m, ro⟩ modelBvPtr (.ptr bvbase 0) :=
-    evLoadPtrQ loc m ro 0 mp mq mblk h0 hm 56 bvbase (by omega) hbvbase hbvptr
   have hvalCount : EvE Gen.prog ⟨loc, m, ro⟩ modelBvCount
       (.int IntTy.u32 mo.bufferViews.length) :=
     evFieldU32 loc m ro 0 mp mq mblk h0 hm 64 mo.bufferViews.length
       (by omega) hbvlen hbvcount
-  have hbvblk : m bvbase = some bvblk := hbvs.hm
+  have hbvblk : m bvbase.b = some bvblk := hbvs.hm
   have valPart : ∀ (st : Locals),
       st 0 = some (.ptr mp mq) -> st 1 = some (.ptr ap aq) ->
       st 2 = some (.int IntTy.u64 elem) -> st 3 = some (.int IntTy.u64 nVal) ->
@@ -3104,28 +3102,28 @@ theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
       have hilt : iwv < mo.bufferViews.length := hiwlt
       let bvv : BufferView := mo.bufferViews[iwv]'hilt
       have hbvget : mo.bufferViews[ixv.toInt.toNat]'hltIdx = bvv := by congr 1; omega
-      have hptrSt : EvE Gen.prog ⟨st, m, ro⟩ modelBvPtr (.ptr bvbase 0) :=
-        evLoadPtrQ st m ro 0 mp mq mblk hst0 hm 56 bvbase (by omega) hbvbase hbvptr
+      have hptrSt : EvE Gen.prog ⟨st, m, ro⟩ modelBvPtr (.ptr bvbase.b bvbase.o) :=
+        evLoadPtrQ st m ro 0 mp mq mblk hst0 hm 56 bvbase (by omega) hbvbase (hbvptr (by omega))
       have hset6val : EvE Gen.prog ⟨st, m, ro⟩
-          (.index modelBvPtr vbvLoad 128) (.ptr bvbase (iwv * 128)) := by
+          (.index modelBvPtr vbvLoad 128) (.ptr bvbase.b (bvbase.o + iwv * 128)) := by
         have hvali : IntTy.toInt IntTy.i32 iwv = (iwv : Int) := by
           rw [toInt_i32_wrap32']
           have : (ixv.toInt.toNat : Int) = ixv.toInt := Int.toNat_of_nonneg hnn
           rw [hiw]; exact this.symm
-        have htmp := evIndexPtrSignedExpr st m ro bvbase 0 bvblk modelBvPtr vbvLoad
+        have htmp := evIndexPtrSignedExpr st m ro bvbase.b bvbase.o bvblk modelBvPtr vbvLoad
           iwv iwv 128 hptrSt hvbvLoad (t3_w32 ixv) hvali
           (by have := hbvs.hbnd iwv hilt; omega) hbvblk
         simpa using htmp
-      let l6v : Locals := st.upd 6 (.ptr bvbase (iwv * 128))
+      let l6v : Locals := st.upd 6 (.ptr bvbase.b (bvbase.o + iwv * 128))
       have hset6 : ExS Gen.prog ⟨st, m, ro⟩
           (.set 6 (.index modelBvPtr vbvLoad 128)) .normal
           ⟨l6v, m, ro⟩ :=
-        ExS.set (v := .ptr bvbase (iwv * 128)) hset6val
+        ExS.set (v := .ptr bvbase.b (bvbase.o + iwv * 128)) hset6val
       have hl6v_0 : l6v 0 = some (.ptr mp mq) := by simp [l6v, Locals.upd, hst0]
       have hl6v_1 : l6v 1 = some (.ptr ap aq) := by simp [l6v, Locals.upd, hst1]
       have hl6v_2 : l6v 2 = some (.int IntTy.u64 elem) := by simp [l6v, Locals.upd, hst2]
       have hl6v_3 : l6v 3 = some (.int IntTy.u64 nVal) := by simp [l6v, Locals.upd, hst3]
-      have hl6v_6 : l6v 6 = some (.ptr bvbase (iwv * 128)) := by simp [l6v, Locals.upd]
+      have hl6v_6 : l6v 6 = some (.ptr bvbase.b (bvbase.o + iwv * 128)) := by simp [l6v, Locals.upd]
       have hvoff : EvE Gen.prog ⟨l6v, m, ro⟩ voffLoad
           (.int IntTy.u64 a.sparse.values.byteOffset.toNat) :=
         evField3Load l6v m ro 1 ap aq ablk hl6v_1 ha 88 96 8 IntTy.u64 8
@@ -3133,7 +3131,7 @@ theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
       have hvlen : EvE Gen.prog ⟨l6v, m, ro⟩
           (.load (.int IntTy.u64) (.field (.var 6) 32))
           (.int IntTy.u64 bvv.byteLength.toNat) :=
-        evFieldU64 l6v m ro 6 bvbase (iwv * 128) bvblk hl6v_6 hbvblk 32
+        evFieldU64 l6v m ro 6 bvbase.b (bvbase.o + iwv * 128) bvblk hl6v_6 hbvblk 32
           bvv.byteLength.toNat (by have := hbvs.hbnd iwv hilt; omega)
           (u64_toNat_lt _) (by simpa [bvv] using hbvs.hlen iwv hilt)
       have hcall47 : EvE Gen.prog ⟨l6v, m, ro⟩
@@ -3405,30 +3403,30 @@ theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
             have h := hgetI
             rw [hbvgetI] at h
             simpa [ixI] using h
-          have hptr3 : EvE Gen.prog ⟨l3, m, ro⟩ modelBvPtr (.ptr bvbase 0) :=
-            evLoadPtrQ l3 m ro 0 mp mq mblk hl3_0 hm 56 bvbase (by omega) hbvbase hbvptr
+          have hptr3 : EvE Gen.prog ⟨l3, m, ro⟩ modelBvPtr (.ptr bvbase.b bvbase.o) :=
+            evLoadPtrQ l3 m ro 0 mp mq mblk hl3_0 hm 56 bvbase (by omega) hbvbase (hbvptr (by omega))
           have hibvLoad3 : EvE Gen.prog ⟨l3, m, ro⟩ ibvLoad (.int IntTy.i32 iwI) :=
             evField3Load l3 m ro 1 ap aq ablk hl3_1 ha 88 8 8 IntTy.i32 4 iwI
               rfl (by omega) (t3_w32 ixI) (by simpa [ixI, iwI] using hsp_ibv)
           have hset4val : EvE Gen.prog ⟨l3, m, ro⟩
-              (.index modelBvPtr ibvLoad 128) (.ptr bvbase (iwI * 128)) := by
+              (.index modelBvPtr ibvLoad 128) (.ptr bvbase.b (bvbase.o + iwI * 128)) := by
             have hvali : IntTy.toInt IntTy.i32 iwI = (iwI : Int) := by
               rw [toInt_i32_wrap32']
               have : (ixI.toInt.toNat : Int) = ixI.toInt := Int.toNat_of_nonneg hnn
               rw [hiw]; exact this.symm
-            have htmp := evIndexPtrSignedExpr l3 m ro bvbase 0 bvblk modelBvPtr ibvLoad
+            have htmp := evIndexPtrSignedExpr l3 m ro bvbase.b bvbase.o bvblk modelBvPtr ibvLoad
               iwI iwI 128 hptr3 hibvLoad3 (t3_w32 ixI) hvali
               (by have := hbvs.hbnd iwI hilt; omega) hbvblk
             simpa using htmp
-          let l4 : Locals := l3.upd 4 (.ptr bvbase (iwI * 128))
+          let l4 : Locals := l3.upd 4 (.ptr bvbase.b (bvbase.o + iwI * 128))
           have hset4 : ExS Gen.prog ⟨l3, m, ro⟩
               (.set 4 (.index modelBvPtr ibvLoad 128)) .normal ⟨l4, m, ro⟩ :=
-            ExS.set (v := .ptr bvbase (iwI * 128)) hset4val
+            ExS.set (v := .ptr bvbase.b (bvbase.o + iwI * 128)) hset4val
           have hl4_0 : l4 0 = some (.ptr mp mq) := by simp [l4, Locals.upd, hl3_0]
           have hl4_1 : l4 1 = some (.ptr ap aq) := by simp [l4, Locals.upd, hl3_1]
           have hl4_2 : l4 2 = some (.int IntTy.u64 elem) := by simp [l4, Locals.upd, hl3_2]
           have hl4_3 : l4 3 = some (.int IntTy.u64 nVal) := by simp [l4, Locals.upd, hl3_3]
-          have hl4_4 : l4 4 = some (.ptr bvbase (iwI * 128)) := by simp [l4, Locals.upd]
+          have hl4_4 : l4 4 = some (.ptr bvbase.b (bvbase.o + iwI * 128)) := by simp [l4, Locals.upd]
           have hctLoad4 : EvE Gen.prog ⟨l4, m, ro⟩ ctLoad
               (.int IntTy.i32 (GlTF.wrap32 a.sparse.indices.componentType)) :=
             evField3Load l4 m ro 1 ap aq ablk hl4_1 ha 88 8 12 IntTy.i32 4
@@ -3446,7 +3444,7 @@ theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
           have hl5_1 : l5 1 = some (.ptr ap aq) := by simp [l5, Locals.upd, hl4_1]
           have hl5_2 : l5 2 = some (.int IntTy.u64 elem) := by simp [l5, Locals.upd, hl4_2]
           have hl5_3 : l5 3 = some (.int IntTy.u64 nVal) := by simp [l5, Locals.upd, hl4_3]
-          have hl5_4 : l5 4 = some (.ptr bvbase (iwI * 128)) := by simp [l5, Locals.upd, hl4_4]
+          have hl5_4 : l5 4 = some (.ptr bvbase.b (bvbase.o + iwI * 128)) := by simp [l5, Locals.upd, hl4_4]
           have hl5_5 : l5 5 = some (.int IntTy.i32 (GlTF.wrap32 isz)) := by simp [l5, Locals.upd]
           have hioff5 : EvE Gen.prog ⟨l5, m, ro⟩ ioffLoad
               (.int IntTy.u64 a.sparse.indices.byteOffset.toNat) :=
@@ -3455,7 +3453,7 @@ theorem accessor_sparse_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
           have hibvLen5 : EvE Gen.prog ⟨l5, m, ro⟩
               (.load (.int IntTy.u64) (.field (.var 4) 32))
               (.int IntTy.u64 bvI.byteLength.toNat) :=
-            evFieldU64 l5 m ro 4 bvbase (iwI * 128) bvblk hl5_4 hbvblk 32
+            evFieldU64 l5 m ro 4 bvbase.b (bvbase.o + iwI * 128) bvblk hl5_4 hbvblk 32
               bvI.byteLength.toNat (by have := hbvs.hbnd iwI hilt; omega)
               (u64_toNat_lt _) (by simpa [bvI] using hbvs.hlen iwI hilt)
           have hcall46 : EvE Gen.prog ⟨l5, m, ro⟩
@@ -3743,14 +3741,14 @@ theorem elemSize_mul_lt (ct ty : Int32)
   omega
 
 theorem evCallAccessorBvOk (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
     (ap aq : Nat) (ablk : Block) (mo : Model) (a : Accessor)
     (cs nc : Int32) (e0 e1 e2 e3 : Expr)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hbvlen : mo.bufferViews.length < 4294967296)
@@ -3790,14 +3788,14 @@ theorem evCallAccessorBvOk (loc : Locals) (m : Mem) (ro : Bool)
     rfl rfl hex
 
 theorem evCallAccessorSparseOk (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
     (ap aq : Nat) (ablk : Block) (mo : Model) (a : Accessor) (elem : Nat)
     (e0 e1 e2 : Expr)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hbvlen : mo.bufferViews.length < 4294967296)
@@ -3852,13 +3850,13 @@ theorem evCallAccessorSparseOk (loc : Locals) (m : Mem) (ro : Bool)
 
 
 theorem accessor_ok_correct (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
     (ap aq : Nat) (ablk : Block) (mo : Model) (a : Accessor)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hbvlen : mo.bufferViews.length < 4294967296)
@@ -4240,12 +4238,12 @@ theorem evCallBufferOk (loc : Locals) (m : Mem) (ro : Bool) (e0 : Expr)
 
 theorem evCallBufferViewOk (loc : Locals) (m : Mem) (ro : Bool) (e0 e1 : Expr)
     (mp mq : Nat) (mblk : Block) (bvbp bvq : Nat) (bvblk : Block)
-    (mo : Model) (bv : BufferView) (bbase : Nat) (bblk : Block)
+    (mo : Model) (bv : BufferView) (bbase : Loc) (bblk : Block)
     (hm : m mp = some mblk)
     (hmblk : mq + 52 ≤ mblk.length)
-    (hbptr : List.take 8 (List.drop (mq + 40) mblk) =
-      encodeLE 8 (ptrPack (.ptr bbase 0)))
-    (hbbase : bbase < 4294967296)
+    (hbptr : 0 < mo.buffers.length → List.take 8 (List.drop (mq + 40) mblk) =
+      encodeLE 8 (ptrPack (.ptr bbase.b bbase.o)))
+    (hbbase : bbase.Ok)
     (hbcount : List.take 4 (List.drop (mq + 48) mblk) =
       encodeLE 4 mo.buffers.length)
     (hblen : mo.buffers.length < 4294967296)
@@ -4275,13 +4273,13 @@ theorem evCallBufferViewOk (loc : Locals) (m : Mem) (ro : Bool) (e0 e1 : Expr)
     (EvArgs.cons he0 (EvArgs.cons he1 EvArgs.nil)) rfl rfl hex
 
 theorem evCallAccessorOk (loc : Locals) (m : Mem) (ro : Bool) (e0 e1 : Expr)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
     (ap aq : Nat) (ablk : Block) (mo : Model) (a : Accessor)
     (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hbvlen : mo.bufferViews.length < 4294967296)
@@ -4329,22 +4327,22 @@ theorem evCallAccessorOk (loc : Locals) (m : Mem) (ro : Bool) (e0 e1 : Expr)
     (fn := Gen.tg3__accessor_ok) (s' := s')
     (EvArgs.cons he0 (EvArgs.cons he1 EvArgs.nil)) rfl rfl hex
 
-structure AccArrayAt (m : Mem) (base : Nat) (blk : Block) (accs : List Accessor) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < accs.length), i * 416 + 200 ≤ blk.length
+structure AccArrayAt (m : Mem) (base : Loc) (blk : Block) (accs : List Accessor) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < accs.length), base.o + i * 416 + 200 ≤ blk.length
   hamap : ∀ i (hi : i < accs.length),
-    (List.take 4 (List.drop (i * 416 + 16) blk) = encodeLE 4 (GlTF.wrap32 accs[i].bufferView)) ∧
-    (List.take 8 (List.drop (i * 416 + 24) blk) = encodeLE 8 accs[i].byteOffset.toNat) ∧
-    (List.take 4 (List.drop (i * 416 + 36) blk) = encodeLE 4 (GlTF.wrap32 accs[i].componentType)) ∧
-    (List.take 8 (List.drop (i * 416 + 40) blk) = encodeLE 8 accs[i].count.toNat) ∧
-    (List.take 4 (List.drop (i * 416 + 48) blk) = encodeLE 4 (GlTF.wrap32 accs[i].type)) ∧
-    (List.take 4 (List.drop (i * 416 + 92) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.isSparse)) ∧
-    (List.take 4 (List.drop (i * 416 + 88) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.count)) ∧
-    (List.take 4 (List.drop (i * 416 + 108) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.indices.componentType)) ∧
-    (List.take 4 (List.drop (i * 416 + 104) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.indices.bufferView)) ∧
-    (List.take 8 (List.drop (i * 416 + 96) blk) = encodeLE 8 accs[i].sparse.indices.byteOffset.toNat) ∧
-    (List.take 4 (List.drop (i * 416 + 184) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.values.bufferView)) ∧
-    (List.take 8 (List.drop (i * 416 + 192) blk) = encodeLE 8 accs[i].sparse.values.byteOffset.toNat)
+    (List.take 4 (List.drop (base.o + i * 416 + 16) blk) = encodeLE 4 (GlTF.wrap32 accs[i].bufferView)) ∧
+    (List.take 8 (List.drop (base.o + i * 416 + 24) blk) = encodeLE 8 accs[i].byteOffset.toNat) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 36) blk) = encodeLE 4 (GlTF.wrap32 accs[i].componentType)) ∧
+    (List.take 8 (List.drop (base.o + i * 416 + 40) blk) = encodeLE 8 accs[i].count.toNat) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 48) blk) = encodeLE 4 (GlTF.wrap32 accs[i].type)) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 92) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.isSparse)) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 88) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.count)) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 108) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.indices.componentType)) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 104) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.indices.bufferView)) ∧
+    (List.take 8 (List.drop (base.o + i * 416 + 96) blk) = encodeLE 8 accs[i].sparse.indices.byteOffset.toNat) ∧
+    (List.take 4 (List.drop (base.o + i * 416 + 184) blk) = encodeLE 4 (GlTF.wrap32 accs[i].sparse.values.bufferView)) ∧
+    (List.take 8 (List.drop (base.o + i * 416 + 192) blk) = encodeLE 8 accs[i].sparse.values.byteOffset.toNat)
 
 def rangeLoopStepStmt : Stmt :=
   (.set 1 (.cast IntTy.u32 (.bin .add (some IntTy.u32)
@@ -4375,12 +4373,12 @@ theorem rangeLoopStep_exs (loc : Locals) (m : Mem) (ro : Bool) (i : Nat)
 
 theorem ranges_loop0_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bbase : Nat) (bblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (bbase : Loc) (bblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 52 ≤ mblk.length)
-    (hbptr : List.take 8 (List.drop (mq + 40) mblk) =
-      encodeLE 8 (ptrPack (.ptr bbase 0)))
-    (hbbase : bbase < 4294967296)
+    (hbptr : 0 < mo.buffers.length → List.take 8 (List.drop (mq + 40) mblk) =
+      encodeLE 8 (ptrPack (.ptr bbase.b bbase.o)))
+    (hbbase : bbase.Ok)
     (hbcount : List.take 4 (List.drop (mq + 48) mblk) =
       encodeLE 4 mo.buffers.length)
     (hblen32 : mo.buffers.length < 4294967296)
@@ -4458,12 +4456,12 @@ theorem ranges_loop0_exs
       have hcondT : truthy (boolVal (decide (i < mo.buffers.length))) = .ok true := by
         simp [truthy_boolVal, decide_eq_true_eq.mpr hilt]
       have hbase : EvE Gen.prog ⟨loc, m, ro⟩
-          (.load .ptr (.field (.var 0) 40)) (.ptr bbase 0) :=
-        evLoadPtrQ loc m ro 0 mp mq mblk hloc0 hm 40 bbase (by omega) hbbase hbptr
+          (.load .ptr (.field (.var 0) 40)) (.ptr bbase.b bbase.o) :=
+        evLoadPtrQ loc m ro 0 mp mq mblk hloc0 hm 40 bbase (by omega) hbbase (hbptr (by omega))
       have hidx : EvE Gen.prog ⟨loc, m, ro⟩
           (.index (.load .ptr (.field (.var 0) 40)) (.var 1) 128)
-          (.ptr bbase (i * 128)) := by
-        have h := evIndexPtrVar loc m ro 1 bbase 0 i bblk
+          (.ptr bbase.b (bbase.o + i * 128)) := by
+        have h := evIndexPtrVar loc m ro 1 bbase.b bbase.o i bblk
           (.load .ptr (.field (.var 0) 40)) 128 hbase hloc1
           (by have := hbufs.hbnd i hilt; omega) hbufs.hm
         simpa using h
@@ -4471,7 +4469,7 @@ theorem ranges_loop0_exs
       have hcall : EvE Gen.prog ⟨loc, m, ro⟩
           (.call 40 [(.index (.load .ptr (.field (.var 0) 40)) (.var 1) 128)])
           (.int IntTy.i32 (if Validate.bufferOk b then 1 else 0)) :=
-        evCallBufferOk loc m ro _ bbase (i * 128) bblk b hbufs.hm
+        evCallBufferOk loc m ro _ bbase.b (bbase.o + i * 128) bblk b hbufs.hm
           (by have := hbufs.hbnd i hilt; omega)
           (by simpa [b] using hbufs.hbyte i hilt)
           (by simpa [b] using hbufs.hdata i hilt) hidx
@@ -4580,20 +4578,20 @@ theorem ranges_loop0_exs
 
 theorem ranges_loop1_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bbase : Nat) (bblk : Block)
-    (bvbase : Nat) (bvblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (bbase : Loc) (bblk : Block)
+    (bvbase : Loc) (bvblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbptr : List.take 8 (List.drop (mq + 40) mblk) =
-      encodeLE 8 (ptrPack (.ptr bbase 0)))
-    (hbbase : bbase < 4294967296)
+    (hbptr : 0 < mo.buffers.length → List.take 8 (List.drop (mq + 40) mblk) =
+      encodeLE 8 (ptrPack (.ptr bbase.b bbase.o)))
+    (hbbase : bbase.Ok)
     (hbcount : List.take 4 (List.drop (mq + 48) mblk) =
       encodeLE 4 mo.buffers.length)
     (hblen32 : mo.buffers.length < 4294967296)
     (hbufs : BufArrayAt m bbase bblk mo.buffers)
-    (hvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hvbase : bvbase < 4294967296)
+    (hvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hvbase : bvbase.Ok)
     (hvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hvlen32 : mo.bufferViews.length < 4294967296)
@@ -4671,12 +4669,12 @@ theorem ranges_loop1_exs
       have hcondT : truthy (boolVal (decide (i < mo.bufferViews.length))) = .ok true := by
         simp [truthy_boolVal, decide_eq_true_eq.mpr hilt]
       have hbase : EvE Gen.prog ⟨loc, m, ro⟩
-          (.load .ptr (.field (.var 0) 56)) (.ptr bvbase 0) :=
-        evLoadPtrQ loc m ro 0 mp mq mblk hloc0 hm 56 bvbase (by omega) hvbase hvptr
+          (.load .ptr (.field (.var 0) 56)) (.ptr bvbase.b bvbase.o) :=
+        evLoadPtrQ loc m ro 0 mp mq mblk hloc0 hm 56 bvbase (by omega) hvbase (hvptr (by omega))
       have hidx : EvE Gen.prog ⟨loc, m, ro⟩
           (.index (.load .ptr (.field (.var 0) 56)) (.var 1) 128)
-          (.ptr bvbase (i * 128)) := by
-        have h := evIndexPtrVar loc m ro 1 bvbase 0 i bvblk
+          (.ptr bvbase.b (bvbase.o + i * 128)) := by
+        have h := evIndexPtrVar loc m ro 1 bvbase.b bvbase.o i bvblk
           (.load .ptr (.field (.var 0) 56)) 128 hbase hloc1
           (by have := hbvs.hbnd i hilt; omega) hbvs.hm
         simpa using h
@@ -4686,7 +4684,7 @@ theorem ranges_loop1_exs
           (.int IntTy.i32 (if Validate.bufferViewOk mo bv then 1 else 0)) :=
         evCallBufferViewOk loc m ro (.var 0)
           (.index (.load .ptr (.field (.var 0) 56)) (.var 1) 128)
-          mp mq mblk bvbase (i * 128) bvblk mo bv bbase bblk hm (by omega)
+          mp mq mblk bvbase.b (bvbase.o + i * 128) bvblk mo bv bbase bblk hm (by omega)
           hbptr hbbase hbcount hblen32 hbufs hbvs.hm
           (by have := hbvs.hbnd i hilt; omega)
           (by simpa [bv] using hbvs.hbuf i hilt)
@@ -4805,20 +4803,20 @@ theorem ranges_loop1_exs
 
 theorem ranges_loop2_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block)
-    (accbase : Nat) (ablk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block)
+    (accbase : Loc) (ablk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hvbase : bvbase < 4294967296)
+    (hvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hvbase : bvbase.Ok)
     (hvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hvlen32 : mo.bufferViews.length < 4294967296)
     (hbvs : BVArrayAt m bvbase bvblk mo.bufferViews)
-    (haptr : List.take 8 (List.drop (mq + 8) mblk) =
-      encodeLE 8 (ptrPack (.ptr accbase 0)))
-    (habase : accbase < 4294967296)
+    (haptr : 0 < mo.accessors.length → List.take 8 (List.drop (mq + 8) mblk) =
+      encodeLE 8 (ptrPack (.ptr accbase.b accbase.o)))
+    (habase : accbase.Ok)
     (hacount : List.take 4 (List.drop (mq + 16) mblk) =
       encodeLE 4 mo.accessors.length)
     (halen32 : mo.accessors.length < 4294967296)
@@ -4896,52 +4894,52 @@ theorem ranges_loop2_exs
       have hcondT : truthy (boolVal (decide (i < mo.accessors.length))) = .ok true := by
         simp [truthy_boolVal, decide_eq_true_eq.mpr hilt]
       have hbase : EvE Gen.prog ⟨loc, m, ro⟩
-          (.load .ptr (.field (.var 0) 8)) (.ptr accbase 0) :=
-        evLoadPtrQ loc m ro 0 mp mq mblk hloc0 hm 8 accbase (by omega) habase haptr
+          (.load .ptr (.field (.var 0) 8)) (.ptr accbase.b accbase.o) :=
+        evLoadPtrQ loc m ro 0 mp mq mblk hloc0 hm 8 accbase (by omega) habase (haptr (by omega))
       have hidx : EvE Gen.prog ⟨loc, m, ro⟩
           (.index (.load .ptr (.field (.var 0) 8)) (.var 1) 416)
-          (.ptr accbase (i * 416)) := by
-        have h := evIndexPtrVar loc m ro 1 accbase 0 i ablk
+          (.ptr accbase.b (accbase.o + i * 416)) := by
+        have h := evIndexPtrVar loc m ro 1 accbase.b accbase.o i ablk
           (.load .ptr (.field (.var 0) 8)) 416 hbase hloc1
           (by have := haccs.hbnd i hilt; omega) haccs.hm
         simpa using h
       let a : Accessor := mo.accessors[i]'hilt
       rcases haccs.hamap i hilt with
         ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7, hm8, hm9, hm10, hm11⟩
-      have hctF : List.take 4 (List.drop (i * 416 + 36) ablk) =
+      have hctF : List.take 4 (List.drop (accbase.o + i * 416 + 36) ablk) =
           encodeLE 4 (GlTF.wrap32 a.componentType) := by
         simpa [a] using hm2
-      have htyF : List.take 4 (List.drop (i * 416 + 48) ablk) =
+      have htyF : List.take 4 (List.drop (accbase.o + i * 416 + 48) ablk) =
           encodeLE 4 (GlTF.wrap32 a.type) := by
         simpa [a] using hm4
-      have hafF : List.take 4 (List.drop (i * 416 + 16) ablk) =
+      have hafF : List.take 4 (List.drop (accbase.o + i * 416 + 16) ablk) =
           encodeLE 4 (GlTF.wrap32 a.bufferView) := by
         simpa [a] using hm0
-      have hboF : List.take 8 (List.drop (i * 416 + 24) ablk) =
+      have hboF : List.take 8 (List.drop (accbase.o + i * 416 + 24) ablk) =
           encodeLE 8 a.byteOffset.toNat := by
         simpa [a] using hm1
-      have hcntF : List.take 8 (List.drop (i * 416 + 40) ablk) =
+      have hcntF : List.take 8 (List.drop (accbase.o + i * 416 + 40) ablk) =
           encodeLE 8 a.count.toNat := by
         simpa [a] using hm3
-      have hspisF : List.take 4 (List.drop (i * 416 + 92) ablk) =
+      have hspisF : List.take 4 (List.drop (accbase.o + i * 416 + 92) ablk) =
           encodeLE 4 (GlTF.wrap32 a.sparse.isSparse) := by
         simpa [a] using hm5
-      have hspcF : List.take 4 (List.drop (i * 416 + 88) ablk) =
+      have hspcF : List.take 4 (List.drop (accbase.o + i * 416 + 88) ablk) =
           encodeLE 4 (GlTF.wrap32 a.sparse.count) := by
         simpa [a] using hm6
-      have hspictF : List.take 4 (List.drop (i * 416 + 108) ablk) =
+      have hspictF : List.take 4 (List.drop (accbase.o + i * 416 + 108) ablk) =
           encodeLE 4 (GlTF.wrap32 a.sparse.indices.componentType) := by
         simpa [a] using hm7
-      have hspibvF : List.take 4 (List.drop (i * 416 + 104) ablk) =
+      have hspibvF : List.take 4 (List.drop (accbase.o + i * 416 + 104) ablk) =
           encodeLE 4 (GlTF.wrap32 a.sparse.indices.bufferView) := by
         simpa [a] using hm8
-      have hspioffF : List.take 8 (List.drop (i * 416 + 96) ablk) =
+      have hspioffF : List.take 8 (List.drop (accbase.o + i * 416 + 96) ablk) =
           encodeLE 8 a.sparse.indices.byteOffset.toNat := by
         simpa [a] using hm9
-      have hspvbvF : List.take 4 (List.drop (i * 416 + 184) ablk) =
+      have hspvbvF : List.take 4 (List.drop (accbase.o + i * 416 + 184) ablk) =
           encodeLE 4 (GlTF.wrap32 a.sparse.values.bufferView) := by
         simpa [a] using hm10
-      have hspvoffF : List.take 8 (List.drop (i * 416 + 192) ablk) =
+      have hspvoffF : List.take 8 (List.drop (accbase.o + i * 416 + 192) ablk) =
           encodeLE 8 a.sparse.values.byteOffset.toNat := by
         simpa [a] using hm11
       have hcall : EvE Gen.prog ⟨loc, m, ro⟩
@@ -4949,7 +4947,7 @@ theorem ranges_loop2_exs
           (.int IntTy.i32 (if Validate.accessorOk mo a then 1 else 0)) :=
         evCallAccessorOk loc m ro (.var 0)
           (.index (.load .ptr (.field (.var 0) 8)) (.var 1) 416)
-          mp mq mblk bvbase bvblk accbase (i * 416) ablk mo a hm (by omega)
+          mp mq mblk bvbase bvblk accbase.b (accbase.o + i * 416) ablk mo a hm (by omega)
           hvptr hvbase hvcount hvlen32 hbvs haccs.hm
           (by have := haccs.hbnd i hilt; exact this)
           hctF htyF hafF hboF hcntF hspisF hspcF hspictF hspibvF
@@ -5068,27 +5066,27 @@ theorem ranges_loop2_exs
 theorem ranges_ok_correct
     (loc : Locals) (m : Mem) (ro : Bool)
     (mp mq : Nat) (mblk : Block)
-    (bbase : Nat) (bblk : Block) (bvbase : Nat) (bvblk : Block)
-    (accbase : Nat) (ablk : Block) (mo : Model)
+    (bbase : Loc) (bblk : Block) (bvbase : Loc) (bvblk : Block)
+    (accbase : Loc) (ablk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq)) (hm : m mp = some mblk)
     (hmblk : mq + 68 ≤ mblk.length)
-    (hbptr : List.take 8 (List.drop (mq + 40) mblk) =
-      encodeLE 8 (ptrPack (.ptr bbase 0)))
-    (hbbase : bbase < 4294967296)
+    (hbptr : 0 < mo.buffers.length → List.take 8 (List.drop (mq + 40) mblk) =
+      encodeLE 8 (ptrPack (.ptr bbase.b bbase.o)))
+    (hbbase : bbase.Ok)
     (hbcount : List.take 4 (List.drop (mq + 48) mblk) =
       encodeLE 4 mo.buffers.length)
     (hblen32 : mo.buffers.length < 4294967296)
     (hbufs : BufArrayAt m bbase bblk mo.buffers)
-    (hvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hvbase : bvbase < 4294967296)
+    (hvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hvbase : bvbase.Ok)
     (hvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hvlen32 : mo.bufferViews.length < 4294967296)
     (hbvs : BVArrayAt m bvbase bvblk mo.bufferViews)
-    (haptr : List.take 8 (List.drop (mq + 8) mblk) =
-      encodeLE 8 (ptrPack (.ptr accbase 0)))
-    (habase : accbase < 4294967296)
+    (haptr : 0 < mo.accessors.length → List.take 8 (List.drop (mq + 8) mblk) =
+      encodeLE 8 (ptrPack (.ptr accbase.b accbase.o)))
+    (habase : accbase.Ok)
     (hacount : List.take 4 (List.drop (mq + 16) mblk) =
       encodeLE 4 mo.accessors.length)
     (halen32 : mo.accessors.length < 4294967296)

@@ -482,16 +482,16 @@ theorem vr_l0 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc h => evModelCount m lc mp mq mblk 48 _ (h.eq (by simp [KS0])) hm (by omega)
       hL.spec.hbuflen hL.spec.hbufcount) (fun i hi => ?_)
   have hb := hB.hbnd i hi
-  refine GoodC.intro 5 (· = Val.ptr hL.spec.bufbase (0 + i * 128)) _ _ (by simp [KS0])
+  refine GoodC.intro 5 (· = Val.ptr hL.spec.bufbase.b (hL.spec.bufbase.o + i * 128)) _ _ (by simp [KS0])
     (fun lc h => ⟨_, rfl, evElemPtr m lc mp mq mblk 40 _ 128 i _ 2 (h.eq (by simp [KS0])) hm
-      (by omega) hL.spec.hbufbase hL.spec.hbufptr (h.eq (v := Val.int IntTy.u32 i) (by simp)) hB.hm (by omega)⟩) ?_
-  have p5 : ∀ lc, Has ((5, (· = Val.ptr hL.spec.bufbase (0 + i * 128))) ::
+      (by omega) hL.spec.hbufbase (hL.spec.hbufptr (by omega)) (h.eq (v := Val.int IntTy.u32 i) (by simp)) hB.hm (by omega)⟩) ?_
+  have p5 : ∀ lc, Has ((5, (· = Val.ptr hL.spec.bufbase.b (hL.spec.bufbase.o + i * 128))) ::
       (2, (· = Val.int IntTy.u32 i)) :: KS0 cb cq mp mq) lc →
-      lc 5 = some (.ptr hL.spec.bufbase (0 + i * 128)) := fun lc h => h.eq (by simp)
+      lc 5 = some (.ptr hL.spec.bufbase.b (hL.spec.bufbase.o + i * 128)) := fun lc h => h.eq (by simp)
   refine GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (t := IntTy.i32) ⟨_, ?_,
     evCallBufferOk lc m false (.var 5) _ _ _ (mo.buffers[i]) hB.hm (by omega)
-      (by rw [show 0 + i * 128 + 16 = i * 128 + 16 by omega]; exact hB.hbyte i hi)
-      (by rw [show 0 + i * 128 + 32 = i * 128 + 32 by omega]; exact hB.hdata i hi)
+      (hB.hbyte i hi)
+      (hB.hdata i hi)
       (EvE.var (p5 lc h))⟩) ?_ GoodC.skip
   · split <;> decide
   refine GoodC.seq (GoodC.sink _ (fun lc h e he => ?_))
@@ -523,20 +523,20 @@ theorem vr_l1 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc h => evModelCount m lc mp mq mblk 64 _ (h.eq (by simp [KS0])) hm (by omega)
       hL.spec.hbvlen hL.spec.hbvcount) (fun i hi => ?_)
   have hb := hB.hbnd i hi
-  refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase (0 + i * 128)) _ _ (by simp [KS0])
+  refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase.b (hL.spec.bvbase.o + i * 128)) _ _ (by simp [KS0])
     (fun lc h => ⟨_, rfl, evElemPtr m lc mp mq mblk 56 _ 128 i _ 2 (h.eq (by simp [KS0])) hm
-      (by omega) hL.spec.hbvbase hL.spec.hbvptr (h.eq (v := Val.int IntTy.u32 i) (by simp))
+      (by omega) hL.spec.hbvbase (hL.spec.hbvptr (by omega)) (h.eq (v := Val.int IntTy.u32 i) (by simp))
       hB.hm (by omega)⟩) ?_
-  have p6 : ∀ lc, Has ((6, (· = Val.ptr hL.spec.bvbase (0 + i * 128))) ::
+  have p6 : ∀ lc, Has ((6, (· = Val.ptr hL.spec.bvbase.b (hL.spec.bvbase.o + i * 128))) ::
       (2, (· = Val.int IntTy.u32 i)) :: KS0 cb cq mp mq) lc →
-      lc 6 = some (.ptr hL.spec.bvbase (0 + i * 128)) := fun lc h => h.eq (by simp)
+      lc 6 = some (.ptr hL.spec.bvbase.b (hL.spec.bvbase.o + i * 128)) := fun lc h => h.eq (by simp)
   refine GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (t := IntTy.i32) ⟨_, ?_,
     evCallBufferViewOk lc m false (.var 1) (.var 6) mp mq mblk _ _ _ mo (mo.bufferViews[i])
       hL.spec.bufbase hL.spec.bufblk hm (by omega) hL.spec.hbufptr hL.spec.hbufbase
       hL.spec.hbufcount hL.spec.hbuflen hL.hBufR hB.hm (by omega)
-      (by rw [show 0 + i * 128 + 16 = i * 128 + 16 by omega]; exact hB.hbuf i hi)
-      (by rw [show 0 + i * 128 + 24 = i * 128 + 24 by omega]; exact hB.hoff i hi)
-      (by rw [show 0 + i * 128 + 32 = i * 128 + 32 by omega]; exact hB.hlen i hi)
+      (hB.hbuf i hi)
+      (hB.hoff i hi)
+      (hB.hlen i hi)
       (EvE.var (h.eq (by simp [KS0]))) (EvE.var (p6 lc h))⟩) ?_ GoodC.skip
   · split <;> decide
   refine GoodC.seq (GoodC.sink _ (fun lc h e he => ?_))
@@ -660,12 +660,12 @@ theorem EvI.ld_exact_i32 {m lc e} {b o : Nat} {blk : Block} {v : Nat}
     EvE Gen.prog ⟨lc, m, false⟩ (.load (.int IntTy.i32) e) (.int IntTy.i32 v) :=
   evLoadIntAt lc m false e b o blk IntTy.i32 4 v he rfl hm hq hv heq
 
-theorem evSignedIdx {m lc} (base : Expr) (L : Expr) (bf : Nat) (blk : Block) (v stride : Nat)
-    (hb : EvE Gen.prog ⟨lc, m, false⟩ base (.ptr bf 0))
+theorem evSignedIdx {m lc} (base : Expr) (L : Expr) (bf : Loc) (blk : Block) (v stride : Nat)
+    (hb : EvE Gen.prog ⟨lc, m, false⟩ base (.ptr bf.b bf.o))
     (hL : EvE Gen.prog ⟨lc, m, false⟩ L (.int IntTy.i32 v)) (hv : v < 2147483648)
-    (hq : v * stride ≤ blk.length) (hm : m bf = some blk) :
-    EvE Gen.prog ⟨lc, m, false⟩ (.index base L stride) (.ptr bf (0 + v * stride)) :=
-  evIndexPtrSignedExpr lc m false bf 0 blk base L v v stride hb hL (by omega)
+    (hq : bf.o + v * stride ≤ blk.length) (hm : m bf.b = some blk) :
+    EvE Gen.prog ⟨lc, m, false⟩ (.index base L stride) (.ptr bf.b (bf.o + v * stride)) :=
+  evIndexPtrSignedExpr lc m false bf.b bf.o blk base L v v stride hb hL (by omega)
     (by rw [toInt_i32_eq v (by omega)]; simp [hv]) (by omega) hm
 
 theorem evCast_u64_zero {m lc} : EvE Gen.prog ⟨lc, m, false⟩
@@ -726,13 +726,13 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have g0 : ∀ ks lc, Has ks lc → (0, (· = Val.ptr cb cq)) ∈ ks → lc 0 = some (.ptr cb cq) :=
     fun ks lc h hk => h.eq hk
   have F7 : ∀ ks lc (o : Nat), Has ks lc →
-      (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks → o ≤ 196 →
-      EvE Gen.prog ⟨lc, m, false⟩ (.field (.var 7) o) (.ptr hL.spec.accbase (0 + i * 416 + o)) :=
+      (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks → o ≤ 196 →
+      EvE Gen.prog ⟨lc, m, false⟩ (.field (.var 7) o) (.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416 + o)) :=
     fun ks lc o h hk ho => evFieldE o (evVarP (h.eq hk)) A.hm (by omega)
   have F88 : ∀ ks lc (o : Nat), Has ks lc →
-      (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks → o ≤ 108 →
+      (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks → o ≤ 108 →
       EvE Gen.prog ⟨lc, m, false⟩ (.field (.field (.var 7) 88) o)
-        (.ptr hL.spec.accbase (0 + i * 416 + 88 + o)) :=
+        (.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416 + 88 + o)) :=
     fun ks lc o h hk ho => evFieldE o (F7 ks lc 88 h hk (by omega)) A.hm (by omega)
   have M1 : ∀ ks lc, Has ks lc → (1, (· = Val.ptr mp mq)) ∈ ks → lc 1 = some (.ptr mp mq) :=
     fun ks lc h hk => h.eq hk
@@ -741,13 +741,13 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
         (.int IntTy.u32 mo.bufferViews.length) :=
     fun ks lc h hk => evModelCount m lc mp mq mblk 64 _ (h.eq hk) hm (by omega)
       hL.spec.hbvlen hL.spec.hbvcount
-  have BVP : ∀ ks lc, Has ks lc → (1, (· = Val.ptr mp mq)) ∈ ks →
-      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 1) 56)) (.ptr hL.spec.bvbase 0) :=
-    fun ks lc h hk => evModelArr m lc mp mq mblk 56 _ (h.eq hk) hm (by omega)
-      hL.spec.hbvbase hL.spec.hbvptr
-  refine GoodC.intro 7 (· = Val.ptr hL.spec.accbase (0 + i * 416)) _ _ (by simp [KS0])
+  have BVP : ∀ ks lc, Has ks lc → (1, (· = Val.ptr mp mq)) ∈ ks → 0 < mo.bufferViews.length →
+      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 1) 56)) (.ptr hL.spec.bvbase.b hL.spec.bvbase.o) :=
+    fun ks lc h hk h0 => evModelArr m lc mp mq mblk 56 _ (h.eq hk) hm (by omega)
+      hL.spec.hbvbase (hL.spec.hbvptr (by omega))
+  refine GoodC.intro 7 (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416)) _ _ (by simp [KS0])
     (fun lc h => ⟨_, rfl, evElemPtr m lc mp mq mblk 8 _ 416 i _ 2 (h.eq (by simp [KS0])) hm
-      (by omega) hL.spec.haccbase hL.spec.haccptr (h.eq (v := Val.int IntTy.u32 i) (by simp))
+      (by omega) hL.spec.haccbase (hL.spec.haccptr (by omega)) (h.eq (v := Val.int IntTy.u32 i) (by simp))
       A.hm (by omega)⟩) ?_
   -- S1: component type
   refine GoodC.seq (GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (EvI.call_i32 21 (Or.inl rfl) _
@@ -782,7 +782,7 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     fun lc => EvI.cast IntTy.u64 (EvI.const IntTy.i32 0 (by decide))
   have MX : ∀ lc, EvI m lc (.const (.int IntTy.u64 18446744073709551615)) IntTy.u64 :=
     fun lc => EvI.const _ _ (by rw [pow_u64]; decide)
-  have L40 : ∀ ks lc, Has ks lc → (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks →
+  have L40 : ∀ ks lc, Has ks lc → (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks →
       EvI m lc (.load (.int IntTy.u64) (.field (.var 7) 40)) IntTy.u64 :=
     fun ks lc h hk => EvI.ld_u64 (F7 ks lc 40 h hk (by omega)) A.hm (by omega)
   -- S6: the accessor's own bufferView range
@@ -790,21 +790,21 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
       GlTF.wrap32 (mo.accessors[i]).bufferView < mo.bufferViews.length)
     (fun lc h => evGuardIdx (w32 _) hL.spec.hbvlen
       (EvI.ld_exact_i32 (F7 _ lc 16 h (by simp) (by omega)) A.hm (by omega) (w32 _)
-        (by rw [show 0 + i * 416 + 16 = i * 416 + 16 by omega]; exact e16))
+        (e16))
       (CBV _ lc h (by simp [KS0])))
     (fun hF => ?bv) (fun _ => GoodC.skip)) ?sp
   case bv =>
     have hvb := BV.hbnd _ hF.2
-    refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase
-        (0 + GlTF.wrap32 (mo.accessors[i]).bufferView * 128)) _ _ (by simp [KS0])
-      (fun lc h => ⟨_, rfl, evSignedIdx _ _ _ _ _ 128 (BVP _ lc h (by simp [KS0]))
+    refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase.b
+        (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).bufferView * 128)) _ _ (by simp [KS0])
+      (fun lc h => ⟨_, rfl, evSignedIdx _ _ _ _ _ 128 (BVP _ lc h (by simp [KS0]) (by omega))
         (EvI.ld_exact_i32 (F7 _ lc 16 h (by simp) (by omega)) A.hm (by omega) (w32 _)
-          (by rw [show 0 + i * 416 + 16 = i * 416 + 16 by omega]; exact e16))
+          (e16))
         hF.1 (by omega) BV.hm⟩) ?_
-    have F6 : ∀ ks lc (o : Nat), Has ks lc → (6, (· = Val.ptr hL.spec.bvbase
-        (0 + GlTF.wrap32 (mo.accessors[i]).bufferView * 128))) ∈ ks → o ≤ 40 →
-        EvE Gen.prog ⟨lc, m, false⟩ (.field (.var 6) o) (.ptr hL.spec.bvbase
-          (0 + GlTF.wrap32 (mo.accessors[i]).bufferView * 128 + o)) :=
+    have F6 : ∀ ks lc (o : Nat), Has ks lc → (6, (· = Val.ptr hL.spec.bvbase.b
+        (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).bufferView * 128))) ∈ ks → o ≤ 40 →
+        EvE Gen.prog ⟨lc, m, false⟩ (.field (.var 6) o) (.ptr hL.spec.bvbase.b
+          (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).bufferView * 128 + o)) :=
       fun ks lc o h hk ho => evFieldE o (evVarP (h.eq hk)) BV.hm (by omega)
     refine GoodC.intro 11 (IntV IntTy.u64) _ _ (by simp [KS0]) (fun lc h => by
       obtain ⟨n, hn, ev⟩ := EvI.cond (EvI.ld_u32 (F6 _ lc 40 h (by simp) (by omega)) BV.hm (by omega))
@@ -852,20 +852,20 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
         (7, _), (2, _)] (by simp)) GoodC.skip
   case sp =>
     have F3 : ∀ ks lc (a b : Nat), Has ks lc →
-        (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks → a ≤ 96 → b ≤ 12 →
+        (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks → a ≤ 96 → b ≤ 12 →
         EvE Gen.prog ⟨lc, m, false⟩ (.field (.field (.field (.var 7) 88) a) b)
-          (.ptr hL.spec.accbase (0 + i * 416 + 88 + a + b)) :=
+          (.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416 + 88 + a + b)) :=
       fun ks lc a b h hk ha hb' => evFieldE b (F88 ks lc a h hk (by omega)) A.hm (by omega)
     have LDI : ∀ ks lc (a b : Nat), Has ks lc →
-        (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks → a ≤ 96 → b ≤ 12 →
+        (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks → a ≤ 96 → b ≤ 12 →
         EvI m lc (.load (.int IntTy.i32) (.field (.field (.field (.var 7) 88) a) b)) IntTy.i32 :=
       fun ks lc a b h hk ha hb' => EvI.ld_i32 (F3 ks lc a b h hk ha hb') A.hm (by omega)
     have LDU : ∀ ks lc (a b : Nat), Has ks lc →
-        (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks → a ≤ 96 → b ≤ 8 →
+        (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks → a ≤ 96 → b ≤ 8 →
         EvI m lc (.load (.int IntTy.u64) (.field (.field (.field (.var 7) 88) a) b)) IntTy.u64 :=
       fun ks lc a b h hk ha hb' => EvI.ld_u64 (F3 ks lc a b h hk ha (by omega)) A.hm (by omega)
     have L88 : ∀ ks lc (o : Nat), Has ks lc →
-        (7, (· = Val.ptr hL.spec.accbase (0 + i * 416))) ∈ ks → o ≤ 4 →
+        (7, (· = Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416))) ∈ ks → o ≤ 4 →
         EvI m lc (.load (.int IntTy.i32) (.field (.field (.var 7) 88) o)) IntTy.i32 :=
       fun ks lc o h hk ho => EvI.ld_i32 (F88 ks lc o h hk (by omega)) A.hm (by omega)
     refine GoodC.ite IntTy.i32 (fun lc h => L88 _ lc 4 h (by simp) (by omega)) ?_ GoodC.skip
@@ -892,14 +892,14 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
           GlTF.wrap32 (mo.accessors[i]).sparse.indices.bufferView < mo.bufferViews.length)
         (fun lc h => evGuardIdx (w32 _) hL.spec.hbvlen
           (EvI.ld_exact_i32 (F3 _ lc 8 8 h (by simp) (by omega) (by omega)) A.hm (by omega) (w32 _)
-            (by rw [show 0 + i * 416 + 88 + 8 + 8 = i * 416 + 104 by omega]; exact e104))
+            (by rw [show hL.spec.accbase.o + i * 416 + 88 + 8 + 8 = hL.spec.accbase.o + i * 416 + 104 by omega]; exact e104))
           (CBV _ lc h (by simp [KS0]))) (fun hF => ?_) (fun _ => GoodC.skip)
       have hvb := BV.hbnd _ hF.2
-      refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase
-          (0 + GlTF.wrap32 (mo.accessors[i]).sparse.indices.bufferView * 128)) _ _ (by simp [KS0])
-        (fun lc h => ⟨_, rfl, evSignedIdx _ _ _ _ _ 128 (BVP _ lc h (by simp [KS0]))
+      refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase.b
+          (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).sparse.indices.bufferView * 128)) _ _ (by simp [KS0])
+        (fun lc h => ⟨_, rfl, evSignedIdx _ _ _ _ _ 128 (BVP _ lc h (by simp [KS0]) (by omega))
           (EvI.ld_exact_i32 (F3 _ lc 8 8 h (by simp) (by omega) (by omega)) A.hm (by omega) (w32 _)
-            (by rw [show 0 + i * 416 + 88 + 8 + 8 = i * 416 + 104 by omega]; exact e104))
+            (by rw [show hL.spec.accbase.o + i * 416 + 88 + 8 + 8 = hL.spec.accbase.o + i * 416 + 104 by omega]; exact e104))
           hF.1 (by omega) BV.hm⟩) ?_
       refine GoodC.callIntro 15 (IntV IntTy.i32) 11 _ _ (by simp [KS0]) (fun lc h => size_call 15 11
         (Or.inl rfl) _ (LDI _ lc 8 12 h (by simp) (by omega) (by omega))) ?_
@@ -916,8 +916,8 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
           (LDU _ lc 8 0 h (by simp) (by omega) (by omega))
           (EvI.arithU .mul (by simp) rfl (h.evi m (k := 14) (t := IntTy.u64) (by simp))
             (EvI.cast IntTy.u64 (h.evi m (k := 15) (t := IntTy.i32) (by simp))))
-          (EvI.ld_u64 (evFieldE 32 (evVarP (h.eq (k := 6) (v := Val.ptr hL.spec.bvbase
-            (0 + GlTF.wrap32 (mo.accessors[i]).sparse.indices.bufferView * 128)) (by simp))) BV.hm (by omega))
+          (EvI.ld_u64 (evFieldE 32 (evVarP (h.eq (k := 6) (v := Val.ptr hL.spec.bvbase.b
+            (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).sparse.indices.bufferView * 128)) (by simp))) BV.hm (by omega))
             BV.hm (by omega)) (EvA.const _)) ?_
       exact GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (h.evi m (k := 16) (t := IntTy.i32) (by simp)))
         (GoodC.set3 cb cq mp mq [(16, _), (15, _), (6, _), (14, _), (10, _), (9, _), (8, _),
@@ -927,14 +927,14 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
           GlTF.wrap32 (mo.accessors[i]).sparse.values.bufferView < mo.bufferViews.length)
         (fun lc h => evGuardIdx (w32 _) hL.spec.hbvlen
           (EvI.ld_exact_i32 (F3 _ lc 96 0 h (by simp) (by omega) (by omega)) A.hm (by omega) (w32 _)
-            (by rw [show 0 + i * 416 + 88 + 96 + 0 = i * 416 + 184 by omega]; exact e184))
+            (by rw [show hL.spec.accbase.o + i * 416 + 88 + 96 + 0 = hL.spec.accbase.o + i * 416 + 184 by omega]; exact e184))
           (CBV _ lc h (by simp [KS0]))) (fun hF => ?_) (fun _ => GoodC.skip)
       have hvb := BV.hbnd _ hF.2
-      refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase
-          (0 + GlTF.wrap32 (mo.accessors[i]).sparse.values.bufferView * 128)) _ _ (by simp [KS0])
-        (fun lc h => ⟨_, rfl, evSignedIdx _ _ _ _ _ 128 (BVP _ lc h (by simp [KS0]))
+      refine GoodC.intro 6 (· = Val.ptr hL.spec.bvbase.b
+          (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).sparse.values.bufferView * 128)) _ _ (by simp [KS0])
+        (fun lc h => ⟨_, rfl, evSignedIdx _ _ _ _ _ 128 (BVP _ lc h (by simp [KS0]) (by omega))
           (EvI.ld_exact_i32 (F3 _ lc 96 0 h (by simp) (by omega) (by omega)) A.hm (by omega) (w32 _)
-            (by rw [show 0 + i * 416 + 88 + 96 + 0 = i * 416 + 184 by omega]; exact e184))
+            (by rw [show hL.spec.accbase.o + i * 416 + 88 + 96 + 0 = hL.spec.accbase.o + i * 416 + 184 by omega]; exact e184))
           hF.1 (by omega) BV.hm⟩) ?_
       refine GoodC.ite IntTy.i32 (fun lc h => ?_)
         (GoodC.set3 cb cq mp mq [(6, _), (14, _), (10, _), (9, _), (8, _), (7, _), (2, _)]
@@ -946,8 +946,8 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
           (LDU _ lc 96 8 h (by simp) (by omega) (by omega))
           (EvI.arithU .mul (by simp) rfl (h.evi m (k := 14) (t := IntTy.u64) (by simp))
             (h.evi m (k := 10) (t := IntTy.u64) (by simp)))
-          (EvI.ld_u64 (evFieldE 32 (evVarP (h.eq (k := 6) (v := Val.ptr hL.spec.bvbase
-            (0 + GlTF.wrap32 (mo.accessors[i]).sparse.values.bufferView * 128)) (by simp))) BV.hm (by omega))
+          (EvI.ld_u64 (evFieldE 32 (evVarP (h.eq (k := 6) (v := Val.ptr hL.spec.bvbase.b
+            (hL.spec.bvbase.o + GlTF.wrap32 (mo.accessors[i]).sparse.values.bufferView * 128)) (by simp))) BV.hm (by omega))
             BV.hm (by omega)) (EvA.const _)) ?_
       exact GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (h.evi m (k := 16) (t := IntTy.i32) (by simp)))
         (GoodC.set3 cb cq mp mq [(16, _), (6, _), (14, _), (10, _), (9, _), (8, _),

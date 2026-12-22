@@ -61,7 +61,7 @@ import GlTF.C.Proofs.T2IndicesOk
 import GlTF.C.Proofs.T2Verdict
 import GlTF.C.Proofs.T2SpecCalls
 import GlTF.C.Proofs.T2ModelLayout
-import GlTF.C.Proofs.T2LayoutLimits
+import GlTF.C.Proofs.T2LayoutEmpty
 import GlTF.C.Proofs.T2SpecReport
 import GlTF.C.Proofs.T2IndicesReport
 import GlTF.C.Proofs.T2ResourcesReport

@@ -267,12 +267,12 @@ theorem evLoadU32IndexField (loc : Locals) (m : Mem) (ro : Bool)
 
 theorem indices_loop0_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (bvbase : Nat) (bvblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (bvbase : Loc) (bvblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq)) (h1 : loc 1 = some (.int IntTy.u32 0))
     (hm : m mp = some mblk) (hmblk : mq + 68 ≤ mblk.length)
-    (hbvptr : List.take 8 (List.drop (mq + 56) mblk) =
-      encodeLE 8 (ptrPack (.ptr bvbase 0)))
-    (hbvbase : bvbase < 4294967296)
+    (hbvptr : 0 < mo.bufferViews.length → List.take 8 (List.drop (mq + 56) mblk) =
+      encodeLE 8 (ptrPack (.ptr bvbase.b bvbase.o)))
+    (hbvbase : bvbase.Ok)
     (hbvcount : List.take 4 (List.drop (mq + 64) mblk) =
       encodeLE 4 mo.bufferViews.length)
     (hvlen32 : mo.bufferViews.length < 4294967296)
@@ -330,15 +330,15 @@ theorem indices_loop0_exs
     have hokV : GlTF.validIdx bv.buffer mo.buffers.length = true := by
       simpa [okAt, List.getElem?_eq_getElem hilt, bv] using hOkB
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 56)) (.ptr bvbase 0) :=
-      evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 56 bvbase (by omega) hbvbase hbvptr
+        (.load .ptr (.field (.var 0) 56)) (.ptr bvbase.b bvbase.o) :=
+      evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 56 bvbase (by omega) hbvbase (hbvptr (by omega))
     have hfield : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.field (.index (.load .ptr (.field (.var 0) 56)) (.var 1) 128) 16))
         (.int IntTy.i32 (GlTF.wrap32 bv.buffer)) := by
       have hb := hbvs.hbuf i hilt
       exact evLoadI32IndexField lc m rr
-        (.load .ptr (.field (.var 0) 56)) bvbase 0 128 16 i 1
+        (.load .ptr (.field (.var 0) 56)) bvbase.b bvbase.o 128 16 i 1
         (GlTF.wrap32 bv.buffer) bvblk hbase hlc1 hbvs.hm
         (by have := hbvs.hbnd i hilt; omega) (t3_w32 bv.buffer) (by simpa [bv] using hb)
     have hbcnt : EvE Gen.prog ⟨lc, m, rr⟩
@@ -389,15 +389,15 @@ theorem indices_loop0_exs
     have hokF : GlTF.validIdx bv.buffer mo.buffers.length = false := by
       simpa [okAt, List.getElem?_eq_getElem hilt, bv] using hOkF
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 56)) (.ptr bvbase 0) :=
-      evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 56 bvbase (by omega) hbvbase hbvptr
+        (.load .ptr (.field (.var 0) 56)) (.ptr bvbase.b bvbase.o) :=
+      evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 56 bvbase (by omega) hbvbase (hbvptr (by omega))
     have hfield : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.field (.index (.load .ptr (.field (.var 0) 56)) (.var 1) 128) 16))
         (.int IntTy.i32 (GlTF.wrap32 bv.buffer)) := by
       have hb := hbvs.hbuf i hilt
       exact evLoadI32IndexField lc m rr
-        (.load .ptr (.field (.var 0) 56)) bvbase 0 128 16 i 1
+        (.load .ptr (.field (.var 0) 56)) bvbase.b bvbase.o 128 16 i 1
         (GlTF.wrap32 bv.buffer) bvblk hbase hlc1 hbvs.hm
         (by have := hbvs.hbnd i hilt; omega) (t3_w32 bv.buffer) (by simpa [bv] using hb)
     have hbcnt : EvE Gen.prog ⟨lc, m, rr⟩
@@ -678,14 +678,14 @@ theorem indices_loop1Rest_exs
 
 theorem indices_loop1_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (accbase : Nat) (ablk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (accbase : Loc) (ablk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h4 : loc 4 = some (.int IntTy.u32 mo.bufferViews.length))
     (hm : m mp = some mblk) (hmblk : mq + 68 ≤ mblk.length)
-    (hacptr : List.take 8 (List.drop (mq + 8) mblk) =
-      encodeLE 8 (ptrPack (.ptr accbase 0)))
-    (hacbase : accbase < 4294967296)
+    (hacptr : 0 < mo.accessors.length → List.take 8 (List.drop (mq + 8) mblk) =
+      encodeLE 8 (ptrPack (.ptr accbase.b accbase.o)))
+    (hacbase : accbase.Ok)
     (haccount : List.take 4 (List.drop (mq + 16) mblk) =
       encodeLE 4 mo.accessors.length)
     (halen32 : mo.accessors.length < 4294967296)
@@ -730,33 +730,33 @@ theorem indices_loop1_exs
           indices_loop1Rest)
         (if accessorIdxOk (mo.accessors[i]'hilt) mo.bufferViews.length then .normal
          else .ret (some (.int IntTy.i32 0)))
-        ⟨lc.upd 7 (.ptr accbase (i * 416)), m, rr⟩ := by
+        ⟨lc.upd 7 (.ptr accbase.b (accbase.o + i * 416)), m, rr⟩ := by
     intro i lc rr hilt hlc1 hlc4 hlc0
     let a : Accessor := mo.accessors[i]'hilt
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 8)) (.ptr accbase 0) :=
+        (.load .ptr (.field (.var 0) 8)) (.ptr accbase.b accbase.o) :=
       evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 8 accbase
-        (by omega) hacbase hacptr
+        (by omega) hacbase (hacptr (by omega))
     have hidx : EvE Gen.prog ⟨lc, m, rr⟩
         (.index (.load .ptr (.field (.var 0) 8)) (.var 1) 416)
-        (.ptr accbase (i * 416)) := by
-      simpa using evIndexPtrVar lc m rr 1 accbase 0 i ablk
+        (.ptr accbase.b (accbase.o + i * 416)) := by
+      simpa using evIndexPtrVar lc m rr 1 accbase.b accbase.o i ablk
         (.load .ptr (.field (.var 0) 8)) 416 hbase hlc1
         (by have := haccs.hbnd i hilt; omega) haccs.hm
     have hset7 : ExS Gen.prog ⟨lc, m, rr⟩
         (.set 7 (.index (.load .ptr (.field (.var 0) 8)) (.var 1) 416))
-        .normal ⟨lc.upd 7 (.ptr accbase (i * 416)), m, rr⟩ :=
-      ExS.set (i := 7) (v := .ptr accbase (i * 416)) hidx
-    let lcA := lc.upd 7 (.ptr accbase (i * 416))
-    have h7A : lcA 7 = some (.ptr accbase (i * 416)) := by
+        .normal ⟨lc.upd 7 (.ptr accbase.b (accbase.o + i * 416)), m, rr⟩ :=
+      ExS.set (i := 7) (v := .ptr accbase.b (accbase.o + i * 416)) hidx
+    let lcA := lc.upd 7 (.ptr accbase.b (accbase.o + i * 416))
+    have h7A : lcA 7 = some (.ptr accbase.b (accbase.o + i * 416)) := by
       simp [lcA, Locals.upd]
     have h4A : lcA 4 = some (.int IntTy.u32 mo.bufferViews.length) := by
-      show (lc.upd 7 (.ptr accbase (i * 416))) 4 = _
-      rw [show (lc.upd 7 (.ptr accbase (i * 416))) 4 = lc 4 from by simp [Locals.upd]]
+      show (lc.upd 7 (.ptr accbase.b (accbase.o + i * 416))) 4 = _
+      rw [show (lc.upd 7 (.ptr accbase.b (accbase.o + i * 416))) 4 = lc 4 from by simp [Locals.upd]]
       exact hlc4
     rcases haccs.hamap i hilt with
       ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7, hm8, hm9, hm10, hm11⟩
-    have hrest := indices_loop1Rest_exs lcA m rr accbase (i * 416) ablk a
+    have hrest := indices_loop1Rest_exs lcA m rr accbase.b (accbase.o + i * 416) ablk a
       mo.bufferViews.length h7A h4A hnbv32 haccs.hm
       (by have := haccs.hbnd i hilt; omega)
       (by simpa [a] using hm0) (by simpa [a] using hm5)
@@ -780,9 +780,9 @@ theorem indices_loop1_exs
     have hbodyN : ExS Gen.prog ⟨lc, m, rr⟩
         (.seq (.set 7 (.index (.load .ptr (.field (.var 0) 8)) (.var 1) 416))
           indices_loop1Rest) .normal
-        ⟨lc.upd 7 (.ptr accbase (i * 416)), m, rr⟩ := by
+        ⟨lc.upd 7 (.ptr accbase.b (accbase.o + i * 416)), m, rr⟩ := by
       simpa [a, hokV] using hbody
-    let lcA := lc.upd 7 (.ptr accbase (i * 416))
+    let lcA := lc.upd 7 (.ptr accbase.b (accbase.o + i * 416))
     have hlcA1 : lcA 1 = some (.int IntTy.u32 i) := by
       rw [show lcA 1 = lc 1 from by simp [lcA, Locals.upd]]
       exact hlc1
@@ -819,9 +819,9 @@ theorem indices_loop1_exs
         (.seq (.set 7 (.index (.load .ptr (.field (.var 0) 8)) (.var 1) 416))
           indices_loop1Rest)
         (.ret (some (.int IntTy.i32 0)))
-        ⟨lc.upd 7 (.ptr accbase (i * 416)), m, rr⟩ := by
+        ⟨lc.upd 7 (.ptr accbase.b (accbase.o + i * 416)), m, rr⟩ := by
       simpa [a, hokF] using hbody
-    let lcA := lc.upd 7 (.ptr accbase (i * 416))
+    let lcA := lc.upd 7 (.ptr accbase.b (accbase.o + i * 416))
     refine ⟨⟨lcA, m, rr⟩, hbodyR, rfl, ?_⟩
     show lcA 0 = some (.ptr mp mq)
     rw [show lcA 0 = lc 0 from by simp [lcA, Locals.upd]]
@@ -851,19 +851,19 @@ theorem indices_loop1_exs
   · exact hKeep.2.trans h0.symm
 
 
-structure I32FieldArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure I32FieldArrayAt (m : Mem) (base : Loc) (blk : Block)
     (stride foff : Nat) (vals : List Int32) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < vals.length), i * stride + foff + 4 ≤ blk.length
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < vals.length), base.o + i * stride + foff + 4 ≤ blk.length
   hval : ∀ i (hi : i < vals.length),
-    List.take 4 (List.drop (i * stride + foff) blk) =
+    List.take 4 (List.drop (base.o + i * stride + foff) blk) =
       encodeLE 4 (GlTF.wrap32 (vals[i]'hi))
 
 theorem idx_array_loop_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (mp mq : Nat) (mblk : Block)
     (countOff ptrOff : Nat)
-    (abase : Nat) (ablk : Block)
+    (abase : Loc) (ablk : Block)
     (stride foff : Nat) (vals : List Int32)
     (valExpr limExpr : Expr) (fid : Nat) (chk : Int32 → Bool)
     (lim lv4 : Nat)
@@ -871,10 +871,10 @@ theorem idx_array_loop_exs
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h4 : loc 4 = some (.int IntTy.u32 lv4))
     (hm : m mp = some mblk)
-    (hptr : List.take 8 (List.drop (mq + ptrOff) mblk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
+    (hptr : 0 < vals.length → List.take 8 (List.drop (mq + ptrOff) mblk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
     (hptrB : mq + ptrOff + 8 ≤ mblk.length)
-    (habase : abase < 4294967296)
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (mq + countOff) mblk) =
       encodeLE 4 vals.length)
     (hcountB : mq + countOff + 4 ≤ mblk.length)
@@ -1025,14 +1025,14 @@ theorem evLoadI32IndexDirect (loc : Locals) (m : Mem) (ro : Bool)
 
 theorem indices_loop11_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (imgbase : Nat) (imgblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (imgbase : Loc) (imgblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h4 : loc 4 = some (.int IntTy.u32 mo.bufferViews.length))
     (hm : m mp = some mblk) (hmblk : mq + 148 ≤ mblk.length)
-    (hiptr : List.take 8 (List.drop (mq + 136) mblk) =
-      encodeLE 8 (ptrPack (.ptr imgbase 0)))
-    (himgbase : imgbase < 4294967296)
+    (hiptr : 0 < mo.images.length → List.take 8 (List.drop (mq + 136) mblk) =
+      encodeLE 8 (ptrPack (.ptr imgbase.b imgbase.o)))
+    (himgbase : imgbase.Ok)
     (himgcount : List.take 4 (List.drop (mq + 144) mblk) =
       encodeLE 4 mo.images.length)
     (himg32 : mo.images.length < 4294967296)
@@ -1059,14 +1059,14 @@ theorem indices_loop11_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hlc0 hlc1
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 136)) (.ptr imgbase 0) :=
+        (.load .ptr (.field (.var 0) 136)) (.ptr imgbase.b imgbase.o) :=
       evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 136 imgbase
-        (by omega) himgbase hiptr
-    have hbnd : i * 176 + 56 + 4 ≤ imgblk.length := harr.hbnd i hi
-    have hfield : List.take 4 (List.drop (i * 176 + 56) imgblk) =
+        (by omega) himgbase (hiptr (by simpa [vals] using Nat.zero_lt_of_lt hi))
+    have hbnd : imgbase.o + i * 176 + 56 + 4 ≤ imgblk.length := harr.hbnd i hi
+    have hfield : List.take 4 (List.drop (imgbase.o + i * 176 + 56) imgblk) =
         encodeLE 4 (GlTF.wrap32 (vals[i]'hi)) := harr.hval i hi
     exact evLoadI32IndexField lc m rr
-      (.load .ptr (.field (.var 0) 136)) imgbase 0 176 56 i 1
+      (.load .ptr (.field (.var 0) 136)) imgbase.b imgbase.o 176 56 i 1
       (GlTF.wrap32 (vals[i]'hi)) imgblk hbase hlc1 harr.hm
       (by omega) (t3_w32 (vals[i]'hi)) (by simpa using hfield)
   have hlimEv : ∀ (lc : Locals) (rr : Bool),
@@ -1087,7 +1087,7 @@ theorem indices_loop11_exs
     (abase := imgbase) (ablk := imgblk) (stride := 176) (foff := 56)
     (vals := vals) (valExpr := valExpr) (limExpr := limExpr) (fid := 19)
     (chk := chk) (lim := mo.bufferViews.length) (lv4 := mo.bufferViews.length)
-    h0 h1 h4 hm hiptr (by omega) himgbase hcountVals (by omega)
+    h0 h1 h4 hm (fun h' => hiptr (by simpa [vals] using h')) (by omega) himgbase hcountVals (by omega)
     (by simpa [vals] using himg32) harr hnbv32 hvalAt hlimEv hcall
   obtain ⟨st', hL, hKeepM, hKeep0⟩ := hloop
   have hall : vals.all chk =
@@ -1111,14 +1111,14 @@ theorem indices_loop11_exs
 
 theorem indices_loop22_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (asbase : Nat) (asblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (asbase : Loc) (asblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h4 : loc 4 = some (.int IntTy.u32 mo.bufferViews.length))
     (hm : m mp = some mblk) (hmblk : mq + 260 ≤ mblk.length)
-    (hasptr : List.take 8 (List.drop (mq + 248) mblk) =
-      encodeLE 8 (ptrPack (.ptr asbase 0)))
-    (hasbase : asbase < 4294967296)
+    (hasptr : 0 < mo.audioSources.length → List.take 8 (List.drop (mq + 248) mblk) =
+      encodeLE 8 (ptrPack (.ptr asbase.b asbase.o)))
+    (hasbase : asbase.Ok)
     (hascount : List.take 4 (List.drop (mq + 256) mblk) =
       encodeLE 4 mo.audioSources.length)
     (has32 : mo.audioSources.length < 4294967296)
@@ -1145,14 +1145,14 @@ theorem indices_loop22_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hlc0 hlc1
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 248)) (.ptr asbase 0) :=
+        (.load .ptr (.field (.var 0) 248)) (.ptr asbase.b asbase.o) :=
       evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 248 asbase
-        (by omega) hasbase hasptr
-    have hbnd : i * 128 + 32 + 4 ≤ asblk.length := harr.hbnd i hi
-    have hfield : List.take 4 (List.drop (i * 128 + 32) asblk) =
+        (by omega) hasbase (hasptr (by simpa [vals] using Nat.zero_lt_of_lt hi))
+    have hbnd : asbase.o + i * 128 + 32 + 4 ≤ asblk.length := harr.hbnd i hi
+    have hfield : List.take 4 (List.drop (asbase.o + i * 128 + 32) asblk) =
         encodeLE 4 (GlTF.wrap32 (vals[i]'hi)) := harr.hval i hi
     exact evLoadI32IndexField lc m rr
-      (.load .ptr (.field (.var 0) 248)) asbase 0 128 32 i 1
+      (.load .ptr (.field (.var 0) 248)) asbase.b asbase.o 128 32 i 1
       (GlTF.wrap32 (vals[i]'hi)) asblk hbase hlc1 harr.hm
       (by omega) (t3_w32 (vals[i]'hi)) (by simpa using hfield)
   have hlimEv : ∀ (lc : Locals) (rr : Bool),
@@ -1173,7 +1173,7 @@ theorem indices_loop22_exs
     (abase := asbase) (ablk := asblk) (stride := 128) (foff := 32)
     (vals := vals) (valExpr := valExpr) (limExpr := limExpr) (fid := 19)
     (chk := chk) (lim := mo.bufferViews.length) (lv4 := mo.bufferViews.length)
-    h0 h1 h4 hm hasptr (by omega) hasbase hcountVals (by omega)
+    h0 h1 h4 hm (fun h' => hasptr (by simpa [vals] using h')) (by omega) hasbase hcountVals (by omega)
     (by simpa [vals] using has32) harr hnbv32 hvalAt hlimEv hcall
   obtain ⟨st', hL, hKeepM, hKeep0⟩ := hloop
   have hall : vals.all chk =
@@ -1194,14 +1194,14 @@ theorem indices_loop22_exs
 
 theorem indices_loop23_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (aebase : Nat) (aeblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (aebase : Loc) (aeblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h4 : loc 4 = some (.int IntTy.u32 mo.bufferViews.length))
     (hm : m mp = some mblk) (hmblk : mq + 260 ≤ mblk.length)
-    (haeptr : List.take 8 (List.drop (mq + 232) mblk) =
-      encodeLE 8 (ptrPack (.ptr aebase 0)))
-    (haebase : aebase < 4294967296)
+    (haeptr : 0 < mo.audioEmitters.length → List.take 8 (List.drop (mq + 232) mblk) =
+      encodeLE 8 (ptrPack (.ptr aebase.b aebase.o)))
+    (haebase : aebase.Ok)
     (haecount : List.take 4 (List.drop (mq + 240) mblk) =
       encodeLE 4 mo.audioEmitters.length)
     (hae32 : mo.audioEmitters.length < 4294967296)
@@ -1230,14 +1230,14 @@ theorem indices_loop23_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hlc0 hlc1
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 232)) (.ptr aebase 0) :=
+        (.load .ptr (.field (.var 0) 232)) (.ptr aebase.b aebase.o) :=
       evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 232 aebase
-        (by omega) haebase haeptr
-    have hbnd : i * 264 + 184 + 4 ≤ aeblk.length := harr.hbnd i hi
-    have hfield : List.take 4 (List.drop (i * 264 + 184) aeblk) =
+        (by omega) haebase (haeptr (by simpa [vals] using Nat.zero_lt_of_lt hi))
+    have hbnd : aebase.o + i * 264 + 184 + 4 ≤ aeblk.length := harr.hbnd i hi
+    have hfield : List.take 4 (List.drop (aebase.o + i * 264 + 184) aeblk) =
         encodeLE 4 (GlTF.wrap32 (vals[i]'hi)) := harr.hval i hi
     exact evLoadI32IndexField lc m rr
-      (.load .ptr (.field (.var 0) 232)) aebase 0 264 184 i 1
+      (.load .ptr (.field (.var 0) 232)) aebase.b aebase.o 264 184 i 1
       (GlTF.wrap32 (vals[i]'hi)) aeblk hbase hlc1 harr.hm
       (by omega) (t3_w32 (vals[i]'hi)) (by simpa using hfield)
   have hlimEv : ∀ (lc : Locals) (rr : Bool),
@@ -1259,7 +1259,7 @@ theorem indices_loop23_exs
     (abase := aebase) (ablk := aeblk) (stride := 264) (foff := 184)
     (vals := vals) (valExpr := valExpr) (limExpr := limExpr) (fid := 19)
     (chk := chk) (lim := mo.audioSources.length) (lv4 := mo.bufferViews.length)
-    h0 h1 h4 hm haeptr (by omega) haebase hcountVals (by omega)
+    h0 h1 h4 hm (fun h' => haeptr (by simpa [vals] using h')) (by omega) haebase hcountVals (by omega)
     (by simpa [vals] using hae32) harr has32 hvalAt hlimEv hcall
   obtain ⟨st', hL, hKeepM, hKeep0⟩ := hloop
   have hall : vals.all chk =
@@ -1280,14 +1280,14 @@ theorem indices_loop23_exs
 
 theorem indices_loop24_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (thbase : Nat) (thblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (thbase : Loc) (thblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h4 : loc 4 = some (.int IntTy.u32 mo.bufferViews.length))
     (hm : m mp = some mblk) (hmblk : mq + 292 ≤ mblk.length)
-    (hthptr : List.take 8 (List.drop (mq + 280) mblk) =
-      encodeLE 8 (ptrPack (.ptr thbase 0)))
-    (hthbase : thbase < 4294967296)
+    (hthptr : 0 < mo.thumbnails.length → List.take 8 (List.drop (mq + 280) mblk) =
+      encodeLE 8 (ptrPack (.ptr thbase.b thbase.o)))
+    (hthbase : thbase.Ok)
     (hthcount : List.take 4 (List.drop (mq + 288) mblk) =
       encodeLE 4 mo.thumbnails.length)
     (hth32 : mo.thumbnails.length < 4294967296)
@@ -1311,14 +1311,14 @@ theorem indices_loop24_exs
         (.int IntTy.i32 (GlTF.wrap32 (mo.thumbnails[i]'hi))) := by
     intro lc rr i hi hlc0 hlc1
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 0) 280)) (.ptr thbase 0) :=
+        (.load .ptr (.field (.var 0) 280)) (.ptr thbase.b thbase.o) :=
       evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 280 thbase
-        (by omega) hthbase hthptr
-    have hbnd : i * 4 + 0 + 4 ≤ thblk.length := harr.hbnd i hi
-    have hfield : List.take 4 (List.drop (i * 4 + 0) thblk) =
+        (by omega) hthbase (hthptr (by omega))
+    have hbnd : thbase.o + i * 4 + 0 + 4 ≤ thblk.length := harr.hbnd i hi
+    have hfield : List.take 4 (List.drop (thbase.o + i * 4 + 0) thblk) =
         encodeLE 4 (GlTF.wrap32 (mo.thumbnails[i]'hi)) := harr.hval i hi
     exact evLoadI32IndexDirect lc m rr
-      (.load .ptr (.field (.var 0) 280)) thbase 0 4 i 1
+      (.load .ptr (.field (.var 0) 280)) thbase.b thbase.o 4 i 1
       (GlTF.wrap32 (mo.thumbnails[i]'hi)) thblk hbase hlc1 harr.hm
       (by omega) (t3_w32 (mo.thumbnails[i]'hi)) (by simpa using hfield)
   have hlimEv : ∀ (lc : Locals) (rr : Bool),
@@ -1363,7 +1363,7 @@ theorem local_array_loop_exs
     (bl cl : Nat) (hblNe : bl ≠ cl)
     (bp bq : Nat) (bblk : Block)
     (countOff ptrOff : Nat)
-    (abase : Nat) (ablk : Block)
+    (abase : Loc) (ablk : Block)
     (stride foff : Nat) (vals : List Int32)
     (valExpr limExpr : Expr) (fid : Nat) (chk : Int32 → Bool)
     (lim : Nat) (Fix : Locals → Prop)
@@ -1371,10 +1371,10 @@ theorem local_array_loop_exs
     (hcl0 : loc cl = some (.int IntTy.u32 0))
     (hFixInit : Fix loc)
     (hmB : m bp = some bblk)
-    (hptr : List.take 8 (List.drop (bq + ptrOff) bblk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + ptrOff) bblk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
     (hptrB : bq + ptrOff + 8 ≤ bblk.length)
-    (habase : abase < 4294967296)
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + countOff) bblk) =
       encodeLE 4 vals.length)
     (hcountB : bq + countOff + 4 ≤ bblk.length)
@@ -1518,14 +1518,14 @@ theorem local_array_loop_exs
 theorem indices_loop2_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (pb po : Nat) (pblk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (nAcc : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (nAcc : Nat)
     (h9 : loc 9 = some (.ptr pb po))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (h10 : loc 10 = some (.int IntTy.u32 0))
     (hm : m pb = some pblk) (hbnd : po + 12 ≤ pblk.length)
-    (hptr : List.take 8 (List.drop (po + 0) pblk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (po + 0) pblk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (po + 8) pblk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -1551,11 +1551,11 @@ theorem indices_loop2_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 9) 0)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 9) 0)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 9 pb po pblk hbl hm 0 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     exact evLoadI32IndexField lc m rr
-      (.load .ptr (.field (.var 9) 0)) abase 0 24 16 i 10
+      (.load .ptr (.field (.var 9) 0)) abase.b abase.o 24 16 i 10
       (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
       (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
       (by simpa using harr.hval i hi)
@@ -1604,15 +1604,15 @@ theorem indices_loop2_exs
 theorem indices_loop7_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (limv : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (limv : Nat)
     (hBl : loc 14 = some (.ptr bp bq))
     (hCl : loc 15 = some (.int IntTy.u32 0))
     (hLim : loc 5 = some (.int IntTy.u32 limv))
     (hm : m bp = some blk) (hbnd : bq + 64 + 4 ≤ blk.length)
     (hptr0 : 56 + 8 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 56) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + 56) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 64) blk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -1638,15 +1638,15 @@ theorem indices_loop7_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 14) 56)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 14) 56)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 14 bp bq blk hbl hm 56 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     have hdirect : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.index (.load .ptr (.field (.var 14) 56)) (.var 15) 4))
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) :=
       evLoadI32IndexDirect lc m rr
-        (.load .ptr (.field (.var 14) 56)) abase 0 4 i 15
+        (.load .ptr (.field (.var 14) 56)) abase.b abase.o 4 i 15
         (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
         (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
         (by simpa using harr.hval i hi)
@@ -1696,15 +1696,15 @@ theorem indices_loop7_exs
 theorem indices_loop8_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (limv : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (limv : Nat)
     (hBl : loc 14 = some (.ptr bp bq))
     (hCl : loc 15 = some (.int IntTy.u32 0))
     (hLim : loc 5 = some (.int IntTy.u32 limv))
     (hm : m bp = some blk) (hbnd : bq + 48 + 4 ≤ blk.length)
     (hptr0 : 40 + 8 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 40) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + 40) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 48) blk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -1730,15 +1730,15 @@ theorem indices_loop8_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 14) 40)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 14) 40)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 14 bp bq blk hbl hm 40 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     have hdirect : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.index (.load .ptr (.field (.var 14) 40)) (.var 15) 4))
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) :=
       evLoadI32IndexDirect lc m rr
-        (.load .ptr (.field (.var 14) 40)) abase 0 4 i 15
+        (.load .ptr (.field (.var 14) 40)) abase.b abase.o 4 i 15
         (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
         (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
         (by simpa using harr.hval i hi)
@@ -1788,15 +1788,15 @@ theorem indices_loop8_exs
 theorem indices_loop12_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (limv : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (limv : Nat)
     (hBl : loc 16 = some (.ptr bp bq))
     (hCl : loc 17 = some (.int IntTy.u32 0))
     (hLim : loc 5 = some (.int IntTy.u32 limv))
     (hm : m bp = some blk) (hbnd : bq + 32 + 4 ≤ blk.length)
     (hptr0 : 24 + 8 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 24) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + 24) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 32) blk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -1822,15 +1822,15 @@ theorem indices_loop12_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 16) 24)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 16) 24)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 16 bp bq blk hbl hm 24 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     have hdirect : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.index (.load .ptr (.field (.var 16) 24)) (.var 17) 4))
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) :=
       evLoadI32IndexDirect lc m rr
-        (.load .ptr (.field (.var 16) 24)) abase 0 4 i 17
+        (.load .ptr (.field (.var 16) 24)) abase.b abase.o 4 i 17
         (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
         (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
         (by simpa using harr.hval i hi)
@@ -1880,15 +1880,15 @@ theorem indices_loop12_exs
 theorem indices_loop17_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (limv : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (limv : Nat)
     (hBl : loc 20 = some (.ptr bp bq))
     (hCl : loc 21 = some (.int IntTy.u32 0))
     (hLim : loc 5 = some (.int IntTy.u32 limv))
     (hm : m bp = some blk) (hbnd : bq + 24 + 4 ≤ blk.length)
     (hptr0 : 16 + 8 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 16) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + 16) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 24) blk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -1914,15 +1914,15 @@ theorem indices_loop17_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 20) 16)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 20) 16)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 20 bp bq blk hbl hm 16 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     have hdirect : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.index (.load .ptr (.field (.var 20) 16)) (.var 21) 4))
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) :=
       evLoadI32IndexDirect lc m rr
-        (.load .ptr (.field (.var 20) 16)) abase 0 4 i 21
+        (.load .ptr (.field (.var 20) 16)) abase.b abase.o 4 i 21
         (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
         (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
         (by simpa using harr.hval i hi)
@@ -1973,7 +1973,7 @@ theorem indices_loop18_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (mp mq : Nat) (mblk : Block)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (limv : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (limv : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (hBl : loc 20 = some (.ptr bp bq))
     (hCl : loc 21 = some (.int IntTy.u32 0))
@@ -1982,9 +1982,9 @@ theorem indices_loop18_exs
       encodeLE 4 limv)
     (hLim32 : limv < 4294967296)
     (hStructM : m bp = some blk) (hStructB : bq + 40 + 4 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 32) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + 32) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 40) blk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -2009,11 +2009,11 @@ theorem indices_loop18_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 20) 32)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 20) 32)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 20 bp bq blk hbl hStructM 32 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     exact evLoadI32IndexDirect lc m rr
-      (.load .ptr (.field (.var 20) 32)) abase 0 4 i 21
+      (.load .ptr (.field (.var 20) 32)) abase.b abase.o 4 i 21
       (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
       (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
       (by simpa using harr.hval i hi)
@@ -2063,7 +2063,7 @@ theorem indices_loop20_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (mp mq : Nat) (mblk : Block)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block) (vals : List Int32) (limv : Nat)
+    (abase : Loc) (ablk : Block) (vals : List Int32) (limv : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (hBl : loc 22 = some (.ptr bp bq))
     (hCl : loc 23 = some (.int IntTy.u32 0))
@@ -2072,9 +2072,9 @@ theorem indices_loop20_exs
       encodeLE 4 limv)
     (hLim32 : limv < 4294967296)
     (hStructM : m bp = some blk) (hStructB : bq + 80 + 4 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 72) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < vals.length → List.take 8 (List.drop (bq + 72) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 80) blk) =
       encodeLE 4 vals.length)
     (hcnt32 : vals.length < 4294967296)
@@ -2099,11 +2099,11 @@ theorem indices_loop20_exs
         (.int IntTy.i32 (GlTF.wrap32 (vals[i]'hi))) := by
     intro lc rr i hi hfix hbl hcl
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 22) 72)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 22) 72)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 22 bp bq blk hbl hStructM 72 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     exact evLoadI32IndexDirect lc m rr
-      (.load .ptr (.field (.var 22) 72)) abase 0 4 i 23
+      (.load .ptr (.field (.var 22) 72)) abase.b abase.o 4 i 23
       (GlTF.wrap32 (vals[i]'hi)) ablk hbase hcl harr.hm
       (by have := harr.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
       (by simpa using harr.hval i hi)
@@ -2149,26 +2149,26 @@ theorem indices_loop20_exs
   simpa using hL
 
 
-structure TextureIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure TextureIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
     (texs : List Texture) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < texs.length), i * 96 + 24 ≤ blk.length
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < texs.length), base.o + i * 96 + 24 ≤ blk.length
   hsource : ∀ i (hi : i < texs.length),
-    List.take 4 (List.drop (i * 96 + 20) blk) =
+    List.take 4 (List.drop (base.o + i * 96 + 20) blk) =
       encodeLE 4 (GlTF.wrap32 texs[i].source)
   hsampler : ∀ i (hi : i < texs.length),
-    List.take 4 (List.drop (i * 96 + 16) blk) =
+    List.take 4 (List.drop (base.o + i * 96 + 16) blk) =
       encodeLE 4 (GlTF.wrap32 texs[i].sampler)
 
 theorem indices_loop10_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (texbase : Nat) (texblk : Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (texbase : Loc) (texblk : Block) (mo : Model)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (hm : m mp = some mblk) (hmblk : mq + 180 ≤ mblk.length)
-    (htptr : List.take 8 (List.drop (mq + 120) mblk) =
-      encodeLE 8 (ptrPack (.ptr texbase 0)))
-    (htbase : texbase < 4294967296)
+    (htptr : 0 < mo.textures.length → List.take 8 (List.drop (mq + 120) mblk) =
+      encodeLE 8 (ptrPack (.ptr texbase.b texbase.o)))
+    (htbase : texbase.Ok)
     (htcount : List.take 4 (List.drop (mq + 128) mblk) =
       encodeLE 4 mo.textures.length)
     (ht32 : mo.textures.length < 4294967296)
@@ -2230,13 +2230,13 @@ theorem indices_loop10_exs
     intro lc rr i hilt hlc0 hlc1
     let t := mo.textures[i]'hilt
     have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 120 texbase
-      (by omega) htbase htptr
+      (by omega) htbase (htptr (by omega))
     have hsrcF : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.i32)
           (.field (.index (.load .ptr (.field (.var 0) 120)) (.var 1) 96) 20))
         (.int IntTy.i32 (GlTF.wrap32 t.source)) :=
       evLoadI32IndexField lc m rr (.load .ptr (.field (.var 0) 120))
-        texbase 0 96 20 i 1 (GlTF.wrap32 t.source) texblk hbase hlc1
+        texbase.b texbase.o 96 20 i 1 (GlTF.wrap32 t.source) texblk hbase hlc1
         htexs.hm (by have := htexs.hbnd i hilt; omega)
         (t3_w32 t.source) (by simpa [t] using htexs.hsource i hilt)
     have hlim1 := evFieldU32 lc m rr 0 mp mq mblk hlc0 hm 144
@@ -2255,7 +2255,7 @@ theorem indices_loop10_exs
           (.field (.index (.load .ptr (.field (.var 0) 120)) (.var 1) 96) 16))
         (.int IntTy.i32 (GlTF.wrap32 t.sampler)) :=
       evLoadI32IndexField lc m rr (.load .ptr (.field (.var 0) 120))
-        texbase 0 96 16 i 1 (GlTF.wrap32 t.sampler) texblk hbase hlc1
+        texbase.b texbase.o 96 16 i 1 (GlTF.wrap32 t.sampler) texblk hbase hlc1
         htexs.hm (by have := htexs.hbnd i hilt; omega)
         (t3_w32 t.sampler) (by simpa [t] using htexs.hsampler i hilt)
     have hlim2 := evFieldU32 lc m rr 0 mp mq mblk hlc0 hm 176
@@ -2381,22 +2381,22 @@ theorem indices_loop10_exs
   simpa [hrange] using hL
 
 
-structure SkinIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
-    (skins : List Skin) (jbase : Nat → Nat) (jblk : Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < skins.length), i * 112 + 36 ≤ blk.length
+structure SkinIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
+    (skins : List Skin) (jbase : Nat → Loc) (jblk : Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < skins.length), base.o + i * 112 + 36 ≤ blk.length
   hibm : ∀ i (hi : i < skins.length),
-    List.take 4 (List.drop (i * 112 + 16) blk) =
+    List.take 4 (List.drop (base.o + i * 112 + 16) blk) =
       encodeLE 4 (GlTF.wrap32 skins[i].inverseBindMatrices)
   hskel : ∀ i (hi : i < skins.length),
-    List.take 4 (List.drop (i * 112 + 20) blk) =
+    List.take 4 (List.drop (base.o + i * 112 + 20) blk) =
       encodeLE 4 (GlTF.wrap32 skins[i].skeleton)
   hjptr : ∀ i (hi : i < skins.length),
-    List.take 8 (List.drop (i * 112 + 24) blk) =
-      encodeLE 8 (ptrPack (.ptr (jbase i) 0))
-  hjbase : ∀ i (hi : i < skins.length), jbase i < 4294967296
+    0 < skins[i].joints.length → List.take 8 (List.drop (base.o + i * 112 + 24) blk) =
+      encodeLE 8 (ptrPack (.ptr (jbase i).b (jbase i).o))
+  hjbase : ∀ i (hi : i < skins.length), (jbase i).Ok
   hjcount : ∀ i (hi : i < skins.length),
-    List.take 4 (List.drop (i * 112 + 32) blk) =
+    List.take 4 (List.drop (base.o + i * 112 + 32) blk) =
       encodeLE 4 skins[i].joints.length
   hjlen32 : ∀ i (hi : i < skins.length), skins[i].joints.length < 4294967296
   hjarr : ∀ i (hi : i < skins.length),
@@ -2405,17 +2405,17 @@ structure SkinIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
 
 theorem indices_loop13_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (skbase : Nat) (skblk : Block)
-    (jbase : Nat → Nat) (jblk : Nat → Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (skbase : Loc) (skblk : Block)
+    (jbase : Nat → Loc) (jblk : Nat → Block) (mo : Model)
     (nAcc nNodes : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (h5 : loc 5 = some (.int IntTy.u32 nNodes))
     (hm : m mp = some mblk) (hmblk : mq + 164 ≤ mblk.length)
-    (hskptr : List.take 8 (List.drop (mq + 152) mblk) =
-      encodeLE 8 (ptrPack (.ptr skbase 0)))
-    (hskbase : skbase < 4294967296)
+    (hskptr : 0 < mo.skins.length → List.take 8 (List.drop (mq + 152) mblk) =
+      encodeLE 8 (ptrPack (.ptr skbase.b skbase.o)))
+    (hskbase : skbase.Ok)
     (hskcount : List.take 4 (List.drop (mq + 160) mblk) =
       encodeLE 4 mo.skins.length)
     (hsk32 : mo.skins.length < 4294967296)
@@ -2480,23 +2480,23 @@ theorem indices_loop13_exs
     intro i lc rr hilt hlc0 hlc1 hlc3 hlc5
     let sk := mo.skins[i]'hilt
     have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 152 skbase
-      (by omega) hskbase hskptr
+      (by omega) hskbase (hskptr (by omega))
     have hidx : EvE Gen.prog ⟨lc, m, rr⟩
         (.index (.load .ptr (.field (.var 0) 152)) (.var 1) 112)
-        (.ptr skbase (i * 112)) := by
-      simpa using evIndexPtrVar lc m rr 1 skbase 0 i skblk
+        (.ptr skbase.b (skbase.o + i * 112)) := by
+      simpa using evIndexPtrVar lc m rr 1 skbase.b skbase.o i skblk
         (.load .ptr (.field (.var 0) 152)) 112 hbase hlc1
         (by have := hskins.hbnd i hilt; omega) hskins.hm
     have hset16 : ExS Gen.prog ⟨lc, m, rr⟩ set16 Outcome.normal
-        ⟨lc.upd 16 (.ptr skbase (i * 112)), m, rr⟩ :=
-      ExS.set (i := 16) (v := .ptr skbase (i * 112)) hidx
-    let lcA := lc.upd 16 (.ptr skbase (i * 112))
-    have hA16 : lcA 16 = some (.ptr skbase (i * 112)) := by simp [lcA, Locals.upd]
+        ⟨lc.upd 16 (.ptr skbase.b (skbase.o + i * 112)), m, rr⟩ :=
+      ExS.set (i := 16) (v := .ptr skbase.b (skbase.o + i * 112)) hidx
+    let lcA := lc.upd 16 (.ptr skbase.b (skbase.o + i * 112))
+    have hA16 : lcA 16 = some (.ptr skbase.b (skbase.o + i * 112)) := by simp [lcA, Locals.upd]
     have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
     have hA1 : lcA 1 = lc 1 := by simp [lcA, Locals.upd]
     have hA3 : lcA 3 = lc 3 := by simp [lcA, Locals.upd]
     have hA5 : lcA 5 = lc 5 := by simp [lcA, Locals.upd]
-    have hf1 := evFieldI32 lcA m rr 16 skbase (i * 112) skblk hA16 hskins.hm 16
+    have hf1 := evFieldI32 lcA m rr 16 skbase.b (skbase.o + i * 112) skblk hA16 hskins.hm 16
       (GlTF.wrap32 sk.inverseBindMatrices) (by have := hskins.hbnd i hilt; omega)
       (t3_w32 sk.inverseBindMatrices) (by simpa [sk] using hskins.hibm i hilt)
     have hlim3 : EvE Gen.prog ⟨lcA, m, rr⟩ (.var 3) (.int IntTy.u32 nAcc) :=
@@ -2504,7 +2504,7 @@ theorem indices_loop13_exs
         (by show lcA 3 = _; rw [hA3]; exact hlc3)
     have hc1 := evCallOptIdxOk lcA m rr _ _ sk.inverseBindMatrices nAcc hnacc32 hf1 hlim3
     have hl1 := evLnotBool lcA m rr _ _ (by simpa [boolVal] using hc1)
-    have hf2 := evFieldI32 lcA m rr 16 skbase (i * 112) skblk hA16 hskins.hm 20
+    have hf2 := evFieldI32 lcA m rr 16 skbase.b (skbase.o + i * 112) skblk hA16 hskins.hm 20
       (GlTF.wrap32 sk.skeleton) (by have := hskins.hbnd i hilt; omega)
       (t3_w32 sk.skeleton) (by simpa [sk] using hskins.hskel i hilt)
     have hlim5 : EvE Gen.prog ⟨lcA, m, rr⟩ (.var 5) (.int IntTy.u32 nNodes) :=
@@ -2529,7 +2529,7 @@ theorem indices_loop13_exs
           ExS.set (i := 17)
             (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
         let lcB := lcA.upd 17 (.int IntTy.u32 0)
-        have hB16 : lcB 16 = some (.ptr skbase (i * 112)) := by
+        have hB16 : lcB 16 = some (.ptr skbase.b (skbase.o + i * 112)) := by
           rw [show lcB 16 = lcA 16 from by simp [lcB, Locals.upd]]; exact hA16
         have hB17 : lcB 17 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
         have hB5 : lcB 5 = some (.int IntTy.u32 nNodes) := by
@@ -2537,7 +2537,7 @@ theorem indices_loop13_exs
           rw [hA5]; exact hlc5
         obtain ⟨stI, hInner, hMemI, h16I, h5I, hFrameI, hRoI⟩ :=
           indices_loop12_exs (loc := lcB) (m := m) (ro := rr)
-            (bp := skbase) (bq := i * 112) (blk := skblk)
+            (bp := skbase.b) (bq := skbase.o + i * 112) (blk := skblk)
             (abase := jbase i) (ablk := jblk i) (vals := sk.joints) (limv := nNodes)
             hB16 hB17 hB5 hskins.hm
             (by have := hskins.hbnd i hilt; omega)
@@ -2700,60 +2700,60 @@ theorem indices_loop13_exs
   simpa [hrange] using hL
 
 
-structure MaterialIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure MaterialIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
     (mats : List Material)
-    (lbase : Nat → Nat) (lblk : Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < mats.length), i * 696 + 548 ≤ blk.length
+    (lbase : Nat → Loc) (lblk : Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < mats.length), base.o + i * 696 + 548 ≤ blk.length
   hbaseColor : ∀ i (hi : i < mats.length),
-    List.take 4 (List.drop (i * 696 + 120) blk) =
+    List.take 4 (List.drop (base.o + i * 696 + 120) blk) =
       encodeLE 4 (GlTF.wrap32 mats[i].pbr.baseColorTexture.index)
   hmetal : ∀ i (hi : i < mats.length),
-    List.take 4 (List.drop (i * 696 + 216) blk) =
+    List.take 4 (List.drop (base.o + i * 696 + 216) blk) =
       encodeLE 4 (GlTF.wrap32 mats[i].pbr.metallicRoughnessTexture.index)
   hnormal : ∀ i (hi : i < mats.length),
-    List.take 4 (List.drop (i * 696 + 368) blk) =
+    List.take 4 (List.drop (base.o + i * 696 + 368) blk) =
       encodeLE 4 (GlTF.wrap32 mats[i].normalTexture.index)
   hoccl : ∀ i (hi : i < mats.length),
-    List.take 4 (List.drop (i * 696 + 456) blk) =
+    List.take 4 (List.drop (base.o + i * 696 + 456) blk) =
       encodeLE 4 (GlTF.wrap32 mats[i].occlusionTexture.index)
   hemis : ∀ i (hi : i < mats.length),
-    List.take 4 (List.drop (i * 696 + 544) blk) =
+    List.take 4 (List.drop (base.o + i * 696 + 544) blk) =
       encodeLE 4 (GlTF.wrap32 mats[i].emissiveTexture.index)
   hlptr : ∀ i (hi : i < mats.length),
-    List.take 8 (List.drop (i * 696 + 72) blk) =
-      encodeLE 8 (ptrPack (.ptr (lbase i) 0))
-  hlbase : ∀ i (hi : i < mats.length), lbase i < 4294967296
+    0 < mats[i].lods.length → List.take 8 (List.drop (base.o + i * 696 + 72) blk) =
+      encodeLE 8 (ptrPack (.ptr (lbase i).b (lbase i).o))
+  hlbase : ∀ i (hi : i < mats.length), (lbase i).Ok
   hlcount : ∀ i (hi : i < mats.length),
-    List.take 4 (List.drop (i * 696 + 80) blk) =
+    List.take 4 (List.drop (base.o + i * 696 + 80) blk) =
       encodeLE 4 mats[i].lods.length
   hllen32 : ∀ i (hi : i < mats.length), mats[i].lods.length < 4294967296
   hlarr : ∀ i (hi : i < mats.length),
     I32FieldArrayAt m (lbase i) (lblk i) 4 0 mats[i].lods
 
 
-structure SceneIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure SceneIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
     (scenes : List Scene)
-    (nbase : Nat → Nat) (nblk : Nat → Block)
-    (ebase : Nat → Nat) (eblk : Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < scenes.length), i * 120 + 44 ≤ blk.length
+    (nbase : Nat → Loc) (nblk : Nat → Block)
+    (ebase : Nat → Loc) (eblk : Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < scenes.length), base.o + i * 120 + 44 ≤ blk.length
   hnptr : ∀ i (hi : i < scenes.length),
-    List.take 8 (List.drop (i * 120 + 16) blk) =
-      encodeLE 8 (ptrPack (.ptr (nbase i) 0))
-  hnbase : ∀ i (hi : i < scenes.length), nbase i < 4294967296
+    0 < scenes[i].nodes.length → List.take 8 (List.drop (base.o + i * 120 + 16) blk) =
+      encodeLE 8 (ptrPack (.ptr (nbase i).b (nbase i).o))
+  hnbase : ∀ i (hi : i < scenes.length), (nbase i).Ok
   hncount : ∀ i (hi : i < scenes.length),
-    List.take 4 (List.drop (i * 120 + 24) blk) =
+    List.take 4 (List.drop (base.o + i * 120 + 24) blk) =
       encodeLE 4 scenes[i].nodes.length
   hnlen32 : ∀ i (hi : i < scenes.length), scenes[i].nodes.length < 4294967296
   hnarr : ∀ i (hi : i < scenes.length),
     I32FieldArrayAt m (nbase i) (nblk i) 4 0 scenes[i].nodes
   heptr : ∀ i (hi : i < scenes.length),
-    List.take 8 (List.drop (i * 120 + 32) blk) =
-      encodeLE 8 (ptrPack (.ptr (ebase i) 0))
-  hebase : ∀ i (hi : i < scenes.length), ebase i < 4294967296
+    0 < scenes[i].audioEmitters.length → List.take 8 (List.drop (base.o + i * 120 + 32) blk) =
+      encodeLE 8 (ptrPack (.ptr (ebase i).b (ebase i).o))
+  hebase : ∀ i (hi : i < scenes.length), (ebase i).Ok
   hecount : ∀ i (hi : i < scenes.length),
-    List.take 4 (List.drop (i * 120 + 40) blk) =
+    List.take 4 (List.drop (base.o + i * 120 + 40) blk) =
       encodeLE 4 scenes[i].audioEmitters.length
   helen32 : ∀ i (hi : i < scenes.length),
     scenes[i].audioEmitters.length < 4294967296
@@ -2762,17 +2762,17 @@ structure SceneIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
 
 theorem indices_loop19_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (scbase : Nat) (scblk : Block)
-    (nbase : Nat → Nat) (nblk : Nat → Block)
-    (ebase : Nat → Nat) (eblk : Nat → Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (scbase : Loc) (scblk : Block)
+    (nbase : Nat → Loc) (nblk : Nat → Block)
+    (ebase : Nat → Loc) (eblk : Nat → Block) (mo : Model)
     (nNodes : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h5 : loc 5 = some (.int IntTy.u32 nNodes))
     (hm : m mp = some mblk) (hmblk : mq + 244 ≤ mblk.length)
-    (hscptr : List.take 8 (List.drop (mq + 200) mblk) =
-      encodeLE 8 (ptrPack (.ptr scbase 0)))
-    (hscbase : scbase < 4294967296)
+    (hscptr : 0 < mo.scenes.length → List.take 8 (List.drop (mq + 200) mblk) =
+      encodeLE 8 (ptrPack (.ptr scbase.b scbase.o)))
+    (hscbase : scbase.Ok)
     (hsccount : List.take 4 (List.drop (mq + 208) mblk) =
       encodeLE 4 mo.scenes.length)
     (hsc32 : mo.scenes.length < 4294967296)
@@ -2827,24 +2827,24 @@ theorem indices_loop19_exs
     intro i lc rr hilt hlc0 hlc1 hlc5
     let sc := mo.scenes[i]'hilt
     have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 200 scbase
-      (by omega) hscbase hscptr
+      (by omega) hscbase (hscptr (by omega))
     have hidx : EvE Gen.prog ⟨lc, m, rr⟩
         (.index (.load .ptr (.field (.var 0) 200)) (.var 1) 120)
-        (.ptr scbase (i * 120)) := by
-      simpa using evIndexPtrVar lc m rr 1 scbase 0 i scblk
+        (.ptr scbase.b (scbase.o + i * 120)) := by
+      simpa using evIndexPtrVar lc m rr 1 scbase.b scbase.o i scblk
         (.load .ptr (.field (.var 0) 200)) 120 hbase hlc1
         (by have := hscenes.hbnd i hilt; omega) hscenes.hm
     have hset20 : ExS Gen.prog ⟨lc, m, rr⟩ set20 Outcome.normal
-        ⟨lc.upd 20 (.ptr scbase (i * 120)), m, rr⟩ :=
-      ExS.set (i := 20) (v := .ptr scbase (i * 120)) hidx
-    let lcA := lc.upd 20 (.ptr scbase (i * 120))
-    have hA20 : lcA 20 = some (.ptr scbase (i * 120)) := by simp [lcA, Locals.upd]
+        ⟨lc.upd 20 (.ptr scbase.b (scbase.o + i * 120)), m, rr⟩ :=
+      ExS.set (i := 20) (v := .ptr scbase.b (scbase.o + i * 120)) hidx
+    let lcA := lc.upd 20 (.ptr scbase.b (scbase.o + i * 120))
+    have hA20 : lcA 20 = some (.ptr scbase.b (scbase.o + i * 120)) := by simp [lcA, Locals.upd]
     have hset21A : ExS Gen.prog ⟨lcA, m, rr⟩ set21 Outcome.normal
         ⟨lcA.upd 21 (.int IntTy.u32 0), m, rr⟩ :=
       ExS.set (i := 21)
         (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
     let lcB := lcA.upd 21 (.int IntTy.u32 0)
-    have hB20 : lcB 20 = some (.ptr scbase (i * 120)) := by
+    have hB20 : lcB 20 = some (.ptr scbase.b (scbase.o + i * 120)) := by
       rw [show lcB 20 = lcA 20 from by simp [lcB, Locals.upd]]; exact hA20
     have hB21 : lcB 21 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
     have hB5 : lcB 5 = some (.int IntTy.u32 nNodes) := by
@@ -2852,7 +2852,7 @@ theorem indices_loop19_exs
       show lcA 5 = _; rw [show lcA 5 = lc 5 from by simp [lcA, Locals.upd]]; exact hlc5
     obtain ⟨st1, hLoop17, hMem1, h20_1, h5_1, hFrame1, hRo1⟩ :=
       indices_loop17_exs (loc := lcB) (m := m) (ro := rr)
-        (bp := scbase) (bq := i * 120) (blk := scblk)
+        (bp := scbase.b) (bq := scbase.o + i * 120) (blk := scblk)
         (abase := nbase i) (ablk := nblk i) (vals := sc.nodes) (limv := nNodes)
         hB20 hB21 hB5 hscenes.hm
         (by have := hscenes.hbnd i hilt; omega)
@@ -2880,7 +2880,7 @@ theorem indices_loop19_exs
         have h := ExS.set (p := Gen.prog) (s := st1) (i := 21)
           (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
         simpa [set21, lcC, hMem1, hRo1] using h
-      have hC20 : lcC 20 = some (.ptr scbase (i * 120)) := by
+      have hC20 : lcC 20 = some (.ptr scbase.b (scbase.o + i * 120)) := by
         rw [show lcC 20 = st1.locals 20 from by simp [lcC, Locals.upd]]
         exact h20_1
       have hC21 : lcC 21 = some (.int IntTy.u32 0) := by simp [lcC, Locals.upd]
@@ -2890,7 +2890,7 @@ theorem indices_loop19_exs
       obtain ⟨st2, hLoop18, hMem2, h20_2, h0_2, hFrame2, hRo2⟩ :=
         indices_loop18_exs (loc := lcC) (m := m) (ro := rr)
           (mp := mp) (mq := mq) (mblk := mblk)
-          (bp := scbase) (bq := i * 120) (blk := scblk)
+          (bp := scbase.b) (bq := scbase.o + i * 120) (blk := scblk)
           (abase := ebase i) (ablk := eblk i)
           (vals := sc.audioEmitters) (limv := mo.audioEmitters.length)
           hC0 hC20 hC21 hm hmblk haecount hae32 hscenes.hm
@@ -3054,16 +3054,16 @@ theorem optCheckRet (loc : Locals) (m : Mem) (ro : Bool)
 
 theorem indices_loop21_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (matbase : Nat) (matblk : Block)
-    (lbase : Nat → Nat) (lblk : Nat → Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (matbase : Loc) (matblk : Block)
+    (lbase : Nat → Loc) (lblk : Nat → Block) (mo : Model)
     (nTex : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h6 : loc 6 = some (.int IntTy.u32 nTex))
     (hm : m mp = some mblk) (hmblk : mq + 84 ≤ mblk.length)
-    (hmatptr : List.take 8 (List.drop (mq + 72) mblk) =
-      encodeLE 8 (ptrPack (.ptr matbase 0)))
-    (hmatbase : matbase < 4294967296)
+    (hmatptr : 0 < mo.materials.length → List.take 8 (List.drop (mq + 72) mblk) =
+      encodeLE 8 (ptrPack (.ptr matbase.b matbase.o)))
+    (hmatbase : matbase.Ok)
     (hmatcount : List.take 4 (List.drop (mq + 80) mblk) =
       encodeLE 4 mo.materials.length)
     (hmat32 : mo.materials.length < 4294967296)
@@ -3143,47 +3143,47 @@ theorem indices_loop21_exs
     intro i lc rr hilt hlc0 hlc1 hlc6
     let mat := mo.materials[i]'hilt
     have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 72 matbase
-      (by omega) hmatbase hmatptr
+      (by omega) hmatbase (hmatptr (by omega))
     have hidx : EvE Gen.prog ⟨lc, m, rr⟩
         (.index (.load .ptr (.field (.var 0) 72)) (.var 1) 696)
-        (.ptr matbase (i * 696)) := by
-      simpa using evIndexPtrVar lc m rr 1 matbase 0 i matblk
+        (.ptr matbase.b (matbase.o + i * 696)) := by
+      simpa using evIndexPtrVar lc m rr 1 matbase.b matbase.o i matblk
         (.load .ptr (.field (.var 0) 72)) 696 hbase hlc1
         (by have := hmatl.hbnd i hilt; omega) hmatl.hm
     have hset22 : ExS Gen.prog ⟨lc, m, rr⟩ set22 Outcome.normal
-        ⟨lc.upd 22 (.ptr matbase (i * 696)), m, rr⟩ :=
-      ExS.set (i := 22) (v := .ptr matbase (i * 696)) hidx
-    let lcA := lc.upd 22 (.ptr matbase (i * 696))
-    have hA22 : lcA 22 = some (.ptr matbase (i * 696)) := by simp [lcA, Locals.upd]
+        ⟨lc.upd 22 (.ptr matbase.b (matbase.o + i * 696)), m, rr⟩ :=
+      ExS.set (i := 22) (v := .ptr matbase.b (matbase.o + i * 696)) hidx
+    let lcA := lc.upd 22 (.ptr matbase.b (matbase.o + i * 696))
+    have hA22 : lcA 22 = some (.ptr matbase.b (matbase.o + i * 696)) := by simp [lcA, Locals.upd]
     have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
     have hA1 : lcA 1 = lc 1 := by simp [lcA, Locals.upd]
     have hA6 : lcA 6 = lc 6 := by simp [lcA, Locals.upd]
     have hlim6 : EvE Gen.prog ⟨lcA, m, rr⟩ limE (.int IntTy.u32 nTex) :=
       EvE.var (p := Gen.prog) (s := ⟨lcA, m, rr⟩) (i := 6) (by simpa [hA6] using hlc6)
-    have hf1 := evField3Load lcA m rr 22 matbase (i * 696) matblk hA22 hmatl.hm
+    have hf1 := evField3Load lcA m rr 22 matbase.b (matbase.o + i * 696) matblk hA22 hmatl.hm
       88 32 0 IntTy.i32 4 (GlTF.wrap32 mat.pbr.baseColorTexture.index) rfl
       (by have := hmatl.hbnd i hilt; omega) (t3_w32 _)
-      (by rw [show i * 696 + 88 + 32 + 0 = i * 696 + 120 by omega]
+      (by rw [show matbase.o + i * 696 + 88 + 32 + 0 = matbase.o + i * 696 + 120 by omega]
           simpa [mat] using hmatl.hbaseColor i hilt)
-    have hf2 := evField3Load lcA m rr 22 matbase (i * 696) matblk hA22 hmatl.hm
+    have hf2 := evField3Load lcA m rr 22 matbase.b (matbase.o + i * 696) matblk hA22 hmatl.hm
       88 128 0 IntTy.i32 4 (GlTF.wrap32 mat.pbr.metallicRoughnessTexture.index) rfl
       (by have := hmatl.hbnd i hilt; omega) (t3_w32 _)
-      (by rw [show i * 696 + 88 + 128 + 0 = i * 696 + 216 by omega]
+      (by rw [show matbase.o + i * 696 + 88 + 128 + 0 = matbase.o + i * 696 + 216 by omega]
           simpa [mat] using hmatl.hmetal i hilt)
-    have hf3 := evField2Load lcA m rr 22 matbase (i * 696) matblk hA22 hmatl.hm
+    have hf3 := evField2Load lcA m rr 22 matbase.b (matbase.o + i * 696) matblk hA22 hmatl.hm
       368 0 IntTy.i32 4 (GlTF.wrap32 mat.normalTexture.index) rfl
       (by have := hmatl.hbnd i hilt; omega) (t3_w32 _)
-      (by rw [show i * 696 + 368 + 0 = i * 696 + 368 by omega]
+      (by rw [show matbase.o + i * 696 + 368 + 0 = matbase.o + i * 696 + 368 by omega]
           simpa [mat] using hmatl.hnormal i hilt)
-    have hf4 := evField2Load lcA m rr 22 matbase (i * 696) matblk hA22 hmatl.hm
+    have hf4 := evField2Load lcA m rr 22 matbase.b (matbase.o + i * 696) matblk hA22 hmatl.hm
       456 0 IntTy.i32 4 (GlTF.wrap32 mat.occlusionTexture.index) rfl
       (by have := hmatl.hbnd i hilt; omega) (t3_w32 _)
-      (by rw [show i * 696 + 456 + 0 = i * 696 + 456 by omega]
+      (by rw [show matbase.o + i * 696 + 456 + 0 = matbase.o + i * 696 + 456 by omega]
           simpa [mat] using hmatl.hoccl i hilt)
-    have hf5 := evField2Load lcA m rr 22 matbase (i * 696) matblk hA22 hmatl.hm
+    have hf5 := evField2Load lcA m rr 22 matbase.b (matbase.o + i * 696) matblk hA22 hmatl.hm
       544 0 IntTy.i32 4 (GlTF.wrap32 mat.emissiveTexture.index) rfl
       (by have := hmatl.hbnd i hilt; omega) (t3_w32 _)
-      (by rw [show i * 696 + 544 + 0 = i * 696 + 544 by omega]
+      (by rw [show matbase.o + i * 696 + 544 + 0 = matbase.o + i * 696 + 544 by omega]
           simpa [mat] using hmatl.hemis i hilt)
     have hA0' := hA0; have hA1' := hA1; have hA6' := hA6
     by_cases hc1 : GlTF.validOptIdx mat.pbr.baseColorTexture.index nTex = true
@@ -3209,13 +3209,13 @@ theorem indices_loop21_exs
               have hB0 : lcB 0 = some (.ptr mp mq) := by
                 rw [show lcB 0 = lcA 0 from by simp [lcB, Locals.upd]]
                 rw [hA0]; exact hlc0
-              have hB22 : lcB 22 = some (.ptr matbase (i * 696)) := by
+              have hB22 : lcB 22 = some (.ptr matbase.b (matbase.o + i * 696)) := by
                 rw [show lcB 22 = lcA 22 from by simp [lcB, Locals.upd]]; exact hA22
               have hB23 : lcB 23 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
               obtain ⟨stI, hInner, hMemI, h22I, h0I, hFrameI, hRoI⟩ :=
                 indices_loop20_exs (loc := lcB) (m := m) (ro := rr)
                   (mp := mp) (mq := mq) (mblk := mblk)
-                  (bp := matbase) (bq := i * 696) (blk := matblk)
+                  (bp := matbase.b) (bq := matbase.o + i * 696) (blk := matblk)
                   (abase := lbase i) (ablk := lblk i)
                   (vals := mat.lods) (limv := mo.materials.length)
                   hB0 hB22 hB23 hm hmblk hmatcount hmat32 hmatl.hm
@@ -3445,16 +3445,16 @@ theorem idxCheckRet (loc : Locals) (m : Mem) (ro : Bool)
 theorem indices_loop15_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (bp bq : Nat) (blk : Block)
-    (abase : Nat) (ablk : Block)
+    (abase : Loc) (ablk : Block)
     (ins outs : List Int32) (nAcc : Nat)
     (hBl : loc 18 = some (.ptr bp bq))
     (hCl : loc 19 = some (.int IntTy.u32 0))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (hm : m bp = some blk) (hbnd : bq + 44 ≤ blk.length)
     (hbase : bq + 40 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 32) blk) =
-      encodeLE 8 (ptrPack (.ptr abase 0)))
-    (habase : abase < 4294967296)
+    (hptr : 0 < ins.length → List.take 8 (List.drop (bq + 32) blk) =
+      encodeLE 8 (ptrPack (.ptr abase.b abase.o)))
+    (habase : abase.Ok)
     (hcount : List.take 4 (List.drop (bq + 40) blk) =
       encodeLE 4 ins.length)
     (hcnt32 : ins.length < 4294967296)
@@ -3514,18 +3514,18 @@ theorem indices_loop15_exs
         stB.ro = rr := by
     intro i lc rr hilt hlc18 hlc19 hlc3
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 18) 32)) (.ptr abase 0) :=
+        (.load .ptr (.field (.var 18) 32)) (.ptr abase.b abase.o) :=
       evLoadPtrQ lc m rr 18 bp bq blk hlc18 hm 32 abase
-        (by omega) habase hptr
+        (by omega) habase (hptr (by omega))
     have hf1 := evLoadI32IndexField lc m rr
-      (.load .ptr (.field (.var 18) 32)) abase 0 96 0 i 19
+      (.load .ptr (.field (.var 18) 32)) abase.b abase.o 96 0 i 19
       (GlTF.wrap32 (ins[i]'hilt)) ablk hbase hlc19 harrIn.hm
       (by have := harrIn.hbnd i hilt; omega) (t3_w32 (ins[i]'hilt))
       (by simpa using harrIn.hval i hilt)
     have hf2 : EvE Gen.prog ⟨lc, m, rr⟩ fe2
         (.int IntTy.i32 (GlTF.wrap32 (outs[i]'(by omega)))) := by
       have ho := evLoadI32IndexField lc m rr
-        (.load .ptr (.field (.var 18) 32)) abase 0 96 4 i 19
+        (.load .ptr (.field (.var 18) 32)) abase.b abase.o 96 4 i 19
         (GlTF.wrap32 (outs[i]'(by omega))) ablk hbase hlc19 harrOut.hm
         (by have := harrOut.hbnd i (by omega); omega) (t3_w32 (outs[i]'(by omega)))
         (by simpa using harrOut.hval i (by omega))
@@ -3639,16 +3639,16 @@ theorem indices_loop15_exs
 theorem indices_loop14_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (bp bq : Nat) (blk : Block)
-    (cbase : Nat) (cblk : Block)
+    (cbase : Loc) (cblk : Block)
     (ins outs : List Int32) (nSamplers nNodes : Nat)
     (hBl : loc 18 = some (.ptr bp bq))
     (hCl : loc 19 = some (.int IntTy.u32 0))
     (h5 : loc 5 = some (.int IntTy.u32 nNodes))
     (hm : m bp = some blk) (hbnd : bq + 44 ≤ blk.length)
     (hbase : bq + 40 ≤ blk.length)
-    (hptr : List.take 8 (List.drop (bq + 16) blk) =
-      encodeLE 8 (ptrPack (.ptr cbase 0)))
-    (hcbase : cbase < 4294967296)
+    (hptr : 0 < ins.length → List.take 8 (List.drop (bq + 16) blk) =
+      encodeLE 8 (ptrPack (.ptr cbase.b cbase.o)))
+    (hcbase : cbase.Ok)
     (hchcount : List.take 4 (List.drop (bq + 24) blk) =
       encodeLE 4 ins.length)
     (hch32 : ins.length < 4294967296)
@@ -3712,13 +3712,13 @@ theorem indices_loop14_exs
         stB.ro = rr := by
     intro i lc rr hilt hlc18 hlc19 hlc5
     have hbase : EvE Gen.prog ⟨lc, m, rr⟩
-        (.load .ptr (.field (.var 18) 16)) (.ptr cbase 0) :=
+        (.load .ptr (.field (.var 18) 16)) (.ptr cbase.b cbase.o) :=
       evLoadPtrQ lc m rr 18 bp bq blk hlc18 hm 16 cbase
-        (by omega) hcbase hptr
+        (by omega) hcbase (hptr (by omega))
     have hf1 : EvE Gen.prog ⟨lc, m, rr⟩ fe1
         (.int IntTy.i32 (GlTF.wrap32 (ins[i]'hilt))) := by
       have h := evLoadI32IndexField lc m rr
-        (.load .ptr (.field (.var 18) 16)) cbase 0 176 0 i 19
+        (.load .ptr (.field (.var 18) 16)) cbase.b cbase.o 176 0 i 19
         (GlTF.wrap32 (ins[i]'hilt)) cblk hbase hlc19 harrS.hm
         (by have := harrS.hbnd i hilt; omega) (t3_w32 (ins[i]'hilt))
         (by simpa using harrS.hval i hilt)
@@ -3727,22 +3727,22 @@ theorem indices_loop14_exs
         (.int IntTy.i32 (GlTF.wrap32 (outs[i]'(by omega)))) := by
       have hidx : EvE Gen.prog ⟨lc, m, rr⟩
           (.index (.load .ptr (.field (.var 18) 16)) (.var 19) 176)
-          (.ptr cbase (i * 176)) := by
-        simpa using evIndexPtrVar lc m rr 19 cbase 0 i cblk
+          (.ptr cbase.b (cbase.o + i * 176)) := by
+        simpa using evIndexPtrVar lc m rr 19 cbase.b cbase.o i cblk
           (.load .ptr (.field (.var 18) 16)) 176 hbase hlc19
           (by have := harrT.hbnd i (by omega); omega) harrT.hm
       have hf8 : EvE Gen.prog ⟨lc, m, rr⟩
           (.field (.index (.load .ptr (.field (.var 18) 16)) (.var 19) 176) 8)
-          (.ptr cbase (i * 176 + 8)) := by
+          (.ptr cbase.b (cbase.o + i * 176 + 8)) := by
         refine EvE.field hidx ?_
         simp [ptrAddN, harrT.hm,
-          show i * 176 + 8 ≤ cblk.length by have := harrT.hbnd i (by omega); omega]
+          show cbase.o + i * 176 + 8 ≤ cblk.length by have := harrT.hbnd i (by omega); omega]
       have hf80 : EvE Gen.prog ⟨lc, m, rr⟩ fld8
-          (.ptr cbase (i * 176 + 8 + 0)) := by
+          (.ptr cbase.b (cbase.o + i * 176 + 8 + 0)) := by
         refine EvE.field hf8 ?_
         simp [fld8, ptrAddN, harrT.hm,
-          show i * 176 + 8 + 0 ≤ cblk.length by have := harrT.hbnd i (by omega); omega]
-      have h := evLoadIntAt lc m rr fld8 cbase (i * 176 + 8 + 0) cblk
+          show cbase.o + i * 176 + 8 + 0 ≤ cblk.length by have := harrT.hbnd i (by omega); omega]
+      have h := evLoadIntAt lc m rr fld8 cbase.b (cbase.o + i * 176 + 8 + 0) cblk
         IntTy.i32 4 (GlTF.wrap32 (outs[i]'(by omega))) hf80 rfl harrT.hm
         (by have := harrT.hbnd i (by omega); omega) (t3_w32 (outs[i]'(by omega)))
         (by simpa using harrT.hval i (by omega))
@@ -3864,18 +3864,18 @@ theorem List.all_and {α : Type} (l : List α) (p q : α → Bool) :
   | nil => simp
   | cons a as ih => simp [List.all_cons, ih, Bool.and_assoc, Bool.and_left_comm]
 
-structure AnimationIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure AnimationIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
     (anms : List Animation)
-    (cbase : Nat → Nat) (cblk : Nat → Block)
-    (sbase : Nat → Nat) (sblk : Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < anms.length), i * 120 + 44 ≤ blk.length
+    (cbase : Nat → Loc) (cblk : Nat → Block)
+    (sbase : Nat → Loc) (sblk : Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < anms.length), base.o + i * 120 + 44 ≤ blk.length
   hchptr : ∀ i (hi : i < anms.length),
-    List.take 8 (List.drop (i * 120 + 16) blk) =
-      encodeLE 8 (ptrPack (.ptr (cbase i) 0))
-  hchbase : ∀ i (hi : i < anms.length), cbase i < 4294967296
+    0 < anms[i].channels.length → List.take 8 (List.drop (base.o + i * 120 + 16) blk) =
+      encodeLE 8 (ptrPack (.ptr (cbase i).b (cbase i).o))
+  hchbase : ∀ i (hi : i < anms.length), (cbase i).Ok
   hchcount : ∀ i (hi : i < anms.length),
-    List.take 4 (List.drop (i * 120 + 24) blk) =
+    List.take 4 (List.drop (base.o + i * 120 + 24) blk) =
       encodeLE 4 anms[i].channels.length
   hchlen32 : ∀ i (hi : i < anms.length), anms[i].channels.length < 4294967296
   hchS : ∀ i (hi : i < anms.length),
@@ -3885,11 +3885,11 @@ structure AnimationIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
     I32FieldArrayAt m (cbase i) (cblk i) 176 8
       (anms[i].channels.map (fun ch => ch.targetNode))
   hsamptr : ∀ i (hi : i < anms.length),
-    List.take 8 (List.drop (i * 120 + 32) blk) =
-      encodeLE 8 (ptrPack (.ptr (sbase i) 0))
-  hsambase : ∀ i (hi : i < anms.length), sbase i < 4294967296
+    0 < anms[i].samplers.length → List.take 8 (List.drop (base.o + i * 120 + 32) blk) =
+      encodeLE 8 (ptrPack (.ptr (sbase i).b (sbase i).o))
+  hsambase : ∀ i (hi : i < anms.length), (sbase i).Ok
   hsamcount : ∀ i (hi : i < anms.length),
-    List.take 4 (List.drop (i * 120 + 40) blk) =
+    List.take 4 (List.drop (base.o + i * 120 + 40) blk) =
       encodeLE 4 anms[i].samplers.length
   hsamlen32 : ∀ i (hi : i < anms.length), anms[i].samplers.length < 4294967296
   hsamIn : ∀ i (hi : i < anms.length),
@@ -3901,18 +3901,18 @@ structure AnimationIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
 
 theorem indices_loop16_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (anbase : Nat) (anblk : Block)
-    (cbase : Nat → Nat) (cblk : Nat → Block)
-    (sbase : Nat → Nat) (sblk : Nat → Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (anbase : Loc) (anblk : Block)
+    (cbase : Nat → Loc) (cblk : Nat → Block)
+    (sbase : Nat → Loc) (sblk : Nat → Block) (mo : Model)
     (nAcc nNodes : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (h5 : loc 5 = some (.int IntTy.u32 nNodes))
     (hm : m mp = some mblk) (hmblk : mq + 36 ≤ mblk.length)
-    (hanptr : List.take 8 (List.drop (mq + 24) mblk) =
-      encodeLE 8 (ptrPack (.ptr anbase 0)))
-    (hanbase : anbase < 4294967296)
+    (hanptr : 0 < mo.animations.length → List.take 8 (List.drop (mq + 24) mblk) =
+      encodeLE 8 (ptrPack (.ptr anbase.b anbase.o)))
+    (hanbase : anbase.Ok)
     (hancount : List.take 4 (List.drop (mq + 32) mblk) =
       encodeLE 4 mo.animations.length)
     (han32 : mo.animations.length < 4294967296)
@@ -3973,24 +3973,24 @@ theorem indices_loop16_exs
     intro i lc rr hilt hlc0 hlc1 hlc3 hlc5
     let an := mo.animations[i]'hilt
     have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 24 anbase
-      (by omega) hanbase hanptr
+      (by omega) hanbase (hanptr (by omega))
     have hidx : EvE Gen.prog ⟨lc, m, rr⟩
         (.index (.load .ptr (.field (.var 0) 24)) (.var 1) 120)
-        (.ptr anbase (i * 120)) := by
-      simpa using evIndexPtrVar lc m rr 1 anbase 0 i anblk
+        (.ptr anbase.b (anbase.o + i * 120)) := by
+      simpa using evIndexPtrVar lc m rr 1 anbase.b anbase.o i anblk
         (.load .ptr (.field (.var 0) 24)) 120 hbase hlc1
         (by have := hanims.hbnd i hilt; omega) hanims.hm
     have hset18 : ExS Gen.prog ⟨lc, m, rr⟩ set18 Outcome.normal
-        ⟨lc.upd 18 (.ptr anbase (i * 120)), m, rr⟩ :=
-      ExS.set (i := 18) (v := .ptr anbase (i * 120)) hidx
-    let lcA := lc.upd 18 (.ptr anbase (i * 120))
-    have hA18 : lcA 18 = some (.ptr anbase (i * 120)) := by simp [lcA, Locals.upd]
+        ⟨lc.upd 18 (.ptr anbase.b (anbase.o + i * 120)), m, rr⟩ :=
+      ExS.set (i := 18) (v := .ptr anbase.b (anbase.o + i * 120)) hidx
+    let lcA := lc.upd 18 (.ptr anbase.b (anbase.o + i * 120))
+    have hA18 : lcA 18 = some (.ptr anbase.b (anbase.o + i * 120)) := by simp [lcA, Locals.upd]
     have hset19A : ExS Gen.prog ⟨lcA, m, rr⟩ set19 Outcome.normal
         ⟨lcA.upd 19 (.int IntTy.u32 0), m, rr⟩ :=
       ExS.set (i := 19)
         (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
     let lcB := lcA.upd 19 (.int IntTy.u32 0)
-    have hB18 : lcB 18 = some (.ptr anbase (i * 120)) := by
+    have hB18 : lcB 18 = some (.ptr anbase.b (anbase.o + i * 120)) := by
       rw [show lcB 18 = lcA 18 from by simp [lcB, Locals.upd]]; exact hA18
     have hB19 : lcB 19 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
     have hB5 : lcB 5 = some (.int IntTy.u32 nNodes) := by
@@ -3998,7 +3998,7 @@ theorem indices_loop16_exs
       show lcA 5 = _; rw [show lcA 5 = lc 5 from by simp [lcA, Locals.upd]]; exact hlc5
     obtain ⟨st1, hLoop14, hMem1, h18_1, hFrame1, hRo1⟩ :=
       indices_loop14_exs (loc := lcB) (m := m) (ro := rr)
-        (bp := anbase) (bq := i * 120) (blk := anblk)
+        (bp := anbase.b) (bq := anbase.o + i * 120) (blk := anblk)
         (cbase := cbase i) (cblk := cblk i)
         (ins := an.channels.map (fun ch => ch.sampler))
         (outs := an.channels.map (fun ch => ch.targetNode))
@@ -4037,7 +4037,7 @@ theorem indices_loop16_exs
         have h := ExS.set (p := Gen.prog) (s := st1) (i := 19)
           (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
         simpa [set19, lcC, hMem1, hRo1] using h
-      have hC18 : lcC 18 = some (.ptr anbase (i * 120)) := by
+      have hC18 : lcC 18 = some (.ptr anbase.b (anbase.o + i * 120)) := by
         rw [show lcC 18 = st1.locals 18 from by simp [lcC, Locals.upd]]
         exact h18_1
       have hC19 : lcC 19 = some (.int IntTy.u32 0) := by simp [lcC, Locals.upd]
@@ -4046,7 +4046,7 @@ theorem indices_loop16_exs
         rw [h3_1]; exact hlc3
       obtain ⟨st2, hLoop15, hMem2, h18_2, hFrame2, hRo2⟩ :=
         indices_loop15_exs (loc := lcC) (m := m) (ro := rr)
-          (bp := anbase) (bq := i * 120) (blk := anblk)
+          (bp := anbase.b) (bq := anbase.o + i * 120) (blk := anblk)
           (abase := sbase i) (ablk := sblk i)
           (ins := an.samplers.map (fun s => s.input))
           (outs := an.samplers.map (fun s => s.output)) (nAcc := nAcc)
@@ -4198,43 +4198,43 @@ theorem indices_loop16_exs
   simpa [hrange] using hL
 
 
-structure NodeIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure NodeIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
     (nodes : List Node)
-    (cbase : Nat → Nat) (cblk : Nat → Block)
-    (lbase : Nat → Nat) (lblk : Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < nodes.length), i * 376 + 68 ≤ blk.length
+    (cbase : Nat → Loc) (cblk : Nat → Block)
+    (lbase : Nat → Loc) (lblk : Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < nodes.length), base.o + i * 376 + 68 ≤ blk.length
   hmesh : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 24) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 24) blk) =
       encodeLE 4 (GlTF.wrap32 nodes[i].mesh)
   hskin : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 20) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 20) blk) =
       encodeLE 4 (GlTF.wrap32 nodes[i].skin)
   hcam : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 16) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 16) blk) =
       encodeLE 4 (GlTF.wrap32 nodes[i].camera)
   hlight : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 28) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 28) blk) =
       encodeLE 4 (GlTF.wrap32 nodes[i].light)
   hemit : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 32) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 32) blk) =
       encodeLE 4 (GlTF.wrap32 nodes[i].emitter)
   hcptr : ∀ i (hi : i < nodes.length),
-    List.take 8 (List.drop (i * 376 + 56) blk) =
-      encodeLE 8 (ptrPack (.ptr (cbase i) 0))
-  hcbase : ∀ i (hi : i < nodes.length), cbase i < 4294967296
+    0 < nodes[i].children.length → List.take 8 (List.drop (base.o + i * 376 + 56) blk) =
+      encodeLE 8 (ptrPack (.ptr (cbase i).b (cbase i).o))
+  hcbase : ∀ i (hi : i < nodes.length), (cbase i).Ok
   hccount : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 64) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 64) blk) =
       encodeLE 4 nodes[i].children.length
   hclen32 : ∀ i (hi : i < nodes.length), nodes[i].children.length < 4294967296
   hcarr : ∀ i (hi : i < nodes.length),
     I32FieldArrayAt m (cbase i) (cblk i) 4 0 nodes[i].children
   hlptr : ∀ i (hi : i < nodes.length),
-    List.take 8 (List.drop (i * 376 + 40) blk) =
-      encodeLE 8 (ptrPack (.ptr (lbase i) 0))
-  hlbase : ∀ i (hi : i < nodes.length), lbase i < 4294967296
+    0 < nodes[i].lods.length → List.take 8 (List.drop (base.o + i * 376 + 40) blk) =
+      encodeLE 8 (ptrPack (.ptr (lbase i).b (lbase i).o))
+  hlbase : ∀ i (hi : i < nodes.length), (lbase i).Ok
   hlcount : ∀ i (hi : i < nodes.length),
-    List.take 4 (List.drop (i * 376 + 48) blk) =
+    List.take 4 (List.drop (base.o + i * 376 + 48) blk) =
       encodeLE 4 nodes[i].lods.length
   hllen32 : ∀ i (hi : i < nodes.length), nodes[i].lods.length < 4294967296
   hlarr : ∀ i (hi : i < nodes.length),
@@ -4243,17 +4243,17 @@ structure NodeIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
 
 theorem indices_loop9_exs
     (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block) (nbase : Nat) (nblk : Block)
-    (cbase : Nat → Nat) (cblk : Nat → Block)
-    (lbase : Nat → Nat) (lblk : Nat → Block) (mo : Model)
+    (mp mq : Nat) (mblk : Block) (nbase : Loc) (nblk : Block)
+    (cbase : Nat → Loc) (cblk : Nat → Block)
+    (lbase : Nat → Loc) (lblk : Nat → Block) (mo : Model)
     (nNodes nMesh nSkin nCam nLight nEmit : Nat)
     (h0 : loc 0 = some (.ptr mp mq))
     (h1 : loc 1 = some (.int IntTy.u32 0))
     (h5 : loc 5 = some (.int IntTy.u32 nNodes))
     (hm : m mp = some mblk) (hmblk : mq + 244 ≤ mblk.length)
-    (hnptr : List.take 8 (List.drop (mq + 104) mblk) =
-      encodeLE 8 (ptrPack (.ptr nbase 0)))
-    (hnbase : nbase < 4294967296)
+    (hnptr : 0 < mo.nodes.length → List.take 8 (List.drop (mq + 104) mblk) =
+      encodeLE 8 (ptrPack (.ptr nbase.b nbase.o)))
+    (hnbase : nbase.Ok)
     (hncount : List.take 4 (List.drop (mq + 112) mblk) =
       encodeLE 4 mo.nodes.length)
     (hn32 : mo.nodes.length < 4294967296)
@@ -4349,62 +4349,62 @@ theorem indices_loop9_exs
     intro i lc rr hilt hlc0 hlc1 hlc5
     let nd := mo.nodes[i]'hilt
     have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hm 104 nbase
-      (by omega) hnbase hnptr
+      (by omega) hnbase (hnptr (by omega))
     have hidx : EvE Gen.prog ⟨lc, m, rr⟩
         (.index (.load .ptr (.field (.var 0) 104)) (.var 1) 376)
-        (.ptr nbase (i * 376)) := by
-      simpa using evIndexPtrVar lc m rr 1 nbase 0 i nblk
+        (.ptr nbase.b (nbase.o + i * 376)) := by
+      simpa using evIndexPtrVar lc m rr 1 nbase.b nbase.o i nblk
         (.load .ptr (.field (.var 0) 104)) 376 hbase hlc1
         (by have := hnodes.hbnd i hilt; omega) hnodes.hm
     have hset14 : ExS Gen.prog ⟨lc, m, rr⟩ set14 Outcome.normal
-        ⟨lc.upd 14 (.ptr nbase (i * 376)), m, rr⟩ :=
-      ExS.set (i := 14) (v := .ptr nbase (i * 376)) hidx
-    let lcA := lc.upd 14 (.ptr nbase (i * 376))
-    have hA14 : lcA 14 = some (.ptr nbase (i * 376)) := by simp [lcA, Locals.upd]
+        ⟨lc.upd 14 (.ptr nbase.b (nbase.o + i * 376)), m, rr⟩ :=
+      ExS.set (i := 14) (v := .ptr nbase.b (nbase.o + i * 376)) hidx
+    let lcA := lc.upd 14 (.ptr nbase.b (nbase.o + i * 376))
+    have hA14 : lcA 14 = some (.ptr nbase.b (nbase.o + i * 376)) := by simp [lcA, Locals.upd]
     have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
     have hA1 : lcA 1 = lc 1 := by simp [lcA, Locals.upd]
     have hA5 : lcA 5 = lc 5 := by simp [lcA, Locals.upd]
     have hf1 : EvE Gen.prog ⟨lcA, m, rr⟩ fe1
         (.int IntTy.i32 (GlTF.wrap32 nd.mesh)) := by
-      have hp := evFieldPtr lcA m rr 14 nbase (i * 376) nblk hA14 hnodes.hm
+      have hp := evFieldPtr lcA m rr 14 nbase.b (nbase.o + i * 376) nblk hA14 hnodes.hm
         24 (by have := hnodes.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ nbase (i * 376 + 24) nblk
+      have h := evLoadIntAt lcA m rr _ nbase.b (nbase.o + i * 376 + 24) nblk
         IntTy.i32 4 (GlTF.wrap32 nd.mesh) hp rfl hnodes.hm
         (by have := hnodes.hbnd i hilt; omega) (t3_w32 nd.mesh)
         (by simpa [nd] using hnodes.hmesh i hilt)
       simpa [fe1] using h
     have hf2 : EvE Gen.prog ⟨lcA, m, rr⟩ fe2
         (.int IntTy.i32 (GlTF.wrap32 nd.skin)) := by
-      have hp := evFieldPtr lcA m rr 14 nbase (i * 376) nblk hA14 hnodes.hm
+      have hp := evFieldPtr lcA m rr 14 nbase.b (nbase.o + i * 376) nblk hA14 hnodes.hm
         20 (by have := hnodes.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ nbase (i * 376 + 20) nblk
+      have h := evLoadIntAt lcA m rr _ nbase.b (nbase.o + i * 376 + 20) nblk
         IntTy.i32 4 (GlTF.wrap32 nd.skin) hp rfl hnodes.hm
         (by have := hnodes.hbnd i hilt; omega) (t3_w32 nd.skin)
         (by simpa [nd] using hnodes.hskin i hilt)
       simpa [fe2] using h
     have hf3 : EvE Gen.prog ⟨lcA, m, rr⟩ fe3
         (.int IntTy.i32 (GlTF.wrap32 nd.camera)) := by
-      have hp := evFieldPtr lcA m rr 14 nbase (i * 376) nblk hA14 hnodes.hm
+      have hp := evFieldPtr lcA m rr 14 nbase.b (nbase.o + i * 376) nblk hA14 hnodes.hm
         16 (by have := hnodes.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ nbase (i * 376 + 16) nblk
+      have h := evLoadIntAt lcA m rr _ nbase.b (nbase.o + i * 376 + 16) nblk
         IntTy.i32 4 (GlTF.wrap32 nd.camera) hp rfl hnodes.hm
         (by have := hnodes.hbnd i hilt; omega) (t3_w32 nd.camera)
         (by simpa [nd] using hnodes.hcam i hilt)
       simpa [fe3] using h
     have hf4 : EvE Gen.prog ⟨lcA, m, rr⟩ fe4
         (.int IntTy.i32 (GlTF.wrap32 nd.light)) := by
-      have hp := evFieldPtr lcA m rr 14 nbase (i * 376) nblk hA14 hnodes.hm
+      have hp := evFieldPtr lcA m rr 14 nbase.b (nbase.o + i * 376) nblk hA14 hnodes.hm
         28 (by have := hnodes.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ nbase (i * 376 + 28) nblk
+      have h := evLoadIntAt lcA m rr _ nbase.b (nbase.o + i * 376 + 28) nblk
         IntTy.i32 4 (GlTF.wrap32 nd.light) hp rfl hnodes.hm
         (by have := hnodes.hbnd i hilt; omega) (t3_w32 nd.light)
         (by simpa [nd] using hnodes.hlight i hilt)
       simpa [fe4] using h
     have hf5 : EvE Gen.prog ⟨lcA, m, rr⟩ fe5
         (.int IntTy.i32 (GlTF.wrap32 nd.emitter)) := by
-      have hp := evFieldPtr lcA m rr 14 nbase (i * 376) nblk hA14 hnodes.hm
+      have hp := evFieldPtr lcA m rr 14 nbase.b (nbase.o + i * 376) nblk hA14 hnodes.hm
         32 (by have := hnodes.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ nbase (i * 376 + 32) nblk
+      have h := evLoadIntAt lcA m rr _ nbase.b (nbase.o + i * 376 + 32) nblk
         IntTy.i32 4 (GlTF.wrap32 nd.emitter) hp rfl hnodes.hm
         (by have := hnodes.hbnd i hilt; omega) (t3_w32 nd.emitter)
         (by simpa [nd] using hnodes.hemit i hilt)
@@ -4446,7 +4446,7 @@ theorem indices_loop9_exs
                 ExS.set (i := 15)
                   (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
               let lcB := lcA.upd 15 (.int IntTy.u32 0)
-              have hB14 : lcB 14 = some (.ptr nbase (i * 376)) := by
+              have hB14 : lcB 14 = some (.ptr nbase.b (nbase.o + i * 376)) := by
                 rw [show lcB 14 = lcA 14 from by simp [lcB, Locals.upd]]; exact hA14
               have hB15 : lcB 15 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
               have hB5 : lcB 5 = some (.int IntTy.u32 nNodes) := by
@@ -4454,7 +4454,7 @@ theorem indices_loop9_exs
                 rw [show lcA 5 = lc 5 from by simp [lcA, Locals.upd]]; exact hlc5
               obtain ⟨st1, hLoop7, hMem1, h14_1, h5_1, hFrame1, hRo1⟩ :=
                 indices_loop7_exs (loc := lcB) (m := m) (ro := rr)
-                  (bp := nbase) (bq := i * 376) (blk := nblk)
+                  (bp := nbase.b) (bq := nbase.o + i * 376) (blk := nblk)
                   (abase := cbase i) (ablk := cblk i)
                   (vals := nd.children) (limv := nNodes)
                   hB14 hB15 hB5 hnodes.hm
@@ -4483,7 +4483,7 @@ theorem indices_loop9_exs
                   have h := ExS.set (p := Gen.prog) (s := st1) (i := 15)
                     (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
                   simpa [set15, lcC, hMem1, hRo1] using h
-                have hC14 : lcC 14 = some (.ptr nbase (i * 376)) := by
+                have hC14 : lcC 14 = some (.ptr nbase.b (nbase.o + i * 376)) := by
                   rw [show lcC 14 = st1.locals 14 from by simp [lcC, Locals.upd]]
                   exact h14_1
                 have hC15 : lcC 15 = some (.int IntTy.u32 0) := by simp [lcC, Locals.upd]
@@ -4492,7 +4492,7 @@ theorem indices_loop9_exs
                   rw [h5_1']; exact hlc5
                 obtain ⟨st2, hLoop8, hMem2, h14_2, h5_2, hFrame2, hRo2⟩ :=
                   indices_loop8_exs (loc := lcC) (m := m) (ro := rr)
-                    (bp := nbase) (bq := i * 376) (blk := nblk)
+                    (bp := nbase.b) (bq := nbase.o + i * 376) (blk := nblk)
                     (abase := lbase i) (ablk := lblk i)
                     (vals := nd.lods) (limv := nNodes)
                     hC14 hC15 hC5 hnodes.hm
@@ -4696,31 +4696,31 @@ theorem indices_loop9_exs
 
 
 theorem evLoadPtrIndex (loc : Locals) (m : Mem) (ro : Bool)
-    (base : Expr) (bf bq stride off j pb : Nat) (blk : Block)
+    (base : Expr) (bf bq stride off j : Nat) (pb : Loc) (blk : Block)
     (hb : EvE Gen.prog ⟨loc, m, ro⟩ base (.ptr bf bq))
     (hj : loc j = some (.int IntTy.u32 off))
     (hm : m bf = some blk)
     (hbnd : bq + off * stride + 8 ≤ blk.length)
-    (hpb : pb < 4294967296)
+    (hpb : pb.Ok)
     (he : List.take 8 (List.drop (bq + off * stride) blk) =
-      encodeLE 8 (ptrPack (.ptr pb 0))) :
+      encodeLE 8 (ptrPack (.ptr pb.b pb.o))) :
     EvE Gen.prog ⟨loc, m, ro⟩
-      (.load .ptr (.index base (.var j) stride)) (.ptr pb 0) := by
+      (.load .ptr (.index base (.var j) stride)) (.ptr pb.b pb.o) := by
   have hidx := evIndexPtrVar loc m ro j bf bq off blk base stride hb hj
     (by omega) hm
-  have hpval : ptrPack (.ptr pb 0) < 256 ^ 8 := ptrPack_lt pb hpb
-  have hload : load m .ptr (.ptr bf (bq + off * stride)) = .ok (.ptr pb 0) := by
+  have hpval : ptrPack (.ptr pb.b pb.o) < 256 ^ 8 := Loc.pack_lt hpb
+  have hload : load m .ptr (.ptr bf (bq + off * stride)) = .ok (.ptr pb.b pb.o) := by
     have h := load_ptr_of_block m bf blk (bq + off * stride)
-      (ptrPack (.ptr pb 0)) hm (by omega) hpval he
-    rw [ptrUnpack_pack pb 0 hpb (by decide)] at h
+      (ptrPack (.ptr pb.b pb.o)) hm (by omega) hpval he
+    rw [ptrUnpack_pack pb.b pb.o hpb.1 (by have := hpb.2; omega)] at h
     exact h
   exact EvE.load hidx hload
 
 theorem indices_loop3_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (pb po : Nat) (pblk : Block)
-    (tbase : Nat) (tblk : Block)
-    (tp : Nat) (tpblk : Block)
+    (tbase : Loc) (tblk : Block)
+    (tp : Loc) (tpblk : Block)
     (vals : List Int32) (ti tcount nAcc : Nat)
     (h9 : loc 9 = some (.ptr pb po))
     (h11 : loc 11 = some (.int IntTy.u32 ti))
@@ -4729,14 +4729,14 @@ theorem indices_loop3_exs
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (hm : m pb = some pblk) (hbnd : po + 32 ≤ pblk.length)
     (hptr : List.take 8 (List.drop (po + 24) pblk) =
-      encodeLE 8 (ptrPack (.ptr tbase 0)))
-    (htbase : tbase < 4294967296)
-    (htblk : m tbase = some tblk)
-    (htbnd : ti * 8 + 8 ≤ tblk.length)
-    (htp : List.take 8 (List.drop (ti * 8) tblk) =
-      encodeLE 8 (ptrPack (.ptr tp 0)))
-    (htpbase : tp < 4294967296)
-    (htpblk : m tp = some tpblk)
+      encodeLE 8 (ptrPack (.ptr tbase.b tbase.o)))
+    (htbase : tbase.Ok)
+    (htblk : m tbase.b = some tblk)
+    (htbnd : tbase.o + ti * 8 + 8 ≤ tblk.length)
+    (htp : List.take 8 (List.drop (tbase.o + ti * 8) tblk) =
+      encodeLE 8 (ptrPack (.ptr tp.b tp.o)))
+    (htpbase : tp.Ok)
+    (htpblk : m tp.b = some tpblk)
     (harrm : I32FieldArrayAt m tp tpblk 24 16 vals)
     (hlen : vals.length = tcount)
     (hcnt32 : tcount < 4294967296)
@@ -4791,12 +4791,12 @@ theorem indices_loop3_exs
     intro lc rr i hi h9s h11s h13s
     have hbasePtr := evLoadPtrQ lc m rr 9 pb po pblk h9s hm 24 tbase
       (by omega) htbase hptr
-    have hbase : EvE Gen.prog ⟨lc, m, rr⟩ baseE (.ptr tp 0) := by
+    have hbase : EvE Gen.prog ⟨lc, m, rr⟩ baseE (.ptr tp.b tp.o) := by
       have h := evLoadPtrIndex lc m rr (.load .ptr (.field (.var 9) 24))
-        tbase 0 8 ti 11 tp tblk hbasePtr h11s htblk (by omega) htpbase
+        tbase.b tbase.o 8 ti 11 tp tblk hbasePtr h11s htblk (by omega) htpbase
         (by simpa using htp)
       simpa [baseE] using h
-    exact evLoadI32IndexField lc m rr baseE tp 0 24 16 i 13
+    exact evLoadI32IndexField lc m rr baseE tp.b tp.o 24 16 i 13
       (GlTF.wrap32 (vals[i]'hi)) tpblk hbase h13s harrm.hm
       (by have := harrm.hbnd i hi; omega) (t3_w32 (vals[i]'hi))
       (by simpa using harrm.hval i hi)
@@ -4886,42 +4886,42 @@ theorem indices_loop3_exs
   rw [hloopEq]
   simpa [hrange] using hL
 
-structure U32ArrayAt (m : Mem) (base : Nat) (blk : Block)
+structure U32ArrayAt (m : Mem) (base : Loc) (blk : Block)
     (stride foff : Nat) (vals : List Nat) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < vals.length), i * stride + foff + 4 ≤ blk.length
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < vals.length), base.o + i * stride + foff + 4 ≤ blk.length
   hval : ∀ i (hi : i < vals.length),
-    List.take 4 (List.drop (i * stride + foff) blk) =
+    List.take 4 (List.drop (base.o + i * stride + foff) blk) =
       encodeLE 4 (vals[i]'hi)
 
 theorem indices_loop4_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (pb po : Nat) (pblk : Block)
-    (tbase : Nat) (tblk : Block)
-    (cbase : Nat) (cblk : Block)
-    (tpbase : Nat → Nat) (tpblk : Nat → Block)
+    (tbase : Loc) (tblk : Block)
+    (cbase : Loc) (cblk : Block)
+    (tpbase : Nat → Loc) (tpblk : Nat → Block)
     (vals : List (List Int32)) (nAcc : Nat)
     (h9 : loc 9 = some (.ptr pb po))
     (h11 : loc 11 = some (.int IntTy.u32 0))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (hm : m pb = some pblk) (hbnd : po + 44 ≤ pblk.length)
-    (htptr : List.take 8 (List.drop (po + 24) pblk) =
-      encodeLE 8 (ptrPack (.ptr tbase 0)))
-    (hcptr : List.take 8 (List.drop (po + 32) pblk) =
-      encodeLE 8 (ptrPack (.ptr cbase 0)))
+    (htptr : 0 < vals.length → List.take 8 (List.drop (po + 24) pblk) =
+      encodeLE 8 (ptrPack (.ptr tbase.b tbase.o)))
+    (hcptr : 0 < vals.length → List.take 8 (List.drop (po + 32) pblk) =
+      encodeLE 8 (ptrPack (.ptr cbase.b cbase.o)))
     (htcount : List.take 4 (List.drop (po + 40) pblk) =
       encodeLE 4 vals.length)
-    (htbase : tbase < 4294967296)
-    (htblk : m tbase = some tblk)
-    (htbnd : ∀ i (hi : i < vals.length), i * 8 + 8 ≤ tblk.length)
-    (htpbase : ∀ i (hi : i < vals.length), tpbase i < 4294967296)
+    (htbase : tbase.Ok)
+    (htblk : m tbase.b = some tblk)
+    (htbnd : ∀ i (hi : i < vals.length), tbase.o + i * 8 + 8 ≤ tblk.length)
+    (htpbase : ∀ i (hi : i < vals.length), (tpbase i).Ok)
     (htp : ∀ i (hi : i < vals.length),
-      List.take 8 (List.drop (i * 8) tblk) =
-        encodeLE 8 (ptrPack (.ptr (tpbase i) 0)))
+      List.take 8 (List.drop (tbase.o + i * 8) tblk) =
+        encodeLE 8 (ptrPack (.ptr (tpbase i).b (tpbase i).o)))
     (htarrm : ∀ i (hi : i < vals.length),
       I32FieldArrayAt m (tpbase i) (tpblk i) 24 16 vals[i])
-    (hcbase : cbase < 4294967296)
-    (hcblk : m cbase = some cblk)
+    (hcbase : cbase.Ok)
+    (hcblk : m cbase.b = some cblk)
     (hcounts : U32ArrayAt m cbase cblk 4 0 (vals.map List.length))
     (hlens32 : ∀ i (hi : i < vals.length), (vals[i]'hi).length < 4294967296)
     (hcnt32 : vals.length < 4294967296)
@@ -4982,7 +4982,7 @@ theorem indices_loop4_exs
         (∀ j, j ≠ 11 → j ≠ 12 → j ≠ 13 → stB.locals j = lc j) := by
     intro i lc rr hilt h9s h11s h3s
     have htpE := evLoadPtrQ lc m rr 9 pb po pblk h9s hm 24 tbase
-      (by omega) htbase htptr
+      (by omega) htbase (htptr (by omega))
     have hfalse1 : truthy (boolVal (!(true))) = .ok false := by
       simp [truthy_boolVal]
     have hlnot1 : EvE Gen.prog ⟨lc, m, rr⟩
@@ -4993,8 +4993,8 @@ theorem indices_loop4_exs
     have hite1 : ExS Gen.prog ⟨lc, m, rr⟩ ite1 Outcome.normal ⟨lc, m, rr⟩ := by
       refine ExS.ite (a := .cont) (b := .skip) (bc := false) hlnot1 ?_ ExS.skip
       simpa [boolVal, truthy_boolVal] using hfalse1
-    have htpPtr : EvE Gen.prog ⟨lc, m, rr⟩ tptrExpr (.ptr (tpbase i) 0) := by
-      have h := evLoadPtrIndex lc m rr tExpr tbase 0 8 i 11 (tpbase i) tblk htpE h11s htblk
+    have htpPtr : EvE Gen.prog ⟨lc, m, rr⟩ tptrExpr (.ptr (tpbase i).b (tpbase i).o) := by
+      have h := evLoadPtrIndex lc m rr tExpr tbase.b tbase.o 8 i 11 (tpbase i) tblk htpE h11s htblk
         (by have := htbnd i hilt; omega) (htpbase i hilt)
         (by simpa using htp i hilt)
       simpa [tptrExpr] using h
@@ -5006,17 +5006,17 @@ theorem indices_loop4_exs
       refine ExS.ite (a := .cont) (b := .skip) (bc := false) hlnot2 ?_ ExS.skip
       simpa [boolVal, truthy_boolVal] using hfalse1
     have hcptrE := evLoadPtrQ lc m rr 9 pb po pblk h9s hm 32 cbase
-      (by omega) hcbase hcptr
+      (by omega) hcbase (hcptr (by omega))
     have hcountVal : EvE Gen.prog ⟨lc, m, rr⟩
         (.load (.int IntTy.u32) (.index cExpr (.var 11) 4))
         (.int IntTy.u32 (vals[i]'hilt).length) := by
       have hci : i < (vals.map List.length).length := by simpa using hilt
-      have hbndc : i * 4 + 4 ≤ cblk.length := by
+      have hbndc : cbase.o + i * 4 + 4 ≤ cblk.length := by
         have := hcounts.hbnd i hci; simpa using this
-      have hidx := evIndexPtrVar lc m rr 11 cbase 0 i cblk cExpr 4 hcptrE h11s
+      have hidx := evIndexPtrVar lc m rr 11 cbase.b cbase.o i cblk cExpr 4 hcptrE h11s
         (by omega) hcblk
       have hv := hcounts.hval i hci
-      have hload := evLoadIntAt lc m rr _ cbase (0 + i * 4) cblk IntTy.u32 4
+      have hload := evLoadIntAt lc m rr _ cbase.b (cbase.o + i * 4) cblk IntTy.u32 4
         (vals[i]'hilt).length hidx rfl hcblk
         (by omega) (hlens32 i hilt) (by simpa using hv)
       simpa [cExpr] using hload
@@ -5057,7 +5057,7 @@ theorem indices_loop4_exs
         (tp := tpbase i) (tpblk := tpblk i)
         (vals := vals[i]'hilt) (ti := i) (tcount := (vals[i]'hilt).length)
         (nAcc := nAcc)
-        hB9 hB11 hB12 hB13 hB3 hm (by omega) htptr htbase htblk
+        hB9 hB11 hB12 hB13 hB3 hm (by omega) (htptr (by omega)) htbase htblk
         (by have := htbnd i hilt; omega)
         (by simpa using htp i hilt) (htpbase i hilt)
         (htarrm i hilt).hm (htarrm i hilt) rfl
@@ -5253,764 +5253,6 @@ def PrimAttrValues (p : Primitive) : List Int32 :=
 def PrimTargetValues (p : Primitive) : List (List Int32) :=
   p.targets.map (fun t : List (Bytes × Int32) => t.map (fun kv : Bytes × Int32 => kv.2))
 
-structure PrimitiveArrayAt (m : Mem) (base : Nat) (blk : Block)
-    (prims : List Primitive)
-    (abase : Nat → Nat) (ablk : Nat → Block)
-    (tbase : Nat → Nat) (tblk : Nat → Block)
-    (cbase : Nat → Nat) (cblk : Nat → Block)
-    (tpbase : Nat → Nat → Nat) (tpblk : Nat → Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < prims.length), i * 120 + 44 ≤ blk.length
-  hmat : ∀ i (hi : i < prims.length),
-    List.take 4 (List.drop (i * 120 + 12) blk) =
-      encodeLE 4 (GlTF.wrap32 prims[i].material)
-  hind : ∀ i (hi : i < prims.length),
-    List.take 4 (List.drop (i * 120 + 16) blk) =
-      encodeLE 4 (GlTF.wrap32 prims[i].indices)
-  hattrptr : ∀ i (hi : i < prims.length),
-    List.take 8 (List.drop (i * 120 + 0) blk) =
-      encodeLE 8 (ptrPack (.ptr (abase i) 0))
-  habase : ∀ i (hi : i < prims.length), abase i < 4294967296
-  hattrCount : ∀ i (hi : i < prims.length),
-    List.take 4 (List.drop (i * 120 + 8) blk) =
-      encodeLE 4 (PrimAttrValues prims[i]).length
-  hattrLen32 : ∀ i (hi : i < prims.length),
-    (PrimAttrValues prims[i]).length < 4294967296
-  hattrs : ∀ i (hi : i < prims.length),
-    I32FieldArrayAt m (abase i) (ablk i) 24 16
-      (PrimAttrValues prims[i])
-  htptr : ∀ i (hi : i < prims.length),
-    List.take 8 (List.drop (i * 120 + 24) blk) =
-      encodeLE 8 (ptrPack (.ptr (tbase i) 0))
-  hcptr : ∀ i (hi : i < prims.length),
-    List.take 8 (List.drop (i * 120 + 32) blk) =
-      encodeLE 8 (ptrPack (.ptr (cbase i) 0))
-  htcount : ∀ i (hi : i < prims.length),
-    List.take 4 (List.drop (i * 120 + 40) blk) =
-      encodeLE 4 (PrimTargetValues prims[i]).length
-  htcnt32 : ∀ i (hi : i < prims.length),
-    (PrimTargetValues prims[i]).length < 4294967296
-  htbase : ∀ i (hi : i < prims.length), tbase i < 4294967296
-  htblk : ∀ i (hi : i < prims.length), m (tbase i) = some (tblk i)
-  htbnd : ∀ i (hi : i < prims.length) j
-    (hj : j < (PrimTargetValues prims[i]).length),
-    j * 8 + 8 ≤ (tblk i).length
-  htpbase : ∀ i (hi : i < prims.length) j
-    (hj : j < (PrimTargetValues prims[i]).length),
-    tpbase i j < 4294967296
-  htp : ∀ i (hi : i < prims.length) j
-    (hj : j < (PrimTargetValues prims[i]).length),
-    List.take 8 (List.drop (j * 8) (tblk i)) =
-      encodeLE 8 (ptrPack (.ptr (tpbase i j) 0))
-  htarrm : ∀ i (hi : i < prims.length) j
-    (hj : j < (PrimTargetValues prims[i]).length),
-    I32FieldArrayAt m (tpbase i j) (tpblk i j) 24 16
-      ((PrimTargetValues prims[i])[j]'hj)
-  hcbase : ∀ i (hi : i < prims.length), cbase i < 4294967296
-  hcblk : ∀ i (hi : i < prims.length), m (cbase i) = some (cblk i)
-  hcounts : ∀ i (hi : i < prims.length),
-    U32ArrayAt m (cbase i) (cblk i) 4 0
-      (((PrimTargetValues prims[i]).map List.length))
-  hlen32 : ∀ i (hi : i < prims.length) j
-    (hj : j < (PrimTargetValues prims[i]).length),
-    (((PrimTargetValues prims[i])[j]'hj).length) < 4294967296
-
-theorem indices_loop5_exs
-    (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block)
-    (meshbase meshq : Nat) (meshblk : Block)
-    (primBase : Nat) (primBlk : Block)
-    (prims : List Primitive)
-    (abase : Nat → Nat) (ablk : Nat → Block)
-    (tbase : Nat → Nat) (tblk : Nat → Block)
-    (cbase : Nat → Nat) (cblk : Nat → Block)
-    (tpbase : Nat → Nat → Nat) (tpblk : Nat → Nat → Block)
-    (nAcc nMat : Nat)
-    (h0 : loc 0 = some (.ptr mp mq))
-    (h2 : loc 2 = some (.int IntTy.u32 0))
-    (h3 : loc 3 = some (.int IntTy.u32 nAcc))
-    (h8 : loc 8 = some (.ptr meshbase meshq))
-    (hmM : m mp = some mblk) (hmMb : mq + 84 ≤ mblk.length)
-    (hmatcountM : List.take 4 (List.drop (mq + 80) mblk) = encodeLE 4 nMat)
-    (hnmat32 : nMat < 4294967296)
-    (hnacc32 : nAcc < 4294967296)
-    (hmMesh : m meshbase = some meshblk) (hmMeshb : meshq + 28 ≤ meshblk.length)
-    (hmeshptr : List.take 8 (List.drop (meshq + 16) meshblk) =
-      encodeLE 8 (ptrPack (.ptr primBase 0)))
-    (hprimBase : primBase < 4294967296)
-    (hmeshcount : List.take 4 (List.drop (meshq + 24) meshblk) =
-      encodeLE 4 prims.length)
-    (hprim32 : prims.length < 4294967296)
-    (hprims : PrimitiveArrayAt m primBase primBlk prims
-      abase ablk tbase tblk cbase cblk tpbase tpblk) :
-    ∃ st', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__indices_ok_loop5
-      (if prims.all (fun p =>
-          GlTF.validOptIdx p.indices nAcc &&
-          GlTF.validOptIdx p.material nMat &&
-          (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-          (PrimTargetValues p).all (fun vs =>
-            vs.all (fun v => GlTF.validIdx v nAcc)))
-       then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st' ∧
-      st'.mem = m ∧ st'.locals 8 = some (.ptr meshbase meshq) ∧
-      st'.locals 0 = loc 0 ∧ st'.locals 3 = loc 3 ∧
-      (∀ j, j ≠ 2 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
-        st'.locals j = loc j) ∧ st'.ro = ro := by
-  let cond : Expr := .bin .lt (some IntTy.u32) (.var 2)
-    (.load (.int IntTy.u32) (.field (.var 8) 24))
-  let set9 : Stmt := .set 9 (.index (.load .ptr (.field (.var 8) 16)) (.var 2) 120)
-  let feI : Expr := .load (.int IntTy.i32) (.field (.var 9) 16)
-  let feM : Expr := .load (.int IntTy.i32) (.field (.var 9) 12)
-  let leA : Expr := .var 3
-  let leM : Expr := .load (.int IntTy.u32) (.field (.var 0) 80)
-  let iteI : Stmt := .ite (.un .lnot IntTy.i32 (.call 19 [feI, leA]))
-    (.ret (some (.const (.int IntTy.i32 0)))) .skip
-  let iteM : Stmt := .ite (.un .lnot IntTy.i32 (.call 19 [feM, leM]))
-    (.ret (some (.const (.int IntTy.i32 0)))) .skip
-  let set10 : Stmt := .set 10 (.cast IntTy.u32 (.const (.int IntTy.i32 0)))
-  let set11 : Stmt := .set 11 (.cast IntTy.u32 (.const (.int IntTy.i32 0)))
-  let attrPart : Stmt := .seq set10 Gen.tg3__indices_ok_loop2
-  let targPart : Stmt := .seq set11 Gen.tg3__indices_ok_loop4
-  let body : Stmt := .seq set9 (.seq iteI (.seq iteM (.seq attrPart targPart)))
-  let okAt : Nat → Bool := fun i =>
-    match prims[i]? with
-    | some p => GlTF.validOptIdx p.indices nAcc &&
-        GlTF.validOptIdx p.material nMat &&
-        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc))
-    | none => true
-  let Inv : Nat → State → Prop := fun i st =>
-    st.mem = m ∧ st.locals 8 = some (.ptr meshbase meshq) ∧
-      st.locals 0 = loc 0 ∧ st.locals 2 = some (.int IntTy.u32 i) ∧
-      st.locals 3 = loc 3 ∧
-      (∀ j, j ≠ 2 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
-        st.locals j = loc j) ∧ st.ro = ro
-  let Keep : State → Prop := fun st =>
-    st.mem = m ∧ st.locals 8 = some (.ptr meshbase meshq) ∧
-      st.locals 0 = loc 0 ∧ st.locals 3 = loc 3 ∧
-      (∀ j, j ≠ 2 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
-        st.locals j = loc j) ∧ st.ro = ro
-  have hcond : ∀ i st, i ≤ prims.length → Inv i st →
-      EvE Gen.prog st cond (boolVal (decide (i < prims.length))) := by
-    intro i st hle hInv
-    rcases st with ⟨lc, mm, rr⟩
-    rcases hInv with ⟨hmm, h8s, h0s, h2s, h3s, hfr, hro⟩
-    dsimp at hmm h8s h0s h2s h3s hfr hro
-    subst mm
-    have hcnt := evFieldU32 lc m rr 8 meshbase meshq meshblk h8s hmMesh 24
-      prims.length hmMeshb hprim32 hmeshcount
-    exact EvE.bin (EvE.var (p := Gen.prog) (s := ⟨lc, m, rr⟩) (i := 2) h2s) hcnt
-      (evalBin_lt_u32 i prims.length (by omega) hprim32)
-  have hbodyAny : ∀ i lc rr (hilt : i < prims.length),
-      lc 0 = loc 0 → lc 2 = some (.int IntTy.u32 i) →
-      lc 3 = loc 3 → lc 8 = some (.ptr meshbase meshq) →
-      ∃ stB, ExS Gen.prog ⟨lc, m, rr⟩ body
-        (if okAt i then Outcome.normal
-         else Outcome.ret (some (.int IntTy.i32 0))) stB ∧
-        stB.mem = m ∧ stB.ro = rr ∧ stB.locals 0 = loc 0 ∧
-        stB.locals 2 = lc 2 ∧ stB.locals 3 = loc 3 ∧
-        stB.locals 8 = lc 8 ∧
-        (∀ j, j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
-          stB.locals j = lc j) := by
-    intro i lc rr hilt hlc0 hlc2 hlc3 hlc8
-    let p := prims[i]'hilt
-    have hmeshE := evLoadPtrQ lc m rr 8 meshbase meshq meshblk hlc8 hmMesh 16
-      primBase (by omega) hprimBase hmeshptr
-    have hidx : EvE Gen.prog ⟨lc, m, rr⟩
-        (.index (.load .ptr (.field (.var 8) 16)) (.var 2) 120)
-        (.ptr primBase (i * 120)) := by
-      simpa using evIndexPtrVar lc m rr 2 primBase 0 i primBlk
-        (.load .ptr (.field (.var 8) 16)) 120 hmeshE hlc2
-        (by have := hprims.hbnd i hilt; omega) hprims.hm
-    have hset9 : ExS Gen.prog ⟨lc, m, rr⟩ set9 Outcome.normal
-        ⟨lc.upd 9 (.ptr primBase (i * 120)), m, rr⟩ :=
-      ExS.set (i := 9) (v := .ptr primBase (i * 120)) hidx
-    let lcA := lc.upd 9 (.ptr primBase (i * 120))
-    have hA9 : lcA 9 = some (.ptr primBase (i * 120)) := by simp [lcA, Locals.upd]
-    have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
-    have hA2 : lcA 2 = lc 2 := by simp [lcA, Locals.upd]
-    have hA3 : lcA 3 = lc 3 := by simp [lcA, Locals.upd]
-    have hA8 : lcA 8 = lc 8 := by simp [lcA, Locals.upd]
-    have hFrA : ∀ j, j ≠ 9 → lcA j = lc j := by
-      intro j hj; simp [lcA, Locals.upd, hj]
-    have hlc3v : lc 3 = some (.int IntTy.u32 nAcc) := by rw [hlc3]; exact h3
-    have hA3v : lcA 3 = some (.int IntTy.u32 nAcc) := by rw [hA3]; exact hlc3v
-    have hfI : EvE Gen.prog ⟨lcA, m, rr⟩ feI
-        (.int IntTy.i32 (GlTF.wrap32 p.indices)) := by
-      have hp := evFieldPtr lcA m rr 9 primBase (i * 120) primBlk hA9 hprims.hm 16
-        (by have := hprims.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ primBase (i * 120 + 16) primBlk
-        IntTy.i32 4 (GlTF.wrap32 p.indices) hp rfl hprims.hm
-        (by have := hprims.hbnd i hilt; omega) (t3_w32 p.indices)
-        (by simpa [p] using hprims.hind i hilt)
-      simpa [feI] using h
-    have hfM : EvE Gen.prog ⟨lcA, m, rr⟩ feM
-        (.int IntTy.i32 (GlTF.wrap32 p.material)) := by
-      have hp := evFieldPtr lcA m rr 9 primBase (i * 120) primBlk hA9 hprims.hm 12
-        (by have := hprims.hbnd i hilt; omega)
-      have h := evLoadIntAt lcA m rr _ primBase (i * 120 + 12) primBlk
-        IntTy.i32 4 (GlTF.wrap32 p.material) hp rfl hprims.hm
-        (by have := hprims.hbnd i hilt; omega) (t3_w32 p.material)
-        (by simpa [p] using hprims.hmat i hilt)
-      simpa [feM] using h
-    have hlA : EvE Gen.prog ⟨lcA, m, rr⟩ leA (.int IntTy.u32 nAcc) :=
-      EvE.var (p := Gen.prog) (s := ⟨lcA, m, rr⟩) (i := 3) hA3v
-    have hlM : EvE Gen.prog ⟨lcA, m, rr⟩ leM (.int IntTy.u32 nMat) := by
-      have h0A : lcA 0 = some (.ptr mp mq) := by rw [hA0]; exact hlc0.trans h0
-      have h := evFieldU32 lcA m rr 0 mp mq mblk h0A hmM 80 nMat
-        (by omega) hnmat32 hmatcountM
-      simpa [leM] using h
-    by_cases hcI : GlTF.validOptIdx p.indices nAcc = true
-    · have hsI := optCheckSkip lcA m rr feI leA p.indices nAcc hnacc32 hfI hlA hcI
-      by_cases hcM : GlTF.validOptIdx p.material nMat = true
-      · have hsM := optCheckSkip lcA m rr feM leM p.material nMat hnmat32 hfM hlM hcM
-        have hset10 : ExS Gen.prog ⟨lcA, m, rr⟩ set10 Outcome.normal
-            ⟨lcA.upd 10 (.int IntTy.u32 0), m, rr⟩ :=
-          ExS.set (i := 10)
-            (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
-        let lcB := lcA.upd 10 (.int IntTy.u32 0)
-        have hB9 : lcB 9 = some (.ptr primBase (i * 120)) := by
-          rw [show lcB 9 = lcA 9 from by simp [lcB, Locals.upd]]; exact hA9
-        have hB10 : lcB 10 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
-        have hB3 : lcB 3 = some (.int IntTy.u32 nAcc) := by
-          rw [show lcB 3 = lcA 3 from by simp [lcB, Locals.upd]]; exact hA3v
-        obtain ⟨st1, hLoop2, hMem1, h9_1, h3_1, hFr2, hRo1⟩ :=
-          indices_loop2_exs (loc := lcB) (m := m) (ro := rr)
-            (pb := primBase) (po := i * 120) (pblk := primBlk)
-            (abase := abase i) (ablk := ablk i)
-            (vals := PrimAttrValues p) (nAcc := nAcc)
-            hB9 hB3 hB10 hprims.hm
-            (by have := hprims.hbnd i hilt; omega)
-            (by simpa [p] using hprims.hattrptr i hilt)
-            (hprims.habase i hilt)
-            (by simpa [p] using hprims.hattrCount i hilt)
-            (by simpa [p] using hprims.hattrLen32 i hilt)
-            hnacc32 (by simpa [p] using hprims.hattrs i hilt)
-        have hAttrPart : ExS Gen.prog ⟨lcA, m, rr⟩ attrPart
-            (if (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc)
-             then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st1 :=
-          ExS.seq hset10 hLoop2
-        have h1ro : st1.ro = rr := hRo1
-        have h1mem : st1.mem = m := hMem1
-        have h0_1 : st1.locals 0 = lc 0 := by
-          rw [hFr2 0 (by decide)]; show lcB 0 = lc 0; simp [lcB, lcA, Locals.upd]
-        have h2_1 : st1.locals 2 = lc 2 := by
-          rw [hFr2 2 (by decide)]; show lcB 2 = lc 2; simp [lcB, lcA, Locals.upd]
-        have h3_1v : st1.locals 3 = some (.int IntTy.u32 nAcc) := h3_1
-        have h8_1 : st1.locals 8 = lc 8 := by
-          rw [hFr2 8 (by decide)]; show lcB 8 = lc 8; simp [lcB, lcA, Locals.upd]
-        have hFr1 : ∀ j, j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
-            st1.locals j = lc j := by
-          intro j h9 h10 _ _ _
-          rw [hFr2 j (by omega)]
-          show lcB j = lc j
-          rw [show lcB j = lcA j from by simp [lcB, Locals.upd, h10]]
-          exact hFrA j h9
-        by_cases hatt : (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) = true
-        · have hAttrN : ExS Gen.prog ⟨lcA, m, rr⟩ attrPart Outcome.normal st1 := by
-            simpa [hatt] using hAttrPart
-          have hset11 : ExS Gen.prog st1 set11 Outcome.normal
-              ⟨st1.locals.upd 11 (.int IntTy.u32 0), m, rr⟩ := by
-            have h := ExS.set (p := Gen.prog) (s := st1) (i := 11)
-              (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
-            simpa [set11, hMem1, hRo1] using h
-          let lcC := st1.locals.upd 11 (.int IntTy.u32 0)
-          have hC9 : lcC 9 = some (.ptr primBase (i * 120)) := by
-            rw [show lcC 9 = st1.locals 9 from by simp [lcC, Locals.upd]]
-            exact h9_1
-          have hC11 : lcC 11 = some (.int IntTy.u32 0) := by simp [lcC, Locals.upd]
-          have hC3 : lcC 3 = some (.int IntTy.u32 nAcc) := by
-            rw [show lcC 3 = st1.locals 3 from by simp [lcC, Locals.upd]]
-            exact h3_1v
-          obtain ⟨st2, hLoop4, hMem2, h9_2, h3_2, hFr4, hRo2⟩ :=
-            indices_loop4_exs (loc := lcC) (m := m) (ro := rr)
-              (pb := primBase) (po := i * 120) (pblk := primBlk)
-              (tbase := tbase i) (tblk := tblk i)
-              (cbase := cbase i) (cblk := cblk i)
-              (tpbase := fun j => tpbase i j) (tpblk := fun j => tpblk i j)
-              (vals := PrimTargetValues p) (nAcc := nAcc)
-              hC9 hC11 hC3 hprims.hm
-              (by have := hprims.hbnd i hilt; omega)
-              (by simpa [p] using hprims.htptr i hilt)
-              (by simpa [p] using hprims.hcptr i hilt)
-              (by simpa [p] using hprims.htcount i hilt)
-              (hprims.htbase i hilt) (hprims.htblk i hilt)
-              (fun j hj => by simpa [p] using hprims.htbnd i hilt j hj)
-              (fun j hj => hprims.htpbase i hilt j hj)
-              (fun j hj => hprims.htp i hilt j hj)
-              (fun j hj => hprims.htarrm i hilt j hj)
-              (hprims.hcbase i hilt) (hprims.hcblk i hilt)
-              (hprims.hcounts i hilt)
-              (fun j hj => hprims.hlen32 i hilt j hj)
-              (hprims.htcnt32 i hilt) hnacc32
-          have hTargPart : ExS Gen.prog st1 targPart
-              (if (PrimTargetValues p).all (fun vs =>
-                    vs.all (fun v => GlTF.validIdx v nAcc))
-               then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st2 :=
-            ExS.seq hset11 hLoop4
-          have h0_2 : st2.locals 0 = lc 0 := by
-            rw [hFr4 0 (by decide) (by decide) (by decide)]
-            show lcC 0 = lc 0
-            rw [show lcC 0 = st1.locals 0 from by simp [lcC, Locals.upd]]
-            exact h0_1
-          have h2_2 : st2.locals 2 = lc 2 := by
-            rw [hFr4 2 (by decide) (by decide) (by decide)]
-            show lcC 2 = lc 2
-            rw [show lcC 2 = st1.locals 2 from by simp [lcC, Locals.upd]]
-            exact h2_1
-          have h3_2' : st2.locals 3 = loc 3 := by
-            rw [hFr4 3 (by decide) (by decide) (by decide)]
-            show lcC 3 = loc 3
-            rw [show lcC 3 = st1.locals 3 from by simp [lcC, Locals.upd]]
-            rw [h3_1v]; exact h3.symm
-          have h8_2 : st2.locals 8 = lc 8 := by
-            rw [hFr4 8 (by decide) (by decide) (by decide)]
-            show lcC 8 = lc 8
-            rw [show lcC 8 = st1.locals 8 from by simp [lcC, Locals.upd]]
-            exact h8_1
-          have hFr2' : ∀ j, j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
-              st2.locals j = lc j := by
-            intro j h9 h10 h11 h12 h13
-            rw [hFr4 j (by omega) (by omega) (by omega)]
-            show lcC j = lc j
-            rw [show lcC j = st1.locals j from by simp [lcC, Locals.upd, h11]]
-            exact hFr1 j h9 h10 h11 h12 h13
-          by_cases htarg : (PrimTargetValues p).all (fun vs =>
-                vs.all (fun v => GlTF.validIdx v nAcc)) = true
-          · have hTargN : ExS Gen.prog st1 targPart Outcome.normal st2 := by
-              simpa [htarg] using hTargPart
-            have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
-                (.seq iteM (.seq attrPart targPart)) Outcome.normal st2 :=
-              ExS.seq hsM (ExS.seq hAttrN hTargN)
-            have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body Outcome.normal st2 :=
-              ExS.seq hset9 (ExS.seq hsI hRest)
-            have hokT : okAt i = true := by
-              simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcM, hatt, htarg]
-            exact ⟨st2, by simpa [hokT] using hBody, hMem2, hRo2,
-              h0_2.trans hlc0, h2_2, h3_2', h8_2, hFr2'⟩
-          · have htargF := Bool.eq_false_iff.mpr htarg
-            have hTargR : ExS Gen.prog st1 targPart
-                (Outcome.ret (some (.int IntTy.i32 0))) st2 := by
-              simpa [htargF] using hTargPart
-            have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
-                (.seq iteM (.seq attrPart targPart))
-                (Outcome.ret (some (.int IntTy.i32 0))) st2 :=
-              ExS.seq hsM (ExS.seq hAttrN hTargR)
-            have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
-                (Outcome.ret (some (.int IntTy.i32 0))) st2 :=
-              ExS.seq hset9 (ExS.seq hsI hRest)
-            have hokF : okAt i = false := by
-              simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcM, hatt, htargF]
-            exact ⟨st2, by simpa [hokF] using hBody, hMem2, hRo2,
-              h0_2.trans hlc0, h2_2, h3_2', h8_2, hFr2'⟩
-        · have hattF := Bool.eq_false_iff.mpr hatt
-          have hAttrR : ExS Gen.prog ⟨lcA, m, rr⟩ attrPart
-              (Outcome.ret (some (.int IntTy.i32 0))) st1 := by
-            simpa [hattF] using hAttrPart
-          have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
-              (.seq iteM (.seq attrPart targPart))
-              (Outcome.ret (some (.int IntTy.i32 0))) st1 :=
-            ExS.seq hsM (ExS.seq_ret hAttrR)
-          have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
-              (Outcome.ret (some (.int IntTy.i32 0))) st1 :=
-            ExS.seq hset9 (ExS.seq hsI hRest)
-          have hokF : okAt i = false := by
-            simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcM, hattF]
-          refine ⟨st1, by simpa [hokF] using hBody, h1mem, h1ro,
-            h0_1.trans hlc0, h2_1, h3_1v.trans h3.symm, h8_1, hFr1⟩
-      · have hcMF := Bool.eq_false_iff.mpr hcM
-        have hdM := optCheckRet lcA m rr feM leM p.material nMat hnmat32 hfM hlM hcMF
-        have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
-            (.seq iteM (.seq attrPart targPart))
-            (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
-          ExS.seq_ret hdM
-        have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
-            (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
-          ExS.seq hset9 (ExS.seq hsI hRest)
-        have hokF : okAt i = false := by
-          simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcMF]
-        exact ⟨⟨lcA, m, rr⟩, by simpa [hokF] using hBody, rfl, rfl,
-          by show lcA 0 = loc 0; rw [hA0]; exact hlc0, hA2,
-          by show lcA 3 = loc 3; rw [hA3]; exact hlc3, hA8,
-          fun j h9 _ _ _ _ => hFrA j h9⟩
-    · have hcIF := Bool.eq_false_iff.mpr hcI
-      have hdI := optCheckRet lcA m rr feI leA p.indices nAcc hnacc32 hfI hlA hcIF
-      have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
-          (.seq iteI (.seq iteM (.seq attrPart targPart)))
-          (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
-        ExS.seq_ret hdI
-      have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
-          (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
-        ExS.seq hset9 hRest
-      have hokF : okAt i = false := by
-        simp [okAt, List.getElem?_eq_getElem hilt, p, hcIF]
-      exact ⟨⟨lcA, m, rr⟩, by simpa [hokF] using hBody, rfl, rfl,
-        by show lcA 0 = loc 0; rw [hA0]; exact hlc0, hA2,
-        by show lcA 3 = loc 3; rw [hA3]; exact hlc3, hA8,
-        fun j h9 _ _ _ _ => hFrA j h9⟩
-  have hok : ∀ i st, i < prims.length → Inv i st → okAt i = true →
-      ∃ stB stS, ExS Gen.prog st body Outcome.normal stB ∧
-        ExS Gen.prog stB (incStmt 2) Outcome.normal stS ∧ Inv (i + 1) stS := by
-    intro i st hilt hInv hOk
-    rcases st with ⟨lc, mm, rr⟩
-    rcases hInv with ⟨hmm, h8s, h0s, h2s, h3s, hfr, hro⟩
-    dsimp at hmm h8s h0s h2s h3s hfr hro
-    subst mm
-    obtain ⟨stB, hb, hMemB, hRoB, h0B, h2B, h3B, h8B, hFrB⟩ :=
-      hbodyAny i lc rr hilt h0s h2s h3s h8s
-    have hbN : ExS Gen.prog ⟨lc, m, rr⟩ body Outcome.normal stB := by
-      simpa [hOk] using hb
-    cases stB with
-    | mk lcB mmB rrB =>
-      dsimp at hMemB hRoB h0B h2B h3B h8B hFrB
-      subst mmB
-      subst rrB
-      have h2v : lcB 2 = some (.int IntTy.u32 i) := by rw [h2B]; exact h2s
-      have hstep := incStep_exs 2 lcB m rr i (by omega) (by omega) h2v
-      refine ⟨⟨lcB, m, rr⟩, ⟨lcB.upd 2 (.int IntTy.u32 (i + 1)), m, rr⟩,
-        hbN, hstep, ?_⟩
-      refine ⟨rfl, ?_, ?_, ?_, ?_, ?_, hro⟩
-      · show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 8 = some (.ptr meshbase meshq)
-        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 8 = lcB 8 from by simp [Locals.upd]]
-        rw [h8B]; exact h8s
-      · show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 0 = loc 0
-        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 0 = lcB 0 from by simp [Locals.upd]]
-        exact h0B
-      · simp [Locals.upd]
-      · show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 3 = loc 3
-        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 3 = lcB 3 from by simp [Locals.upd]]
-        exact h3B
-      · intro j hj2 hj9 hj10 hj11 hj12 hj13
-        show (lcB.upd 2 (.int IntTy.u32 (i + 1))) j = loc j
-        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) j = lcB j from by
-          simp [Locals.upd, hj2]]
-        rw [hFrB j hj9 hj10 hj11 hj12 hj13]
-        exact hfr j hj2 hj9 hj10 hj11 hj12 hj13
-  have hfail : ∀ i st, i < prims.length → Inv i st → okAt i = false →
-      ∃ stF, ExS Gen.prog st body
-        (Outcome.ret (some (.int IntTy.i32 0))) stF ∧ Keep stF := by
-    intro i st hilt hInv hOkF
-    rcases st with ⟨lc, mm, rr⟩
-    rcases hInv with ⟨hmm, h8s, h0s, h2s, h3s, hfr, hro⟩
-    dsimp at hmm h8s h0s h2s h3s hfr hro
-    subst mm
-    obtain ⟨stB, hb, hMemB, hRoB, h0B, h2B, h3B, h8B, hFrB⟩ :=
-      hbodyAny i lc rr hilt h0s h2s h3s h8s
-    have hbR : ExS Gen.prog ⟨lc, m, rr⟩ body
-        (Outcome.ret (some (.int IntTy.i32 0))) stB := by
-      simpa [hOkF] using hb
-    refine ⟨stB, hbR, hMemB, h8B.trans h8s, h0B, h3B, ?_, hRoB.trans hro⟩
-    intro j hj2 hj9 hj10 hj11 hj12 hj13
-    rw [hFrB j hj9 hj10 hj11 hj12 hj13]
-    exact hfr j hj2 hj9 hj10 hj11 hj12 hj13
-  have hkeep : ∀ i st, Inv i st → Keep st := by
-    intro i st hInv
-    exact ⟨hInv.1, hInv.2.1, hInv.2.2.1, hInv.2.2.2.2.1, hInv.2.2.2.2.2.1,
-      hInv.2.2.2.2.2.2⟩
-  have hloop := loop_exs_gen Gen.prog prims.length cond body (incStmt 2)
-    okAt Inv Keep hcond hok hfail hkeep 0 ⟨loc, m, ro⟩ (by omega)
-    ⟨rfl, h8, rfl, h2, rfl, fun j _ _ _ _ _ _ => rfl, rfl⟩
-  obtain ⟨st', hL, hKeep⟩ := hloop
-  have hrange : okRange okAt prims.length 0 =
-      prims.all (fun p =>
-        GlTF.validOptIdx p.indices nAcc &&
-        GlTF.validOptIdx p.material nMat &&
-        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc))) := by
-    apply okRange_all
-    intro i hi
-    simp [okAt, List.getElem?_eq_getElem hi]
-  refine ⟨st', ?_, hKeep.1, hKeep.2.1, hKeep.2.2.1, hKeep.2.2.2.1,
-    hKeep.2.2.2.2.1, hKeep.2.2.2.2.2⟩
-  have hloopEq : Gen.tg3__indices_ok_loop5 =
-      .loop (.ite cond body .brk) (incStmt 2) := by
-    dsimp [cond, body, set9, iteI, iteM, set10, set11, attrPart, targPart,
-      feI, feM, leA, leM, incStmt]; rfl
-  rw [hloopEq]
-  simpa [hrange] using hL
-
-structure MeshIdxArrayAt (m : Mem) (base : Nat) (blk : Block)
-    (meshes : List Mesh)
-    (pbase : Nat → Nat) (pblk : Nat → Block)
-    (abase : Nat → Nat → Nat) (ablk : Nat → Nat → Block)
-    (tbase : Nat → Nat → Nat) (tblk : Nat → Nat → Block)
-    (cbase : Nat → Nat → Nat) (cblk : Nat → Nat → Block)
-    (tpbase : Nat → Nat → Nat → Nat)
-    (tpblk : Nat → Nat → Nat → Block) : Prop where
-  hm : m base = some blk
-  hbnd : ∀ i (hi : i < meshes.length), i * 120 + 28 ≤ blk.length
-  hptr : ∀ i (hi : i < meshes.length),
-    List.take 8 (List.drop (i * 120 + 16) blk) =
-      encodeLE 8 (ptrPack (.ptr (pbase i) 0))
-  hpbase : ∀ i (hi : i < meshes.length), pbase i < 4294967296
-  hcount : ∀ i (hi : i < meshes.length),
-    List.take 4 (List.drop (i * 120 + 24) blk) =
-      encodeLE 4 meshes[i].primitives.length
-  hlen32 : ∀ i (hi : i < meshes.length), meshes[i].primitives.length < 4294967296
-  hprims : ∀ i (hi : i < meshes.length),
-    PrimitiveArrayAt m (pbase i) (pblk i) meshes[i].primitives
-      (abase i) (ablk i) (tbase i) (tblk i) (cbase i) (cblk i)
-      (tpbase i) (tpblk i)
-
-theorem indices_loop6_exs
-    (loc : Locals) (m : Mem) (ro : Bool)
-    (mp mq : Nat) (mblk : Block)
-    (meshbase : Nat) (meshblk : Block)
-    (meshes : List Mesh)
-    (pbase : Nat → Nat) (pblk : Nat → Block)
-    (abase : Nat → Nat → Nat) (ablk : Nat → Nat → Block)
-    (tbase : Nat → Nat → Nat) (tblk : Nat → Nat → Block)
-    (cbase : Nat → Nat → Nat) (cblk : Nat → Nat → Block)
-    (tpbase : Nat → Nat → Nat → Nat)
-    (tpblk : Nat → Nat → Nat → Block)
-    (mo : Model) (nAcc nMat : Nat)
-    (h0 : loc 0 = some (.ptr mp mq))
-    (h1 : loc 1 = some (.int IntTy.u32 0))
-    (h3 : loc 3 = some (.int IntTy.u32 nAcc))
-    (hmM : m mp = some mblk) (hmMb : mq + 100 ≤ mblk.length)
-    (hnacc32 : nAcc < 4294967296) (hnmat32 : nMat < 4294967296)
-    (hmatM : List.take 4 (List.drop (mq + 80) mblk) = encodeLE 4 nMat)
-    (hmeshptr : List.take 8 (List.drop (mq + 88) mblk) =
-      encodeLE 8 (ptrPack (.ptr meshbase 0)))
-    (hmeshbase : meshbase < 4294967296)
-    (hmeshcount : List.take 4 (List.drop (mq + 96) mblk) =
-      encodeLE 4 meshes.length)
-    (hmesh32 : meshes.length < 4294967296)
-    (hmeshes : MeshIdxArrayAt m meshbase meshblk meshes
-      pbase pblk abase ablk tbase tblk cbase cblk tpbase tpblk) :
-    ∃ st', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__indices_ok_loop6
-      (if meshes.all (fun me =>
-          me.primitives.all (fun p =>
-            GlTF.validOptIdx p.indices nAcc &&
-            GlTF.validOptIdx p.material nMat &&
-            (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-            (PrimTargetValues p).all (fun vs =>
-              vs.all (fun v => GlTF.validIdx v nAcc))))
-       then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st' ∧
-      st'.mem = m ∧ st'.locals 0 = loc 0 ∧
-      (∀ j, j ≠ 1 → j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
-        j ≠ 13 → st'.locals j = loc j) := by
-  let cond : Expr := .bin .lt (some IntTy.u32) (.var 1)
-    (.load (.int IntTy.u32) (.field (.var 0) 96))
-  let set8 : Stmt := .set 8 (.index (.load .ptr (.field (.var 0) 88)) (.var 1) 120)
-  let set2 : Stmt := .set 2 (.cast IntTy.u32 (.const (.int IntTy.i32 0)))
-  let body : Stmt := .seq set8 (.seq set2 Gen.tg3__indices_ok_loop5)
-  let okAt : Nat → Bool := fun i =>
-    match meshes[i]? with
-    | some me => me.primitives.all (fun p =>
-        GlTF.validOptIdx p.indices nAcc &&
-        GlTF.validOptIdx p.material nMat &&
-        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc)))
-    | none => true
-  let Inv : Nat → State → Prop := fun i st =>
-    st.mem = m ∧ st.locals 0 = some (.ptr mp mq) ∧
-      st.locals 1 = some (.int IntTy.u32 i) ∧
-      st.locals 3 = some (.int IntTy.u32 nAcc) ∧
-      (∀ j, j ≠ 1 → j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
-        j ≠ 13 → st.locals j = loc j) ∧ st.ro = ro
-  let Keep : State → Prop := fun st =>
-    st.mem = m ∧ st.locals 0 = some (.ptr mp mq) ∧
-      (∀ j, j ≠ 1 → j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
-        j ≠ 13 → st.locals j = loc j) ∧ st.ro = ro
-  have hcond : ∀ i st, i ≤ meshes.length → Inv i st →
-      EvE Gen.prog st cond (boolVal (decide (i < meshes.length))) := by
-    intro i st hle hInv
-    rcases st with ⟨lc, mm, rr⟩
-    rcases hInv with ⟨hmm, h0s, h1s, h3s, hfr, hro⟩
-    dsimp at hmm h0s h1s h3s hfr hro
-    subst mm
-    have hcnt := evFieldU32 lc m rr 0 mp mq mblk h0s hmM 96 meshes.length
-      hmMb hmesh32 hmeshcount
-    exact EvE.bin (EvE.var (p := Gen.prog) (s := ⟨lc, m, rr⟩) (i := 1) h1s) hcnt
-      (evalBin_lt_u32 i meshes.length (by omega) hmesh32)
-  have hbodyAny : ∀ i lc rr (hilt : i < meshes.length),
-      lc 0 = some (.ptr mp mq) → lc 1 = some (.int IntTy.u32 i) →
-      lc 3 = some (.int IntTy.u32 nAcc) →
-      ∃ stB, ExS Gen.prog ⟨lc, m, rr⟩ body
-        (if okAt i then Outcome.normal
-         else Outcome.ret (some (.int IntTy.i32 0))) stB ∧
-        stB.mem = m ∧ stB.ro = rr ∧ stB.locals 0 = lc 0 ∧
-        stB.locals 1 = lc 1 ∧ stB.locals 3 = lc 3 ∧
-        (∀ j, j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
-          j ≠ 13 → stB.locals j = lc j) := by
-    intro i lc rr hilt hlc0 hlc1 hlc3
-    let me := meshes[i]'hilt
-    have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hmM 88 meshbase
-      (by omega) hmeshbase hmeshptr
-    have hidx : EvE Gen.prog ⟨lc, m, rr⟩
-        (.index (.load .ptr (.field (.var 0) 88)) (.var 1) 120)
-        (.ptr meshbase (i * 120)) := by
-      simpa using evIndexPtrVar lc m rr 1 meshbase 0 i meshblk
-        (.load .ptr (.field (.var 0) 88)) 120 hbase hlc1
-        (by have := hmeshes.hbnd i hilt; omega) hmeshes.hm
-    have hset8 : ExS Gen.prog ⟨lc, m, rr⟩ set8 Outcome.normal
-        ⟨lc.upd 8 (.ptr meshbase (i * 120)), m, rr⟩ :=
-      ExS.set (i := 8) (v := .ptr meshbase (i * 120)) hidx
-    let lcA := lc.upd 8 (.ptr meshbase (i * 120))
-    have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
-    have hA1 : lcA 1 = lc 1 := by simp [lcA, Locals.upd]
-    have hA3 : lcA 3 = lc 3 := by simp [lcA, Locals.upd]
-    have hA8 : lcA 8 = some (.ptr meshbase (i * 120)) := by simp [lcA, Locals.upd]
-    have hset2 : ExS Gen.prog ⟨lcA, m, rr⟩ set2 Outcome.normal
-        ⟨lcA.upd 2 (.int IntTy.u32 0), m, rr⟩ :=
-      ExS.set (i := 2)
-        (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
-    let lcB := lcA.upd 2 (.int IntTy.u32 0)
-    have hB0 : lcB 0 = some (.ptr mp mq) := by
-      rw [show lcB 0 = lcA 0 from by simp [lcB, Locals.upd]]
-      rw [hA0]; exact hlc0
-    have hB1 : lcB 1 = some (.int IntTy.u32 i) := by
-      rw [show lcB 1 = lcA 1 from by simp [lcB, Locals.upd]]
-      rw [hA1]; exact hlc1
-    have hB2 : lcB 2 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
-    have hB3 : lcB 3 = some (.int IntTy.u32 nAcc) := by
-      rw [show lcB 3 = lcA 3 from by simp [lcB, Locals.upd]]
-      rw [hA3]; exact hlc3
-    have hB8 : lcB 8 = some (.ptr meshbase (i * 120)) := by
-      rw [show lcB 8 = lcA 8 from by simp [lcB, Locals.upd]]
-      exact hA8
-    obtain ⟨stI, hLoop5, hMemI, h8I, h0I, h3I, hFrI, hRoI⟩ :=
-      indices_loop5_exs (loc := lcB) (m := m) (ro := rr)
-        (mp := mp) (mq := mq) (mblk := mblk)
-        (meshbase := meshbase) (meshq := i * 120) (meshblk := meshblk)
-        (primBase := pbase i) (primBlk := pblk i)
-        (prims := me.primitives)
-        (abase := abase i) (ablk := ablk i)
-        (tbase := tbase i) (tblk := tblk i)
-        (cbase := cbase i) (cblk := cblk i)
-        (tpbase := tpbase i) (tpblk := tpblk i)
-        (nAcc := nAcc) (nMat := nMat)
-        hB0 hB2 hB3 hB8 hmM (by omega) hmatM hnmat32 hnacc32
-        hmeshes.hm (by have := hmeshes.hbnd i hilt; omega)
-        (by simpa [me] using hmeshes.hptr i hilt)
-        (hmeshes.hpbase i hilt)
-        (by simpa [me] using hmeshes.hcount i hilt)
-        (by simpa [me] using hmeshes.hlen32 i hilt)
-        (by simpa [me] using hmeshes.hprims i hilt)
-    have h0_2 : stI.locals 0 = lc 0 := by
-      rw [h0I]
-      show lcB 0 = lc 0
-      rw [show lcB 0 = lcA 0 from by simp [lcB, Locals.upd]]
-      rw [hA0]
-    have h1_2 : stI.locals 1 = lc 1 := by
-      rw [hFrI 1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]
-      show lcB 1 = lc 1
-      rw [show lcB 1 = lcA 1 from by simp [lcB, Locals.upd]]
-      rw [hA1]
-    have h3_2 : stI.locals 3 = lc 3 := by
-      rw [h3I]
-      show lcB 3 = lc 3
-      rw [show lcB 3 = lcA 3 from by simp [lcB, Locals.upd]]
-      rw [hA3]
-    have hFr2 : ∀ j, j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
-        j ≠ 13 → stI.locals j = lc j := by
-      intro j h2 h8 h9 h10 h11 h12 h13
-      rw [hFrI j h2 h9 h10 h11 h12 h13]
-      show lcB j = lc j
-      rw [show lcB j = lcA j from by simp [lcB, Locals.upd, h2]]
-      rw [show lcA j = lc j from by simp [lcA, Locals.upd, h8]]
-    have hwhole : ExS Gen.prog ⟨lc, m, rr⟩ body
-        (if me.primitives.all (fun p =>
-            GlTF.validOptIdx p.indices nAcc &&
-            GlTF.validOptIdx p.material nMat &&
-            (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-            (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc)))
-         then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) stI :=
-      ExS.seq hset8 (ExS.seq hset2 hLoop5)
-    by_cases hm : me.primitives.all (fun p =>
-        GlTF.validOptIdx p.indices nAcc &&
-        GlTF.validOptIdx p.material nMat &&
-        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc))) = true
-    · have hokT : okAt i = true := by
-        simp only [okAt]
-        rw [List.getElem?_eq_getElem hilt]
-        exact hm
-      exact ⟨stI, by simpa [hokT, hm] using hwhole, hMemI, hRoI, h0_2, h1_2, h3_2, hFr2⟩
-    · have hmF := Bool.eq_false_iff.mpr hm
-      have hokF : okAt i = false := by
-        simp only [okAt]
-        rw [List.getElem?_eq_getElem hilt]
-        exact hmF
-      exact ⟨stI, by simpa [hokF, hmF] using hwhole, hMemI, hRoI, h0_2, h1_2, h3_2, hFr2⟩
-  have hok : ∀ i st, i < meshes.length → Inv i st → okAt i = true →
-      ∃ stB stS, ExS Gen.prog st body Outcome.normal stB ∧
-        ExS Gen.prog stB (incStmt 1) Outcome.normal stS ∧ Inv (i + 1) stS := by
-    intro i st hilt hInv hOk
-    rcases st with ⟨lc, mm, rr⟩
-    rcases hInv with ⟨hmm, h0s, h1s, h3s, hfr, hro⟩
-    dsimp at hmm h0s h1s h3s hfr hro
-    subst mm
-    obtain ⟨stB, hb, hMemB, hRoB, h0B, h1B, h3B, hFrB⟩ :=
-      hbodyAny i lc rr hilt h0s h1s h3s
-    have hbN : ExS Gen.prog ⟨lc, m, rr⟩ body Outcome.normal stB := by
-      simpa [hOk] using hb
-    cases stB with
-    | mk lcB mmB rrB =>
-      dsimp at hMemB hRoB h0B h1B h3B hFrB
-      subst mmB
-      subst rrB
-      have h1v : lcB 1 = some (.int IntTy.u32 i) := by rw [h1B]; exact h1s
-      have hstep := incStep_exs 1 lcB m rr i (by omega) (by omega) h1v
-      refine ⟨⟨lcB, m, rr⟩, ⟨lcB.upd 1 (.int IntTy.u32 (i + 1)), m, rr⟩,
-        hbN, hstep, ?_⟩
-      refine ⟨rfl, ?_, ?_, ?_, ?_, hro⟩
-      · show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 0 = some (.ptr mp mq)
-        rw [show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 0 = lcB 0 from by simp [Locals.upd]]
-        rw [h0B]; exact h0s
-      · simp [Locals.upd]
-      · show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 3 = some (.int IntTy.u32 nAcc)
-        rw [show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 3 = lcB 3 from by simp [Locals.upd]]
-        rw [h3B]; exact h3s
-      · intro j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
-        show (lcB.upd 1 (.int IntTy.u32 (i + 1))) j = loc j
-        rw [show (lcB.upd 1 (.int IntTy.u32 (i + 1))) j = lcB j from by
-          simp [Locals.upd, hj1]]
-        rw [hFrB j hj2 hj8 hj9 hj10 hj11 hj12 hj13]
-        exact hfr j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
-  have hfail : ∀ i st, i < meshes.length → Inv i st → okAt i = false →
-      ∃ stF, ExS Gen.prog st body
-        (Outcome.ret (some (.int IntTy.i32 0))) stF ∧ Keep stF := by
-    intro i st hilt hInv hOkF
-    rcases st with ⟨lc, mm, rr⟩
-    rcases hInv with ⟨hmm, h0s, h1s, h3s, hfr, hro⟩
-    dsimp at hmm h0s h1s h3s hfr hro
-    subst mm
-    obtain ⟨stB, hb, hMemB, hRoB, h0B, h1B, h3B, hFrB⟩ :=
-      hbodyAny i lc rr hilt h0s h1s h3s
-    have hbR : ExS Gen.prog ⟨lc, m, rr⟩ body
-        (Outcome.ret (some (.int IntTy.i32 0))) stB := by
-      simpa [hOkF] using hb
-    refine ⟨stB, hbR, hMemB, h0B.trans h0s, ?_, hRoB.trans hro⟩
-    intro j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
-    rw [hFrB j hj2 hj8 hj9 hj10 hj11 hj12 hj13]
-    exact hfr j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
-  have hkeep : ∀ i st, Inv i st → Keep st := by
-    intro i st hInv
-    exact ⟨hInv.1, hInv.2.1, hInv.2.2.2.2.1, hInv.2.2.2.2.2⟩
-  have hloop := loop_exs_gen Gen.prog meshes.length cond body (incStmt 1)
-    okAt Inv Keep hcond hok hfail hkeep 0 ⟨loc, m, ro⟩ (by omega)
-    ⟨rfl, h0, h1, h3, fun j _ _ _ _ _ _ _ _ => rfl, rfl⟩
-  obtain ⟨st', hL, hKeep⟩ := hloop
-  have hrange : okRange okAt meshes.length 0 =
-      meshes.all (fun me =>
-        me.primitives.all (fun p =>
-          GlTF.validOptIdx p.indices nAcc &&
-          GlTF.validOptIdx p.material nMat &&
-          (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
-          (PrimTargetValues p).all (fun vs =>
-            vs.all (fun v => GlTF.validIdx v nAcc)))) := by
-    apply okRange_all
-    intro i hi
-    simp [okAt, List.getElem?_eq_getElem hi]
-  refine ⟨st', ?_, hKeep.1, hKeep.2.1.trans h0.symm, hKeep.2.2.1⟩
-  have hloopEq : Gen.tg3__indices_ok_loop6 =
-      .loop (.ite cond body .brk) (incStmt 1) := by
-    dsimp [cond, body, set8, set2, incStmt]; rfl
-  rw [hloopEq]
-  simpa [hrange] using hL
-
-
 theorem evLoadPtrIndexNull (loc : Locals) (m : Mem) (ro : Bool)
     (base : Expr) (bf bq stride off j : Nat) (blk : Block)
     (hb : EvE Gen.prog ⟨loc, m, ro⟩ base (.ptr bf bq))
@@ -6042,12 +5284,12 @@ theorem evLnotNullTrue (loc : Locals) (m : Mem) (ro : Bool) (e : Expr)
   refine EvE.un hev ?_
   simp [evalUn, truthy, boolVal]
 
-def TargetSlot (m : Mem) (tblk : Block) (i : Nat)
-    (tp : Nat) (tpblk : Block) (vals : List Int32) : Prop :=
-  (List.take 8 (List.drop (i * 8) tblk) = encodeLE 8 (ptrPack .null) ∧
+def TargetSlot (m : Mem) (tblk : Block) (o i : Nat)
+    (tp : Loc) (tpblk : Block) (vals : List Int32) : Prop :=
+  (List.take 8 (List.drop (o + i * 8) tblk) = encodeLE 8 (ptrPack .null) ∧
       vals = []) ∨
-  (List.take 8 (List.drop (i * 8) tblk) =
-      encodeLE 8 (ptrPack (.ptr tp 0)) ∧ tp < 4294967296 ∧
+  (List.take 8 (List.drop (o + i * 8) tblk) =
+      encodeLE 8 (ptrPack (.ptr tp.b tp.o)) ∧ tp.Ok ∧
     I32FieldArrayAt m tp tpblk 24 16 vals)
 
 theorem indices_loop4_nullptr_exs
@@ -6097,21 +5339,21 @@ theorem indices_loop4_nullptr_exs
 theorem indices_loop4_slotnull_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (pb po : Nat) (pblk : Block)
-    (tbase : Nat) (tblk : Block)
+    (tbase : Loc) (tblk : Block)
     (vals : List (List Int32)) (nAcc : Nat)
     (h9 : loc 9 = some (.ptr pb po))
     (h11 : loc 11 = some (.int IntTy.u32 0))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (hm : m pb = some pblk) (hbnd : po + 44 ≤ pblk.length)
-    (htptr : List.take 8 (List.drop (po + 24) pblk) =
-      encodeLE 8 (ptrPack (.ptr tbase 0)))
+    (htptr : 0 < vals.length → List.take 8 (List.drop (po + 24) pblk) =
+      encodeLE 8 (ptrPack (.ptr tbase.b tbase.o)))
     (htcount : List.take 4 (List.drop (po + 40) pblk) =
       encodeLE 4 vals.length)
-    (htbase : tbase < 4294967296)
-    (htblk : m tbase = some tblk)
-    (htbnd : ∀ i (hi : i < vals.length), i * 8 + 8 ≤ tblk.length)
+    (htbase : tbase.Ok)
+    (htblk : m tbase.b = some tblk)
+    (htbnd : ∀ i (hi : i < vals.length), tbase.o + i * 8 + 8 ≤ tblk.length)
     (hslotnull : ∀ i (hi : i < vals.length),
-      List.take 8 (List.drop (i * 8) tblk) = encodeLE 8 (ptrPack .null))
+      List.take 8 (List.drop (tbase.o + i * 8) tblk) = encodeLE 8 (ptrPack .null))
     (hvals : ∀ i (hi : i < vals.length), vals[i] = [])
     (hcnt32 : vals.length < 4294967296) :
     ∃ st', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__indices_ok_loop4
@@ -6163,13 +5405,13 @@ theorem indices_loop4_slotnull_exs
         stB.locals 11 = lc 11 ∧ stB.locals 3 = lc 3 := by
     intro i lc rr hilt h9s h11s h3s
     have htpE := evLoadPtrQ lc m rr 9 pb po pblk h9s hm 24 tbase
-      (by omega) htbase htptr
-    have hl1 := evLnotPtrFalse lc m rr tExpr tbase 0 htpE
+      (by omega) htbase (htptr (by omega))
+    have hl1 := evLnotPtrFalse lc m rr tExpr tbase.b tbase.o htpE
     have htr1 : truthy (boolVal false) = .ok false := rfl
     have hite1 : ExS Gen.prog ⟨lc, m, rr⟩ ite1 Outcome.normal ⟨lc, m, rr⟩ :=
       ExS.ite (a := .cont) (b := .skip) (bc := false) hl1 htr1 ExS.skip
     have htptrE : EvE Gen.prog ⟨lc, m, rr⟩ tptrExpr .null := by
-      have h := evLoadPtrIndexNull lc m rr tExpr tbase 0 8 i 11 tblk
+      have h := evLoadPtrIndexNull lc m rr tExpr tbase.b tbase.o 8 i 11 tblk
         htpE h11s htblk (by have := htbnd i hilt; omega)
         (by simpa using hslotnull i hilt)
       simpa [tptrExpr] using h
@@ -6244,28 +5486,28 @@ theorem indices_loop4_slotnull_exs
 theorem indices_loop4_mixed_exs
     (loc : Locals) (m : Mem) (ro : Bool)
     (pb po : Nat) (pblk : Block)
-    (tbase : Nat) (tblk : Block)
-    (cbase : Nat) (cblk : Block)
-    (tpbase : Nat → Nat) (tpblk : Nat → Block)
+    (tbase : Loc) (tblk : Block)
+    (cbase : Loc) (cblk : Block)
+    (tpbase : Nat → Loc) (tpblk : Nat → Block)
     (vals : List (List Int32)) (nAcc : Nat)
     (h9 : loc 9 = some (.ptr pb po))
     (h11 : loc 11 = some (.int IntTy.u32 0))
     (h3 : loc 3 = some (.int IntTy.u32 nAcc))
     (hm : m pb = some pblk) (hbnd : po + 44 ≤ pblk.length)
-    (htptr : List.take 8 (List.drop (po + 24) pblk) =
-      encodeLE 8 (ptrPack (.ptr tbase 0)))
-    (hcptr : List.take 8 (List.drop (po + 32) pblk) =
-      encodeLE 8 (ptrPack (.ptr cbase 0)))
+    (htptr : 0 < vals.length → List.take 8 (List.drop (po + 24) pblk) =
+      encodeLE 8 (ptrPack (.ptr tbase.b tbase.o)))
+    (hcptr : 0 < vals.length → List.take 8 (List.drop (po + 32) pblk) =
+      encodeLE 8 (ptrPack (.ptr cbase.b cbase.o)))
     (htcount : List.take 4 (List.drop (po + 40) pblk) =
       encodeLE 4 vals.length)
-    (htbase : tbase < 4294967296)
-    (htblk : m tbase = some tblk)
-    (htbnd : ∀ i (hi : i < vals.length), i * 8 + 8 ≤ tblk.length)
-    (hcbase : cbase < 4294967296)
-    (hcblk : m cbase = some cblk)
+    (htbase : tbase.Ok)
+    (htblk : m tbase.b = some tblk)
+    (htbnd : ∀ i (hi : i < vals.length), tbase.o + i * 8 + 8 ≤ tblk.length)
+    (hcbase : cbase.Ok)
+    (hcblk : m cbase.b = some cblk)
     (hcounts : U32ArrayAt m cbase cblk 4 0 (vals.map List.length))
     (hslot : ∀ i (hi : i < vals.length),
-      TargetSlot m tblk i (tpbase i) (tpblk i) vals[i])
+      TargetSlot m tblk tbase.o i (tpbase i) (tpblk i) vals[i])
     (hlen32 : ∀ i (hi : i < vals.length), vals[i].length < 4294967296)
     (hcnt32 : vals.length < 4294967296)
     (hnacc32 : nAcc < 4294967296) :
@@ -6325,15 +5567,15 @@ theorem indices_loop4_mixed_exs
         (∀ j, j ≠ 11 → j ≠ 12 → j ≠ 13 → stB.locals j = lc j) := by
     intro i lc rr hilt h9s h11s h3s
     have htpE := evLoadPtrQ lc m rr 9 pb po pblk h9s hm 24 tbase
-      (by omega) htbase htptr
-    have hl1 := evLnotPtrFalse lc m rr tExpr tbase 0 htpE
+      (by omega) htbase (htptr (by omega))
+    have hl1 := evLnotPtrFalse lc m rr tExpr tbase.b tbase.o htpE
     have hite1 : ExS Gen.prog ⟨lc, m, rr⟩ ite1 Outcome.normal ⟨lc, m, rr⟩ :=
       ExS.ite (a := .cont) (b := .skip) (bc := false) hl1
         (by rfl) ExS.skip
     rcases hslot i hilt with ⟨hnull, hveq⟩ | ⟨hptr, htpb, harr⟩
     · -- null slot: continue
       have htptrE : EvE Gen.prog ⟨lc, m, rr⟩ tptrExpr .null := by
-        have h := evLoadPtrIndexNull lc m rr tExpr tbase 0 8 i 11 tblk
+        have h := evLoadPtrIndexNull lc m rr tExpr tbase.b tbase.o 8 i 11 tblk
           htpE h11s htblk (by have := htbnd i hilt; omega)
           (by simpa using hnull)
         simpa [tptrExpr] using h
@@ -6354,27 +5596,27 @@ theorem indices_loop4_mixed_exs
       exact ⟨⟨lc, m, rr⟩, Outcome.cont, hwhole, Or.inl ⟨rfl, hokT⟩,
         rfl, rfl, rfl, rfl, rfl, fun j _ _ _ => rfl⟩
     · -- non-null slot: usual checks
-      have htpPtr : EvE Gen.prog ⟨lc, m, rr⟩ tptrExpr (.ptr (tpbase i) 0) := by
-        have h := evLoadPtrIndex lc m rr tExpr tbase 0 8 i 11 (tpbase i) tblk
+      have htpPtr : EvE Gen.prog ⟨lc, m, rr⟩ tptrExpr (.ptr (tpbase i).b (tpbase i).o) := by
+        have h := evLoadPtrIndex lc m rr tExpr tbase.b tbase.o 8 i 11 (tpbase i) tblk
           htpE h11s htblk (by have := htbnd i hilt; omega) htpb
           (by simpa using hptr)
         simpa [tptrExpr] using h
-      have hl2 := evLnotPtrFalse lc m rr tptrExpr (tpbase i) 0 htpPtr
+      have hl2 := evLnotPtrFalse lc m rr tptrExpr (tpbase i).b (tpbase i).o htpPtr
       have hite2 : ExS Gen.prog ⟨lc, m, rr⟩ ite2 Outcome.normal ⟨lc, m, rr⟩ :=
         ExS.ite (a := .cont) (b := .skip) (bc := false) hl2
           (by rfl) ExS.skip
       have hcptrE := evLoadPtrQ lc m rr 9 pb po pblk h9s hm 32 cbase
-        (by omega) hcbase hcptr
+        (by omega) hcbase (hcptr (by omega))
       have hcountVal : EvE Gen.prog ⟨lc, m, rr⟩
           (.load (.int IntTy.u32) (.index cExpr (.var 11) 4))
           (.int IntTy.u32 (vals[i]'hilt).length) := by
         have hci : i < (vals.map List.length).length := by simpa using hilt
-        have hbndc : i * 4 + 4 ≤ cblk.length := by
+        have hbndc : cbase.o + i * 4 + 4 ≤ cblk.length := by
           have := hcounts.hbnd i hci; simpa using this
-        have hidx := evIndexPtrVar lc m rr 11 cbase 0 i cblk cExpr 4 hcptrE h11s
+        have hidx := evIndexPtrVar lc m rr 11 cbase.b cbase.o i cblk cExpr 4 hcptrE h11s
           (by omega) hcblk
         have hv := hcounts.hval i hci
-        have hload := evLoadIntAt lc m rr _ cbase (0 + i * 4) cblk IntTy.u32 4
+        have hload := evLoadIntAt lc m rr _ cbase.b (cbase.o + i * 4) cblk IntTy.u32 4
           (vals[i]'hilt).length hidx rfl hcblk
           (by omega) (hlen32 i hilt) (by simpa using hv)
         simpa [cExpr] using hload
@@ -6415,7 +5657,7 @@ theorem indices_loop4_mixed_exs
           (tp := tpbase i) (tpblk := tpblk i)
           (vals := vals[i]'hilt) (ti := i) (tcount := (vals[i]'hilt).length)
           (nAcc := nAcc)
-          hB9 hB11 hB12 hB13 hB3 hm (by omega) htptr htbase htblk
+          hB9 hB11 hB12 hB13 hB3 hm (by omega) (htptr (by omega)) htbase htblk
           (by have := htbnd i hilt; omega)
           (by simpa using hptr) htpb harr.hm harr rfl
           (hlen32 i hilt) hnacc32
@@ -6654,6 +5896,754 @@ theorem indices_default_check_exs
         (ExS.ret (EvE.const (v := .int IntTy.i32 0)))
     refine ⟨⟨loc, m, ro⟩, ?_, rfl, rfl, rfl⟩
     simpa [hvF] using hite
+
+structure PrimitiveArrayAt (m : Mem) (base : Loc) (blk : Block)
+    (prims : List Primitive)
+    (abase : Nat → Loc) (ablk : Nat → Block)
+    (tbase : Nat → Loc) (tblk : Nat → Block)
+    (cbase : Nat → Loc) (cblk : Nat → Block)
+    (tpbase : Nat → Nat → Loc) (tpblk : Nat → Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < prims.length), base.o + i * 120 + 44 ≤ blk.length
+  hmat : ∀ i (hi : i < prims.length),
+    List.take 4 (List.drop (base.o + i * 120 + 12) blk) =
+      encodeLE 4 (GlTF.wrap32 prims[i].material)
+  hind : ∀ i (hi : i < prims.length),
+    List.take 4 (List.drop (base.o + i * 120 + 16) blk) =
+      encodeLE 4 (GlTF.wrap32 prims[i].indices)
+  hattrptr : ∀ i (hi : i < prims.length),
+    0 < (PrimAttrValues prims[i]).length → List.take 8 (List.drop (base.o + i * 120 + 0) blk) =
+      encodeLE 8 (ptrPack (.ptr (abase i).b (abase i).o))
+  habase : ∀ i (hi : i < prims.length), (abase i).Ok
+  hattrCount : ∀ i (hi : i < prims.length),
+    List.take 4 (List.drop (base.o + i * 120 + 8) blk) =
+      encodeLE 4 (PrimAttrValues prims[i]).length
+  hattrLen32 : ∀ i (hi : i < prims.length),
+    (PrimAttrValues prims[i]).length < 4294967296
+  hattrs : ∀ i (hi : i < prims.length),
+    I32FieldArrayAt m (abase i) (ablk i) 24 16
+      (PrimAttrValues prims[i])
+  htptr : ∀ i (hi : i < prims.length),
+    0 < (PrimTargetValues prims[i]).length → List.take 8 (List.drop (base.o + i * 120 + 24) blk) =
+      encodeLE 8 (ptrPack (.ptr (tbase i).b (tbase i).o))
+  hcptr : ∀ i (hi : i < prims.length),
+    0 < (PrimTargetValues prims[i]).length → List.take 8 (List.drop (base.o + i * 120 + 32) blk) =
+      encodeLE 8 (ptrPack (.ptr (cbase i).b (cbase i).o))
+  htcount : ∀ i (hi : i < prims.length),
+    List.take 4 (List.drop (base.o + i * 120 + 40) blk) =
+      encodeLE 4 (PrimTargetValues prims[i]).length
+  htcnt32 : ∀ i (hi : i < prims.length),
+    (PrimTargetValues prims[i]).length < 4294967296
+  htbase : ∀ i (hi : i < prims.length), (tbase i).Ok
+  htblk : ∀ i (hi : i < prims.length), m (tbase i).b = some (tblk i)
+  htbnd : ∀ i (hi : i < prims.length) j
+    (hj : j < (PrimTargetValues prims[i]).length),
+    (tbase i).o + j * 8 + 8 ≤ (tblk i).length
+  hslot : ∀ i (hi : i < prims.length) j
+    (hj : j < (PrimTargetValues prims[i]).length),
+    TargetSlot m (tblk i) (tbase i).o j (tpbase i j) (tpblk i j)
+      ((PrimTargetValues prims[i])[j]'hj)
+  hcbase : ∀ i (hi : i < prims.length), (cbase i).Ok
+  hcblk : ∀ i (hi : i < prims.length), m (cbase i).b = some (cblk i)
+  hcounts : ∀ i (hi : i < prims.length),
+    U32ArrayAt m (cbase i) (cblk i) 4 0
+      (((PrimTargetValues prims[i]).map List.length))
+  hlen32 : ∀ i (hi : i < prims.length) j
+    (hj : j < (PrimTargetValues prims[i]).length),
+    (((PrimTargetValues prims[i])[j]'hj).length) < 4294967296
+
+theorem indices_loop5_exs
+    (loc : Locals) (m : Mem) (ro : Bool)
+    (mp mq : Nat) (mblk : Block)
+    (meshbase meshq : Nat) (meshblk : Block)
+    (primBase : Loc) (primBlk : Block)
+    (prims : List Primitive)
+    (abase : Nat → Loc) (ablk : Nat → Block)
+    (tbase : Nat → Loc) (tblk : Nat → Block)
+    (cbase : Nat → Loc) (cblk : Nat → Block)
+    (tpbase : Nat → Nat → Loc) (tpblk : Nat → Nat → Block)
+    (nAcc nMat : Nat)
+    (h0 : loc 0 = some (.ptr mp mq))
+    (h2 : loc 2 = some (.int IntTy.u32 0))
+    (h3 : loc 3 = some (.int IntTy.u32 nAcc))
+    (h8 : loc 8 = some (.ptr meshbase meshq))
+    (hmM : m mp = some mblk) (hmMb : mq + 84 ≤ mblk.length)
+    (hmatcountM : List.take 4 (List.drop (mq + 80) mblk) = encodeLE 4 nMat)
+    (hnmat32 : nMat < 4294967296)
+    (hnacc32 : nAcc < 4294967296)
+    (hmMesh : m meshbase = some meshblk) (hmMeshb : meshq + 28 ≤ meshblk.length)
+    (hmeshptr : 0 < prims.length → List.take 8 (List.drop (meshq + 16) meshblk) =
+      encodeLE 8 (ptrPack (.ptr primBase.b primBase.o)))
+    (hprimBase : primBase.Ok)
+    (hmeshcount : List.take 4 (List.drop (meshq + 24) meshblk) =
+      encodeLE 4 prims.length)
+    (hprim32 : prims.length < 4294967296)
+    (hprims : PrimitiveArrayAt m primBase primBlk prims
+      abase ablk tbase tblk cbase cblk tpbase tpblk) :
+    ∃ st', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__indices_ok_loop5
+      (if prims.all (fun p =>
+          GlTF.validOptIdx p.indices nAcc &&
+          GlTF.validOptIdx p.material nMat &&
+          (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+          (PrimTargetValues p).all (fun vs =>
+            vs.all (fun v => GlTF.validIdx v nAcc)))
+       then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st' ∧
+      st'.mem = m ∧ st'.locals 8 = some (.ptr meshbase meshq) ∧
+      st'.locals 0 = loc 0 ∧ st'.locals 3 = loc 3 ∧
+      (∀ j, j ≠ 2 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
+        st'.locals j = loc j) ∧ st'.ro = ro := by
+  let cond : Expr := .bin .lt (some IntTy.u32) (.var 2)
+    (.load (.int IntTy.u32) (.field (.var 8) 24))
+  let set9 : Stmt := .set 9 (.index (.load .ptr (.field (.var 8) 16)) (.var 2) 120)
+  let feI : Expr := .load (.int IntTy.i32) (.field (.var 9) 16)
+  let feM : Expr := .load (.int IntTy.i32) (.field (.var 9) 12)
+  let leA : Expr := .var 3
+  let leM : Expr := .load (.int IntTy.u32) (.field (.var 0) 80)
+  let iteI : Stmt := .ite (.un .lnot IntTy.i32 (.call 19 [feI, leA]))
+    (.ret (some (.const (.int IntTy.i32 0)))) .skip
+  let iteM : Stmt := .ite (.un .lnot IntTy.i32 (.call 19 [feM, leM]))
+    (.ret (some (.const (.int IntTy.i32 0)))) .skip
+  let set10 : Stmt := .set 10 (.cast IntTy.u32 (.const (.int IntTy.i32 0)))
+  let set11 : Stmt := .set 11 (.cast IntTy.u32 (.const (.int IntTy.i32 0)))
+  let attrPart : Stmt := .seq set10 Gen.tg3__indices_ok_loop2
+  let targPart : Stmt := .seq set11 Gen.tg3__indices_ok_loop4
+  let body : Stmt := .seq set9 (.seq iteI (.seq iteM (.seq attrPart targPart)))
+  let okAt : Nat → Bool := fun i =>
+    match prims[i]? with
+    | some p => GlTF.validOptIdx p.indices nAcc &&
+        GlTF.validOptIdx p.material nMat &&
+        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc))
+    | none => true
+  let Inv : Nat → State → Prop := fun i st =>
+    st.mem = m ∧ st.locals 8 = some (.ptr meshbase meshq) ∧
+      st.locals 0 = loc 0 ∧ st.locals 2 = some (.int IntTy.u32 i) ∧
+      st.locals 3 = loc 3 ∧
+      (∀ j, j ≠ 2 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
+        st.locals j = loc j) ∧ st.ro = ro
+  let Keep : State → Prop := fun st =>
+    st.mem = m ∧ st.locals 8 = some (.ptr meshbase meshq) ∧
+      st.locals 0 = loc 0 ∧ st.locals 3 = loc 3 ∧
+      (∀ j, j ≠ 2 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
+        st.locals j = loc j) ∧ st.ro = ro
+  have hcond : ∀ i st, i ≤ prims.length → Inv i st →
+      EvE Gen.prog st cond (boolVal (decide (i < prims.length))) := by
+    intro i st hle hInv
+    rcases st with ⟨lc, mm, rr⟩
+    rcases hInv with ⟨hmm, h8s, h0s, h2s, h3s, hfr, hro⟩
+    dsimp at hmm h8s h0s h2s h3s hfr hro
+    subst mm
+    have hcnt := evFieldU32 lc m rr 8 meshbase meshq meshblk h8s hmMesh 24
+      prims.length hmMeshb hprim32 hmeshcount
+    exact EvE.bin (EvE.var (p := Gen.prog) (s := ⟨lc, m, rr⟩) (i := 2) h2s) hcnt
+      (evalBin_lt_u32 i prims.length (by omega) hprim32)
+  have hbodyAny : ∀ i lc rr (hilt : i < prims.length),
+      lc 0 = loc 0 → lc 2 = some (.int IntTy.u32 i) →
+      lc 3 = loc 3 → lc 8 = some (.ptr meshbase meshq) →
+      ∃ stB, ExS Gen.prog ⟨lc, m, rr⟩ body
+        (if okAt i then Outcome.normal
+         else Outcome.ret (some (.int IntTy.i32 0))) stB ∧
+        stB.mem = m ∧ stB.ro = rr ∧ stB.locals 0 = loc 0 ∧
+        stB.locals 2 = lc 2 ∧ stB.locals 3 = loc 3 ∧
+        stB.locals 8 = lc 8 ∧
+        (∀ j, j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
+          stB.locals j = lc j) := by
+    intro i lc rr hilt hlc0 hlc2 hlc3 hlc8
+    let p := prims[i]'hilt
+    have hmeshE := evLoadPtrQ lc m rr 8 meshbase meshq meshblk hlc8 hmMesh 16
+      primBase (by omega) hprimBase (hmeshptr (by omega))
+    have hidx : EvE Gen.prog ⟨lc, m, rr⟩
+        (.index (.load .ptr (.field (.var 8) 16)) (.var 2) 120)
+        (.ptr primBase.b (primBase.o + i * 120)) := by
+      simpa using evIndexPtrVar lc m rr 2 primBase.b primBase.o i primBlk
+        (.load .ptr (.field (.var 8) 16)) 120 hmeshE hlc2
+        (by have := hprims.hbnd i hilt; omega) hprims.hm
+    have hset9 : ExS Gen.prog ⟨lc, m, rr⟩ set9 Outcome.normal
+        ⟨lc.upd 9 (.ptr primBase.b (primBase.o + i * 120)), m, rr⟩ :=
+      ExS.set (i := 9) (v := .ptr primBase.b (primBase.o + i * 120)) hidx
+    let lcA := lc.upd 9 (.ptr primBase.b (primBase.o + i * 120))
+    have hA9 : lcA 9 = some (.ptr primBase.b (primBase.o + i * 120)) := by simp [lcA, Locals.upd]
+    have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
+    have hA2 : lcA 2 = lc 2 := by simp [lcA, Locals.upd]
+    have hA3 : lcA 3 = lc 3 := by simp [lcA, Locals.upd]
+    have hA8 : lcA 8 = lc 8 := by simp [lcA, Locals.upd]
+    have hFrA : ∀ j, j ≠ 9 → lcA j = lc j := by
+      intro j hj; simp [lcA, Locals.upd, hj]
+    have hlc3v : lc 3 = some (.int IntTy.u32 nAcc) := by rw [hlc3]; exact h3
+    have hA3v : lcA 3 = some (.int IntTy.u32 nAcc) := by rw [hA3]; exact hlc3v
+    have hfI : EvE Gen.prog ⟨lcA, m, rr⟩ feI
+        (.int IntTy.i32 (GlTF.wrap32 p.indices)) := by
+      have hp := evFieldPtr lcA m rr 9 primBase.b (primBase.o + i * 120) primBlk hA9 hprims.hm 16
+        (by have := hprims.hbnd i hilt; omega)
+      have h := evLoadIntAt lcA m rr _ primBase.b (primBase.o + i * 120 + 16) primBlk
+        IntTy.i32 4 (GlTF.wrap32 p.indices) hp rfl hprims.hm
+        (by have := hprims.hbnd i hilt; omega) (t3_w32 p.indices)
+        (by simpa [p] using hprims.hind i hilt)
+      simpa [feI] using h
+    have hfM : EvE Gen.prog ⟨lcA, m, rr⟩ feM
+        (.int IntTy.i32 (GlTF.wrap32 p.material)) := by
+      have hp := evFieldPtr lcA m rr 9 primBase.b (primBase.o + i * 120) primBlk hA9 hprims.hm 12
+        (by have := hprims.hbnd i hilt; omega)
+      have h := evLoadIntAt lcA m rr _ primBase.b (primBase.o + i * 120 + 12) primBlk
+        IntTy.i32 4 (GlTF.wrap32 p.material) hp rfl hprims.hm
+        (by have := hprims.hbnd i hilt; omega) (t3_w32 p.material)
+        (by simpa [p] using hprims.hmat i hilt)
+      simpa [feM] using h
+    have hlA : EvE Gen.prog ⟨lcA, m, rr⟩ leA (.int IntTy.u32 nAcc) :=
+      EvE.var (p := Gen.prog) (s := ⟨lcA, m, rr⟩) (i := 3) hA3v
+    have hlM : EvE Gen.prog ⟨lcA, m, rr⟩ leM (.int IntTy.u32 nMat) := by
+      have h0A : lcA 0 = some (.ptr mp mq) := by rw [hA0]; exact hlc0.trans h0
+      have h := evFieldU32 lcA m rr 0 mp mq mblk h0A hmM 80 nMat
+        (by omega) hnmat32 hmatcountM
+      simpa [leM] using h
+    by_cases hcI : GlTF.validOptIdx p.indices nAcc = true
+    · have hsI := optCheckSkip lcA m rr feI leA p.indices nAcc hnacc32 hfI hlA hcI
+      by_cases hcM : GlTF.validOptIdx p.material nMat = true
+      · have hsM := optCheckSkip lcA m rr feM leM p.material nMat hnmat32 hfM hlM hcM
+        have hset10 : ExS Gen.prog ⟨lcA, m, rr⟩ set10 Outcome.normal
+            ⟨lcA.upd 10 (.int IntTy.u32 0), m, rr⟩ :=
+          ExS.set (i := 10)
+            (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
+        let lcB := lcA.upd 10 (.int IntTy.u32 0)
+        have hB9 : lcB 9 = some (.ptr primBase.b (primBase.o + i * 120)) := by
+          rw [show lcB 9 = lcA 9 from by simp [lcB, Locals.upd]]; exact hA9
+        have hB10 : lcB 10 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
+        have hB3 : lcB 3 = some (.int IntTy.u32 nAcc) := by
+          rw [show lcB 3 = lcA 3 from by simp [lcB, Locals.upd]]; exact hA3v
+        obtain ⟨st1, hLoop2, hMem1, h9_1, h3_1, hFr2, hRo1⟩ :=
+          indices_loop2_exs (loc := lcB) (m := m) (ro := rr)
+            (pb := primBase.b) (po := primBase.o + i * 120) (pblk := primBlk)
+            (abase := abase i) (ablk := ablk i)
+            (vals := PrimAttrValues p) (nAcc := nAcc)
+            hB9 hB3 hB10 hprims.hm
+            (by have := hprims.hbnd i hilt; omega)
+            (by simpa [p] using hprims.hattrptr i hilt)
+            (hprims.habase i hilt)
+            (by simpa [p] using hprims.hattrCount i hilt)
+            (by simpa [p] using hprims.hattrLen32 i hilt)
+            hnacc32 (by simpa [p] using hprims.hattrs i hilt)
+        have hAttrPart : ExS Gen.prog ⟨lcA, m, rr⟩ attrPart
+            (if (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc)
+             then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st1 :=
+          ExS.seq hset10 hLoop2
+        have h1ro : st1.ro = rr := hRo1
+        have h1mem : st1.mem = m := hMem1
+        have h0_1 : st1.locals 0 = lc 0 := by
+          rw [hFr2 0 (by decide)]; show lcB 0 = lc 0; simp [lcB, lcA, Locals.upd]
+        have h2_1 : st1.locals 2 = lc 2 := by
+          rw [hFr2 2 (by decide)]; show lcB 2 = lc 2; simp [lcB, lcA, Locals.upd]
+        have h3_1v : st1.locals 3 = some (.int IntTy.u32 nAcc) := h3_1
+        have h8_1 : st1.locals 8 = lc 8 := by
+          rw [hFr2 8 (by decide)]; show lcB 8 = lc 8; simp [lcB, lcA, Locals.upd]
+        have hFr1 : ∀ j, j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
+            st1.locals j = lc j := by
+          intro j h9 h10 _ _ _
+          rw [hFr2 j (by omega)]
+          show lcB j = lc j
+          rw [show lcB j = lcA j from by simp [lcB, Locals.upd, h10]]
+          exact hFrA j h9
+        by_cases hatt : (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) = true
+        · have hAttrN : ExS Gen.prog ⟨lcA, m, rr⟩ attrPart Outcome.normal st1 := by
+            simpa [hatt] using hAttrPart
+          have hset11 : ExS Gen.prog st1 set11 Outcome.normal
+              ⟨st1.locals.upd 11 (.int IntTy.u32 0), m, rr⟩ := by
+            have h := ExS.set (p := Gen.prog) (s := st1) (i := 11)
+              (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
+            simpa [set11, hMem1, hRo1] using h
+          let lcC := st1.locals.upd 11 (.int IntTy.u32 0)
+          have hC9 : lcC 9 = some (.ptr primBase.b (primBase.o + i * 120)) := by
+            rw [show lcC 9 = st1.locals 9 from by simp [lcC, Locals.upd]]
+            exact h9_1
+          have hC11 : lcC 11 = some (.int IntTy.u32 0) := by simp [lcC, Locals.upd]
+          have hC3 : lcC 3 = some (.int IntTy.u32 nAcc) := by
+            rw [show lcC 3 = st1.locals 3 from by simp [lcC, Locals.upd]]
+            exact h3_1v
+          obtain ⟨st2, hLoop4, hMem2, h9_2, h3_2, hFr4, hRo2⟩ :=
+            indices_loop4_mixed_exs (loc := lcC) (m := m) (ro := rr)
+              (pb := primBase.b) (po := primBase.o + i * 120) (pblk := primBlk)
+              (tbase := tbase i) (tblk := tblk i)
+              (cbase := cbase i) (cblk := cblk i)
+              (tpbase := fun j => tpbase i j) (tpblk := fun j => tpblk i j)
+              (vals := PrimTargetValues p) (nAcc := nAcc)
+              hC9 hC11 hC3 hprims.hm
+              (by have := hprims.hbnd i hilt; omega)
+              (by simpa [p] using hprims.htptr i hilt)
+              (by simpa [p] using hprims.hcptr i hilt)
+              (by simpa [p] using hprims.htcount i hilt)
+              (hprims.htbase i hilt) (hprims.htblk i hilt)
+              (fun j hj => by simpa [p] using hprims.htbnd i hilt j hj)
+              (hprims.hcbase i hilt) (hprims.hcblk i hilt)
+              (hprims.hcounts i hilt)
+              (fun j hj => hprims.hslot i hilt j hj)
+              (fun j hj => hprims.hlen32 i hilt j hj)
+              (hprims.htcnt32 i hilt) hnacc32
+          have hTargPart : ExS Gen.prog st1 targPart
+              (if (PrimTargetValues p).all (fun vs =>
+                    vs.all (fun v => GlTF.validIdx v nAcc))
+               then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st2 :=
+            ExS.seq hset11 hLoop4
+          have h0_2 : st2.locals 0 = lc 0 := by
+            rw [hFr4 0 (by decide) (by decide) (by decide)]
+            show lcC 0 = lc 0
+            rw [show lcC 0 = st1.locals 0 from by simp [lcC, Locals.upd]]
+            exact h0_1
+          have h2_2 : st2.locals 2 = lc 2 := by
+            rw [hFr4 2 (by decide) (by decide) (by decide)]
+            show lcC 2 = lc 2
+            rw [show lcC 2 = st1.locals 2 from by simp [lcC, Locals.upd]]
+            exact h2_1
+          have h3_2' : st2.locals 3 = loc 3 := by
+            rw [hFr4 3 (by decide) (by decide) (by decide)]
+            show lcC 3 = loc 3
+            rw [show lcC 3 = st1.locals 3 from by simp [lcC, Locals.upd]]
+            rw [h3_1v]; exact h3.symm
+          have h8_2 : st2.locals 8 = lc 8 := by
+            rw [hFr4 8 (by decide) (by decide) (by decide)]
+            show lcC 8 = lc 8
+            rw [show lcC 8 = st1.locals 8 from by simp [lcC, Locals.upd]]
+            exact h8_1
+          have hFr2' : ∀ j, j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 → j ≠ 13 →
+              st2.locals j = lc j := by
+            intro j h9 h10 h11 h12 h13
+            rw [hFr4 j (by omega) (by omega) (by omega)]
+            show lcC j = lc j
+            rw [show lcC j = st1.locals j from by simp [lcC, Locals.upd, h11]]
+            exact hFr1 j h9 h10 h11 h12 h13
+          by_cases htarg : (PrimTargetValues p).all (fun vs =>
+                vs.all (fun v => GlTF.validIdx v nAcc)) = true
+          · have hTargN : ExS Gen.prog st1 targPart Outcome.normal st2 := by
+              simpa [htarg] using hTargPart
+            have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
+                (.seq iteM (.seq attrPart targPart)) Outcome.normal st2 :=
+              ExS.seq hsM (ExS.seq hAttrN hTargN)
+            have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body Outcome.normal st2 :=
+              ExS.seq hset9 (ExS.seq hsI hRest)
+            have hokT : okAt i = true := by
+              simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcM, hatt, htarg]
+            exact ⟨st2, by simpa [hokT] using hBody, hMem2, hRo2,
+              h0_2.trans hlc0, h2_2, h3_2', h8_2, hFr2'⟩
+          · have htargF := Bool.eq_false_iff.mpr htarg
+            have hTargR : ExS Gen.prog st1 targPart
+                (Outcome.ret (some (.int IntTy.i32 0))) st2 := by
+              simpa [htargF] using hTargPart
+            have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
+                (.seq iteM (.seq attrPart targPart))
+                (Outcome.ret (some (.int IntTy.i32 0))) st2 :=
+              ExS.seq hsM (ExS.seq hAttrN hTargR)
+            have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
+                (Outcome.ret (some (.int IntTy.i32 0))) st2 :=
+              ExS.seq hset9 (ExS.seq hsI hRest)
+            have hokF : okAt i = false := by
+              simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcM, hatt, htargF]
+            exact ⟨st2, by simpa [hokF] using hBody, hMem2, hRo2,
+              h0_2.trans hlc0, h2_2, h3_2', h8_2, hFr2'⟩
+        · have hattF := Bool.eq_false_iff.mpr hatt
+          have hAttrR : ExS Gen.prog ⟨lcA, m, rr⟩ attrPart
+              (Outcome.ret (some (.int IntTy.i32 0))) st1 := by
+            simpa [hattF] using hAttrPart
+          have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
+              (.seq iteM (.seq attrPart targPart))
+              (Outcome.ret (some (.int IntTy.i32 0))) st1 :=
+            ExS.seq hsM (ExS.seq_ret hAttrR)
+          have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
+              (Outcome.ret (some (.int IntTy.i32 0))) st1 :=
+            ExS.seq hset9 (ExS.seq hsI hRest)
+          have hokF : okAt i = false := by
+            simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcM, hattF]
+          refine ⟨st1, by simpa [hokF] using hBody, h1mem, h1ro,
+            h0_1.trans hlc0, h2_1, h3_1v.trans h3.symm, h8_1, hFr1⟩
+      · have hcMF := Bool.eq_false_iff.mpr hcM
+        have hdM := optCheckRet lcA m rr feM leM p.material nMat hnmat32 hfM hlM hcMF
+        have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
+            (.seq iteM (.seq attrPart targPart))
+            (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
+          ExS.seq_ret hdM
+        have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
+            (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
+          ExS.seq hset9 (ExS.seq hsI hRest)
+        have hokF : okAt i = false := by
+          simp [okAt, List.getElem?_eq_getElem hilt, p, hcI, hcMF]
+        exact ⟨⟨lcA, m, rr⟩, by simpa [hokF] using hBody, rfl, rfl,
+          by show lcA 0 = loc 0; rw [hA0]; exact hlc0, hA2,
+          by show lcA 3 = loc 3; rw [hA3]; exact hlc3, hA8,
+          fun j h9 _ _ _ _ => hFrA j h9⟩
+    · have hcIF := Bool.eq_false_iff.mpr hcI
+      have hdI := optCheckRet lcA m rr feI leA p.indices nAcc hnacc32 hfI hlA hcIF
+      have hRest : ExS Gen.prog ⟨lcA, m, rr⟩
+          (.seq iteI (.seq iteM (.seq attrPart targPart)))
+          (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
+        ExS.seq_ret hdI
+      have hBody : ExS Gen.prog ⟨lc, m, rr⟩ body
+          (Outcome.ret (some (.int IntTy.i32 0))) ⟨lcA, m, rr⟩ :=
+        ExS.seq hset9 hRest
+      have hokF : okAt i = false := by
+        simp [okAt, List.getElem?_eq_getElem hilt, p, hcIF]
+      exact ⟨⟨lcA, m, rr⟩, by simpa [hokF] using hBody, rfl, rfl,
+        by show lcA 0 = loc 0; rw [hA0]; exact hlc0, hA2,
+        by show lcA 3 = loc 3; rw [hA3]; exact hlc3, hA8,
+        fun j h9 _ _ _ _ => hFrA j h9⟩
+  have hok : ∀ i st, i < prims.length → Inv i st → okAt i = true →
+      ∃ stB stS, ExS Gen.prog st body Outcome.normal stB ∧
+        ExS Gen.prog stB (incStmt 2) Outcome.normal stS ∧ Inv (i + 1) stS := by
+    intro i st hilt hInv hOk
+    rcases st with ⟨lc, mm, rr⟩
+    rcases hInv with ⟨hmm, h8s, h0s, h2s, h3s, hfr, hro⟩
+    dsimp at hmm h8s h0s h2s h3s hfr hro
+    subst mm
+    obtain ⟨stB, hb, hMemB, hRoB, h0B, h2B, h3B, h8B, hFrB⟩ :=
+      hbodyAny i lc rr hilt h0s h2s h3s h8s
+    have hbN : ExS Gen.prog ⟨lc, m, rr⟩ body Outcome.normal stB := by
+      simpa [hOk] using hb
+    cases stB with
+    | mk lcB mmB rrB =>
+      dsimp at hMemB hRoB h0B h2B h3B h8B hFrB
+      subst mmB
+      subst rrB
+      have h2v : lcB 2 = some (.int IntTy.u32 i) := by rw [h2B]; exact h2s
+      have hstep := incStep_exs 2 lcB m rr i (by omega) (by omega) h2v
+      refine ⟨⟨lcB, m, rr⟩, ⟨lcB.upd 2 (.int IntTy.u32 (i + 1)), m, rr⟩,
+        hbN, hstep, ?_⟩
+      refine ⟨rfl, ?_, ?_, ?_, ?_, ?_, hro⟩
+      · show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 8 = some (.ptr meshbase meshq)
+        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 8 = lcB 8 from by simp [Locals.upd]]
+        rw [h8B]; exact h8s
+      · show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 0 = loc 0
+        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 0 = lcB 0 from by simp [Locals.upd]]
+        exact h0B
+      · simp [Locals.upd]
+      · show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 3 = loc 3
+        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) 3 = lcB 3 from by simp [Locals.upd]]
+        exact h3B
+      · intro j hj2 hj9 hj10 hj11 hj12 hj13
+        show (lcB.upd 2 (.int IntTy.u32 (i + 1))) j = loc j
+        rw [show (lcB.upd 2 (.int IntTy.u32 (i + 1))) j = lcB j from by
+          simp [Locals.upd, hj2]]
+        rw [hFrB j hj9 hj10 hj11 hj12 hj13]
+        exact hfr j hj2 hj9 hj10 hj11 hj12 hj13
+  have hfail : ∀ i st, i < prims.length → Inv i st → okAt i = false →
+      ∃ stF, ExS Gen.prog st body
+        (Outcome.ret (some (.int IntTy.i32 0))) stF ∧ Keep stF := by
+    intro i st hilt hInv hOkF
+    rcases st with ⟨lc, mm, rr⟩
+    rcases hInv with ⟨hmm, h8s, h0s, h2s, h3s, hfr, hro⟩
+    dsimp at hmm h8s h0s h2s h3s hfr hro
+    subst mm
+    obtain ⟨stB, hb, hMemB, hRoB, h0B, h2B, h3B, h8B, hFrB⟩ :=
+      hbodyAny i lc rr hilt h0s h2s h3s h8s
+    have hbR : ExS Gen.prog ⟨lc, m, rr⟩ body
+        (Outcome.ret (some (.int IntTy.i32 0))) stB := by
+      simpa [hOkF] using hb
+    refine ⟨stB, hbR, hMemB, h8B.trans h8s, h0B, h3B, ?_, hRoB.trans hro⟩
+    intro j hj2 hj9 hj10 hj11 hj12 hj13
+    rw [hFrB j hj9 hj10 hj11 hj12 hj13]
+    exact hfr j hj2 hj9 hj10 hj11 hj12 hj13
+  have hkeep : ∀ i st, Inv i st → Keep st := by
+    intro i st hInv
+    exact ⟨hInv.1, hInv.2.1, hInv.2.2.1, hInv.2.2.2.2.1, hInv.2.2.2.2.2.1,
+      hInv.2.2.2.2.2.2⟩
+  have hloop := loop_exs_gen Gen.prog prims.length cond body (incStmt 2)
+    okAt Inv Keep hcond hok hfail hkeep 0 ⟨loc, m, ro⟩ (by omega)
+    ⟨rfl, h8, rfl, h2, rfl, fun j _ _ _ _ _ _ => rfl, rfl⟩
+  obtain ⟨st', hL, hKeep⟩ := hloop
+  have hrange : okRange okAt prims.length 0 =
+      prims.all (fun p =>
+        GlTF.validOptIdx p.indices nAcc &&
+        GlTF.validOptIdx p.material nMat &&
+        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc))) := by
+    apply okRange_all
+    intro i hi
+    simp [okAt, List.getElem?_eq_getElem hi]
+  refine ⟨st', ?_, hKeep.1, hKeep.2.1, hKeep.2.2.1, hKeep.2.2.2.1,
+    hKeep.2.2.2.2.1, hKeep.2.2.2.2.2⟩
+  have hloopEq : Gen.tg3__indices_ok_loop5 =
+      .loop (.ite cond body .brk) (incStmt 2) := by
+    dsimp [cond, body, set9, iteI, iteM, set10, set11, attrPart, targPart,
+      feI, feM, leA, leM, incStmt]; rfl
+  rw [hloopEq]
+  simpa [hrange] using hL
+
+structure MeshIdxArrayAt (m : Mem) (base : Loc) (blk : Block)
+    (meshes : List Mesh)
+    (pbase : Nat → Loc) (pblk : Nat → Block)
+    (abase : Nat → Nat → Loc) (ablk : Nat → Nat → Block)
+    (tbase : Nat → Nat → Loc) (tblk : Nat → Nat → Block)
+    (cbase : Nat → Nat → Loc) (cblk : Nat → Nat → Block)
+    (tpbase : Nat → Nat → Nat → Loc)
+    (tpblk : Nat → Nat → Nat → Block) : Prop where
+  hm : m base.b = some blk
+  hbnd : ∀ i (hi : i < meshes.length), base.o + i * 120 + 28 ≤ blk.length
+  hptr : ∀ i (hi : i < meshes.length),
+    0 < meshes[i].primitives.length → List.take 8 (List.drop (base.o + i * 120 + 16) blk) =
+      encodeLE 8 (ptrPack (.ptr (pbase i).b (pbase i).o))
+  hpbase : ∀ i (hi : i < meshes.length), (pbase i).Ok
+  hcount : ∀ i (hi : i < meshes.length),
+    List.take 4 (List.drop (base.o + i * 120 + 24) blk) =
+      encodeLE 4 meshes[i].primitives.length
+  hlen32 : ∀ i (hi : i < meshes.length), meshes[i].primitives.length < 4294967296
+  hprims : ∀ i (hi : i < meshes.length),
+    PrimitiveArrayAt m (pbase i) (pblk i) meshes[i].primitives
+      (abase i) (ablk i) (tbase i) (tblk i) (cbase i) (cblk i)
+      (tpbase i) (tpblk i)
+
+theorem indices_loop6_exs
+    (loc : Locals) (m : Mem) (ro : Bool)
+    (mp mq : Nat) (mblk : Block)
+    (meshbase : Loc) (meshblk : Block)
+    (meshes : List Mesh)
+    (pbase : Nat → Loc) (pblk : Nat → Block)
+    (abase : Nat → Nat → Loc) (ablk : Nat → Nat → Block)
+    (tbase : Nat → Nat → Loc) (tblk : Nat → Nat → Block)
+    (cbase : Nat → Nat → Loc) (cblk : Nat → Nat → Block)
+    (tpbase : Nat → Nat → Nat → Loc)
+    (tpblk : Nat → Nat → Nat → Block)
+    (mo : Model) (nAcc nMat : Nat)
+    (h0 : loc 0 = some (.ptr mp mq))
+    (h1 : loc 1 = some (.int IntTy.u32 0))
+    (h3 : loc 3 = some (.int IntTy.u32 nAcc))
+    (hmM : m mp = some mblk) (hmMb : mq + 100 ≤ mblk.length)
+    (hnacc32 : nAcc < 4294967296) (hnmat32 : nMat < 4294967296)
+    (hmatM : List.take 4 (List.drop (mq + 80) mblk) = encodeLE 4 nMat)
+    (hmeshptr : 0 < meshes.length → List.take 8 (List.drop (mq + 88) mblk) =
+      encodeLE 8 (ptrPack (.ptr meshbase.b meshbase.o)))
+    (hmeshbase : meshbase.Ok)
+    (hmeshcount : List.take 4 (List.drop (mq + 96) mblk) =
+      encodeLE 4 meshes.length)
+    (hmesh32 : meshes.length < 4294967296)
+    (hmeshes : MeshIdxArrayAt m meshbase meshblk meshes
+      pbase pblk abase ablk tbase tblk cbase cblk tpbase tpblk) :
+    ∃ st', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__indices_ok_loop6
+      (if meshes.all (fun me =>
+          me.primitives.all (fun p =>
+            GlTF.validOptIdx p.indices nAcc &&
+            GlTF.validOptIdx p.material nMat &&
+            (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+            (PrimTargetValues p).all (fun vs =>
+              vs.all (fun v => GlTF.validIdx v nAcc))))
+       then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) st' ∧
+      st'.mem = m ∧ st'.locals 0 = loc 0 ∧
+      (∀ j, j ≠ 1 → j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
+        j ≠ 13 → st'.locals j = loc j) := by
+  let cond : Expr := .bin .lt (some IntTy.u32) (.var 1)
+    (.load (.int IntTy.u32) (.field (.var 0) 96))
+  let set8 : Stmt := .set 8 (.index (.load .ptr (.field (.var 0) 88)) (.var 1) 120)
+  let set2 : Stmt := .set 2 (.cast IntTy.u32 (.const (.int IntTy.i32 0)))
+  let body : Stmt := .seq set8 (.seq set2 Gen.tg3__indices_ok_loop5)
+  let okAt : Nat → Bool := fun i =>
+    match meshes[i]? with
+    | some me => me.primitives.all (fun p =>
+        GlTF.validOptIdx p.indices nAcc &&
+        GlTF.validOptIdx p.material nMat &&
+        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc)))
+    | none => true
+  let Inv : Nat → State → Prop := fun i st =>
+    st.mem = m ∧ st.locals 0 = some (.ptr mp mq) ∧
+      st.locals 1 = some (.int IntTy.u32 i) ∧
+      st.locals 3 = some (.int IntTy.u32 nAcc) ∧
+      (∀ j, j ≠ 1 → j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
+        j ≠ 13 → st.locals j = loc j) ∧ st.ro = ro
+  let Keep : State → Prop := fun st =>
+    st.mem = m ∧ st.locals 0 = some (.ptr mp mq) ∧
+      (∀ j, j ≠ 1 → j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
+        j ≠ 13 → st.locals j = loc j) ∧ st.ro = ro
+  have hcond : ∀ i st, i ≤ meshes.length → Inv i st →
+      EvE Gen.prog st cond (boolVal (decide (i < meshes.length))) := by
+    intro i st hle hInv
+    rcases st with ⟨lc, mm, rr⟩
+    rcases hInv with ⟨hmm, h0s, h1s, h3s, hfr, hro⟩
+    dsimp at hmm h0s h1s h3s hfr hro
+    subst mm
+    have hcnt := evFieldU32 lc m rr 0 mp mq mblk h0s hmM 96 meshes.length
+      hmMb hmesh32 hmeshcount
+    exact EvE.bin (EvE.var (p := Gen.prog) (s := ⟨lc, m, rr⟩) (i := 1) h1s) hcnt
+      (evalBin_lt_u32 i meshes.length (by omega) hmesh32)
+  have hbodyAny : ∀ i lc rr (hilt : i < meshes.length),
+      lc 0 = some (.ptr mp mq) → lc 1 = some (.int IntTy.u32 i) →
+      lc 3 = some (.int IntTy.u32 nAcc) →
+      ∃ stB, ExS Gen.prog ⟨lc, m, rr⟩ body
+        (if okAt i then Outcome.normal
+         else Outcome.ret (some (.int IntTy.i32 0))) stB ∧
+        stB.mem = m ∧ stB.ro = rr ∧ stB.locals 0 = lc 0 ∧
+        stB.locals 1 = lc 1 ∧ stB.locals 3 = lc 3 ∧
+        (∀ j, j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
+          j ≠ 13 → stB.locals j = lc j) := by
+    intro i lc rr hilt hlc0 hlc1 hlc3
+    let me := meshes[i]'hilt
+    have hbase := evLoadPtrQ lc m rr 0 mp mq mblk hlc0 hmM 88 meshbase
+      (by omega) hmeshbase (hmeshptr (by omega))
+    have hidx : EvE Gen.prog ⟨lc, m, rr⟩
+        (.index (.load .ptr (.field (.var 0) 88)) (.var 1) 120)
+        (.ptr meshbase.b (meshbase.o + i * 120)) := by
+      simpa using evIndexPtrVar lc m rr 1 meshbase.b meshbase.o i meshblk
+        (.load .ptr (.field (.var 0) 88)) 120 hbase hlc1
+        (by have := hmeshes.hbnd i hilt; omega) hmeshes.hm
+    have hset8 : ExS Gen.prog ⟨lc, m, rr⟩ set8 Outcome.normal
+        ⟨lc.upd 8 (.ptr meshbase.b (meshbase.o + i * 120)), m, rr⟩ :=
+      ExS.set (i := 8) (v := .ptr meshbase.b (meshbase.o + i * 120)) hidx
+    let lcA := lc.upd 8 (.ptr meshbase.b (meshbase.o + i * 120))
+    have hA0 : lcA 0 = lc 0 := by simp [lcA, Locals.upd]
+    have hA1 : lcA 1 = lc 1 := by simp [lcA, Locals.upd]
+    have hA3 : lcA 3 = lc 3 := by simp [lcA, Locals.upd]
+    have hA8 : lcA 8 = some (.ptr meshbase.b (meshbase.o + i * 120)) := by simp [lcA, Locals.upd]
+    have hset2 : ExS Gen.prog ⟨lcA, m, rr⟩ set2 Outcome.normal
+        ⟨lcA.upd 2 (.int IntTy.u32 0), m, rr⟩ :=
+      ExS.set (i := 2)
+        (EvE.cast (EvE.const (v := .int IntTy.i32 0)) evalCast_u32_i32_zero)
+    let lcB := lcA.upd 2 (.int IntTy.u32 0)
+    have hB0 : lcB 0 = some (.ptr mp mq) := by
+      rw [show lcB 0 = lcA 0 from by simp [lcB, Locals.upd]]
+      rw [hA0]; exact hlc0
+    have hB1 : lcB 1 = some (.int IntTy.u32 i) := by
+      rw [show lcB 1 = lcA 1 from by simp [lcB, Locals.upd]]
+      rw [hA1]; exact hlc1
+    have hB2 : lcB 2 = some (.int IntTy.u32 0) := by simp [lcB, Locals.upd]
+    have hB3 : lcB 3 = some (.int IntTy.u32 nAcc) := by
+      rw [show lcB 3 = lcA 3 from by simp [lcB, Locals.upd]]
+      rw [hA3]; exact hlc3
+    have hB8 : lcB 8 = some (.ptr meshbase.b (meshbase.o + i * 120)) := by
+      rw [show lcB 8 = lcA 8 from by simp [lcB, Locals.upd]]
+      exact hA8
+    obtain ⟨stI, hLoop5, hMemI, h8I, h0I, h3I, hFrI, hRoI⟩ :=
+      indices_loop5_exs (loc := lcB) (m := m) (ro := rr)
+        (mp := mp) (mq := mq) (mblk := mblk)
+        (meshbase := meshbase.b) (meshq := meshbase.o + i * 120) (meshblk := meshblk)
+        (primBase := pbase i) (primBlk := pblk i)
+        (prims := me.primitives)
+        (abase := abase i) (ablk := ablk i)
+        (tbase := tbase i) (tblk := tblk i)
+        (cbase := cbase i) (cblk := cblk i)
+        (tpbase := tpbase i) (tpblk := tpblk i)
+        (nAcc := nAcc) (nMat := nMat)
+        hB0 hB2 hB3 hB8 hmM (by omega) hmatM hnmat32 hnacc32
+        hmeshes.hm (by have := hmeshes.hbnd i hilt; omega)
+        (by simpa [me] using hmeshes.hptr i hilt)
+        (hmeshes.hpbase i hilt)
+        (by simpa [me] using hmeshes.hcount i hilt)
+        (by simpa [me] using hmeshes.hlen32 i hilt)
+        (by simpa [me] using hmeshes.hprims i hilt)
+    have h0_2 : stI.locals 0 = lc 0 := by
+      rw [h0I]
+      show lcB 0 = lc 0
+      rw [show lcB 0 = lcA 0 from by simp [lcB, Locals.upd]]
+      rw [hA0]
+    have h1_2 : stI.locals 1 = lc 1 := by
+      rw [hFrI 1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]
+      show lcB 1 = lc 1
+      rw [show lcB 1 = lcA 1 from by simp [lcB, Locals.upd]]
+      rw [hA1]
+    have h3_2 : stI.locals 3 = lc 3 := by
+      rw [h3I]
+      show lcB 3 = lc 3
+      rw [show lcB 3 = lcA 3 from by simp [lcB, Locals.upd]]
+      rw [hA3]
+    have hFr2 : ∀ j, j ≠ 2 → j ≠ 8 → j ≠ 9 → j ≠ 10 → j ≠ 11 → j ≠ 12 →
+        j ≠ 13 → stI.locals j = lc j := by
+      intro j h2 h8 h9 h10 h11 h12 h13
+      rw [hFrI j h2 h9 h10 h11 h12 h13]
+      show lcB j = lc j
+      rw [show lcB j = lcA j from by simp [lcB, Locals.upd, h2]]
+      rw [show lcA j = lc j from by simp [lcA, Locals.upd, h8]]
+    have hwhole : ExS Gen.prog ⟨lc, m, rr⟩ body
+        (if me.primitives.all (fun p =>
+            GlTF.validOptIdx p.indices nAcc &&
+            GlTF.validOptIdx p.material nMat &&
+            (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+            (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc)))
+         then Outcome.normal else Outcome.ret (some (.int IntTy.i32 0))) stI :=
+      ExS.seq hset8 (ExS.seq hset2 hLoop5)
+    by_cases hm : me.primitives.all (fun p =>
+        GlTF.validOptIdx p.indices nAcc &&
+        GlTF.validOptIdx p.material nMat &&
+        (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+        (PrimTargetValues p).all (fun vs => vs.all (fun v => GlTF.validIdx v nAcc))) = true
+    · have hokT : okAt i = true := by
+        simp only [okAt]
+        rw [List.getElem?_eq_getElem hilt]
+        exact hm
+      exact ⟨stI, by simpa [hokT, hm] using hwhole, hMemI, hRoI, h0_2, h1_2, h3_2, hFr2⟩
+    · have hmF := Bool.eq_false_iff.mpr hm
+      have hokF : okAt i = false := by
+        simp only [okAt]
+        rw [List.getElem?_eq_getElem hilt]
+        exact hmF
+      exact ⟨stI, by simpa [hokF, hmF] using hwhole, hMemI, hRoI, h0_2, h1_2, h3_2, hFr2⟩
+  have hok : ∀ i st, i < meshes.length → Inv i st → okAt i = true →
+      ∃ stB stS, ExS Gen.prog st body Outcome.normal stB ∧
+        ExS Gen.prog stB (incStmt 1) Outcome.normal stS ∧ Inv (i + 1) stS := by
+    intro i st hilt hInv hOk
+    rcases st with ⟨lc, mm, rr⟩
+    rcases hInv with ⟨hmm, h0s, h1s, h3s, hfr, hro⟩
+    dsimp at hmm h0s h1s h3s hfr hro
+    subst mm
+    obtain ⟨stB, hb, hMemB, hRoB, h0B, h1B, h3B, hFrB⟩ :=
+      hbodyAny i lc rr hilt h0s h1s h3s
+    have hbN : ExS Gen.prog ⟨lc, m, rr⟩ body Outcome.normal stB := by
+      simpa [hOk] using hb
+    cases stB with
+    | mk lcB mmB rrB =>
+      dsimp at hMemB hRoB h0B h1B h3B hFrB
+      subst mmB
+      subst rrB
+      have h1v : lcB 1 = some (.int IntTy.u32 i) := by rw [h1B]; exact h1s
+      have hstep := incStep_exs 1 lcB m rr i (by omega) (by omega) h1v
+      refine ⟨⟨lcB, m, rr⟩, ⟨lcB.upd 1 (.int IntTy.u32 (i + 1)), m, rr⟩,
+        hbN, hstep, ?_⟩
+      refine ⟨rfl, ?_, ?_, ?_, ?_, hro⟩
+      · show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 0 = some (.ptr mp mq)
+        rw [show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 0 = lcB 0 from by simp [Locals.upd]]
+        rw [h0B]; exact h0s
+      · simp [Locals.upd]
+      · show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 3 = some (.int IntTy.u32 nAcc)
+        rw [show (lcB.upd 1 (.int IntTy.u32 (i + 1))) 3 = lcB 3 from by simp [Locals.upd]]
+        rw [h3B]; exact h3s
+      · intro j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
+        show (lcB.upd 1 (.int IntTy.u32 (i + 1))) j = loc j
+        rw [show (lcB.upd 1 (.int IntTy.u32 (i + 1))) j = lcB j from by
+          simp [Locals.upd, hj1]]
+        rw [hFrB j hj2 hj8 hj9 hj10 hj11 hj12 hj13]
+        exact hfr j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
+  have hfail : ∀ i st, i < meshes.length → Inv i st → okAt i = false →
+      ∃ stF, ExS Gen.prog st body
+        (Outcome.ret (some (.int IntTy.i32 0))) stF ∧ Keep stF := by
+    intro i st hilt hInv hOkF
+    rcases st with ⟨lc, mm, rr⟩
+    rcases hInv with ⟨hmm, h0s, h1s, h3s, hfr, hro⟩
+    dsimp at hmm h0s h1s h3s hfr hro
+    subst mm
+    obtain ⟨stB, hb, hMemB, hRoB, h0B, h1B, h3B, hFrB⟩ :=
+      hbodyAny i lc rr hilt h0s h1s h3s
+    have hbR : ExS Gen.prog ⟨lc, m, rr⟩ body
+        (Outcome.ret (some (.int IntTy.i32 0))) stB := by
+      simpa [hOkF] using hb
+    refine ⟨stB, hbR, hMemB, h0B.trans h0s, ?_, hRoB.trans hro⟩
+    intro j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
+    rw [hFrB j hj2 hj8 hj9 hj10 hj11 hj12 hj13]
+    exact hfr j hj1 hj2 hj8 hj9 hj10 hj11 hj12 hj13
+  have hkeep : ∀ i st, Inv i st → Keep st := by
+    intro i st hInv
+    exact ⟨hInv.1, hInv.2.1, hInv.2.2.2.2.1, hInv.2.2.2.2.2⟩
+  have hloop := loop_exs_gen Gen.prog meshes.length cond body (incStmt 1)
+    okAt Inv Keep hcond hok hfail hkeep 0 ⟨loc, m, ro⟩ (by omega)
+    ⟨rfl, h0, h1, h3, fun j _ _ _ _ _ _ _ _ => rfl, rfl⟩
+  obtain ⟨st', hL, hKeep⟩ := hloop
+  have hrange : okRange okAt meshes.length 0 =
+      meshes.all (fun me =>
+        me.primitives.all (fun p =>
+          GlTF.validOptIdx p.indices nAcc &&
+          GlTF.validOptIdx p.material nMat &&
+          (PrimAttrValues p).all (fun v => GlTF.validIdx v nAcc) &&
+          (PrimTargetValues p).all (fun vs =>
+            vs.all (fun v => GlTF.validIdx v nAcc)))) := by
+    apply okRange_all
+    intro i hi
+    simp [okAt, List.getElem?_eq_getElem hi]
+  refine ⟨st', ?_, hKeep.1, hKeep.2.1.trans h0.symm, hKeep.2.2.1⟩
+  have hloopEq : Gen.tg3__indices_ok_loop6 =
+      .loop (.ite cond body .brk) (incStmt 1) := by
+    dsimp [cond, body, set8, set2, incStmt]; rfl
+  rw [hloopEq]
+  simpa [hrange] using hL
 
 end GlTF.C.Proofs
 

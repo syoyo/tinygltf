@@ -512,19 +512,19 @@ theorem ptrOk_field_var (m : Mem) (lc : Locals) (k b q o : Nat) (blk : Block)
     PtrOk m lc (.field (.var k) o) :=
   ⟨b, q + o, blk, evFieldPtr lc m false k b q blk hk hm o (by omega), hm, hq⟩
 
-theorem ptrOk_elem (m : Mem) (lc : Locals) (base : Expr) (J i bf stride foff : Nat) (blk : Block)
-    (hb : EvE Gen.prog ⟨lc, m, false⟩ base (.ptr bf 0)) (hJ : lc J = some (.int IntTy.u32 i))
-    (hm : m bf = some blk) (hq : i * stride + foff + 4 ≤ blk.length) :
+theorem ptrOk_elem (m : Mem) (lc : Locals) (base : Expr) (J i : Nat) (bf : Loc) (stride foff : Nat) (blk : Block)
+    (hb : EvE Gen.prog ⟨lc, m, false⟩ base (.ptr bf.b bf.o)) (hJ : lc J = some (.int IntTy.u32 i))
+    (hm : m bf.b = some blk) (hq : bf.o + i * stride + foff + 4 ≤ blk.length) :
     PtrOk m lc (.field (.index base (.var J) stride) foff) := by
-  have hidx := evIndexPtrVar lc m false J bf 0 i blk base stride hb hJ (by omega) hm
-  refine ⟨bf, 0 + i * stride + foff, blk, EvE.field hidx ?_, hm, by omega⟩
+  have hidx := evIndexPtrVar lc m false J bf.b bf.o i blk base stride hb hJ (by omega) hm
+  refine ⟨bf.b, bf.o + i * stride + foff, blk, EvE.field hidx ?_, hm, by omega⟩
   simp [ptrAddN, hm]; omega
 
-theorem ptrOk_elem0 (m : Mem) (lc : Locals) (base : Expr) (J i bf stride : Nat) (blk : Block)
-    (hb : EvE Gen.prog ⟨lc, m, false⟩ base (.ptr bf 0)) (hJ : lc J = some (.int IntTy.u32 i))
-    (hm : m bf = some blk) (hq : i * stride + 4 ≤ blk.length) :
+theorem ptrOk_elem0 (m : Mem) (lc : Locals) (base : Expr) (J i : Nat) (bf : Loc) (stride : Nat) (blk : Block)
+    (hb : EvE Gen.prog ⟨lc, m, false⟩ base (.ptr bf.b bf.o)) (hJ : lc J = some (.int IntTy.u32 i))
+    (hm : m bf.b = some blk) (hq : bf.o + i * stride + 4 ≤ blk.length) :
     PtrOk m lc (.index base (.var J) stride) :=
-  ⟨bf, 0 + i * stride, blk, evIndexPtrVar lc m false J bf 0 i blk base stride hb hJ (by omega) hm,
+  ⟨bf.b, bf.o + i * stride, blk, evIndexPtrVar lc m false J bf.b bf.o i blk base stride hb hJ (by omega) hm,
     hm, by omega⟩
 
 /-- Model pointer in local 1, context in local 0. -/
@@ -547,10 +547,10 @@ theorem evModelCount (m : Mem) (lc : Locals) (mp mq : Nat) (mblk : Block) (o n :
     EvE Gen.prog ⟨lc, m, false⟩ (.load (.int IntTy.u32) (.field (.var 1) o)) (.int IntTy.u32 n) :=
   evFieldU32 lc m false 1 mp mq mblk h1 hm o n hq hn he
 
-theorem evModelArr (m : Mem) (lc : Locals) (mp mq : Nat) (mblk : Block) (o pb : Nat)
+theorem evModelArr (m : Mem) (lc : Locals) (mp mq : Nat) (mblk : Block) (o : Nat) (pb : Loc)
     (h1 : lc 1 = some (.ptr mp mq)) (hm : m mp = some mblk) (hq : mq + o + 8 ≤ mblk.length)
-    (hpb : pb < 4294967296) (he : List.take 8 (List.drop (mq + o) mblk) = encodeLE 8 (ptrPack (.ptr pb 0))) :
-    EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 1) o)) (.ptr pb 0) :=
+    (hpb : pb.Ok) (he : List.take 8 (List.drop (mq + o) mblk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o))) :
+    EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 1) o)) (.ptr pb.b pb.o) :=
   evLoadPtrAt lc m false 1 mp mq o mblk pb h1 hm hq hpb he
 
 theorem chk_step (lc : Locals) (m : Mem) (cb cq : Nat) (hc : CtxAt m cb cq)
@@ -590,7 +590,7 @@ theorem vi_l0 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc h => evModelCount m lc mp mq mblk 64 _ h.2 hL.spec.hm (by omega) hL.spec.hbvlen
       hL.spec.hbvcount)
     (fun lc i h hJ hi => ptrOk_elem m lc _ 2 i _ 128 16 hL.spec.bvblk
-      (evModelArr m lc mp mq mblk 56 _ h.2 hL.spec.hm (by omega) hL.spec.hbvbase hL.spec.hbvptr)
+      (evModelArr m lc mp mq mblk 56 _ h.2 hL.spec.hm (by omega) hL.spec.hbvbase (hL.spec.hbvptr (by omega)))
       hJ hL.hBVR.hm (by have := hL.hBVR.hbnd i hi; omega))
     (fun lc i h hJ hi => ptrOk_field_var m lc 1 mp mq 48 mblk h.2 hL.spec.hm (by omega))
     lc hT hE
@@ -611,7 +611,7 @@ theorem vi_l10 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc i h hJ j hj => by simp at hj; subst hj; exact ⟨_, hJ⟩)
     (fun lc h => evModelCount m lc mp mq mblk 144 _ h.2 hL.spec.hm (by omega) hL.lImg hL.hcImg)
     (fun lc i h hJ hi => ptrOk_elem m lc _ 2 i _ 176 56 hL.imgblk
-      (evModelArr m lc mp mq mblk 136 _ h.2 hL.spec.hm (by omega) hL.bImg hL.hpImg)
+      (evModelArr m lc mp mq mblk 136 _ h.2 hL.spec.hm (by omega) hL.bImg (hL.hpImg (by omega)))
       hJ hL.hImg.hm (by have := hL.hImg.hbnd i (by simpa using hi); omega))
     (fun lc i h hJ hi => ptrOk_field_var m lc 1 mp mq 64 mblk h.2 hL.spec.hm (by omega))
     lc hT hE
@@ -632,7 +632,7 @@ theorem vi_l23 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc i h hJ j hj => by simp at hj; subst hj; exact ⟨_, hJ⟩)
     (fun lc h => evModelCount m lc mp mq mblk 256 _ h.2 hL.spec.hm (by omega) hL.lAS hL.hcAS)
     (fun lc i h hJ hi => ptrOk_elem m lc _ 2 i _ 128 32 hL.asblk
-      (evModelArr m lc mp mq mblk 248 _ h.2 hL.spec.hm (by omega) hL.bAS hL.hpAS)
+      (evModelArr m lc mp mq mblk 248 _ h.2 hL.spec.hm (by omega) hL.bAS (hL.hpAS (by omega)))
       hJ hL.hAS.hm (by have := hL.hAS.hbnd i (by simpa using hi); omega))
     (fun lc i h hJ hi => ptrOk_field_var m lc 1 mp mq 64 mblk h.2 hL.spec.hm (by omega))
     lc hT hE
@@ -653,7 +653,7 @@ theorem vi_l24 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc i h hJ j hj => by simp at hj; subst hj; exact ⟨_, hJ⟩)
     (fun lc h => evModelCount m lc mp mq mblk 240 _ h.2 hL.spec.hm (by omega) hL.lAE hL.hcAE)
     (fun lc i h hJ hi => ptrOk_elem m lc _ 2 i _ 264 184 hL.aeblk
-      (evModelArr m lc mp mq mblk 232 _ h.2 hL.spec.hm (by omega) hL.bAE hL.hpAE)
+      (evModelArr m lc mp mq mblk 232 _ h.2 hL.spec.hm (by omega) hL.bAE (hL.hpAE (by omega)))
       hJ hL.hAE.hm (by have := hL.hAE.hbnd i (by simpa using hi); omega))
     (fun lc i h hJ hi => ptrOk_field_var m lc 1 mp mq 256 mblk h.2 hL.spec.hm (by omega))
     lc hT hE
@@ -674,7 +674,7 @@ theorem vi_l25 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     (fun lc i h hJ j hj => by simp at hj; subst hj; exact ⟨_, hJ⟩)
     (fun lc h => evModelCount m lc mp mq mblk 288 _ h.2 hL.spec.hm (by omega) hL.lTh hL.hcTh)
     (fun lc i h hJ hi => ptrOk_elem0 m lc _ 2 i _ 4 hL.thblk
-      (evModelArr m lc mp mq mblk 280 _ h.2 hL.spec.hm (by omega) hL.bTh hL.hpTh)
+      (evModelArr m lc mp mq mblk 280 _ h.2 hL.spec.hm (by omega) hL.bTh (hL.hpTh (by omega)))
       hJ hL.hTh.hm (by have := hL.hTh.hbnd i (by simpa using hi); omega))
     (fun lc i h hJ hi => ptrOk_field_var m lc 1 mp mq 144 mblk h.2 hL.spec.hm (by omega))
     lc hT hE
@@ -693,8 +693,8 @@ theorem vi_l9 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     ?_ lc hT hE
   intro i lc hi hP hE hJ
   have hA : ∀ lc : Locals, lc 1 = some (.ptr mp mq) →
-      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 1) 120)) (.ptr hL.texbase 0) :=
-    fun lc h1 => evModelArr m lc mp mq mblk 120 _ h1 hL.spec.hm (by omega) hL.bTex hL.hpTex
+      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 1) 120)) (.ptr hL.texbase.b hL.texbase.o) :=
+    fun lc h1 => evModelArr m lc mp mq mblk 120 _ h1 hL.spec.hm (by omega) hL.bTex (hL.hpTex (by omega))
   have hb := hL.hTex.hbnd i hi
   obtain ⟨e1, he1, hx1⟩ := chk_step lc m cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl)
     rep1_params rep1_body hP.1 hE (fun j hj => by simp at hj; subst hj; exact ⟨_, hJ⟩)
@@ -757,24 +757,24 @@ theorem frameLoop (m : Mem) (cb cq : Nat) (hc : CtxAt m cb cq)
 theorem prog61 : Gen.prog 61 = some Gen.tg3__idx_rep2 := rfl
 theorem rep2_params : Gen.tg3__idx_rep2.params = List.range ([2, 0].length + 7) := rfl
 
-theorem evElemPtr (m : Mem) (lc : Locals) (mp mq : Nat) (mblk : Block) (po pb stride i : Nat)
+theorem evElemPtr (m : Mem) (lc : Locals) (mp mq : Nat) (mblk : Block) (po : Nat) (pb : Loc) (stride i : Nat)
     (pblk : Block) (J : Nat)
     (h1 : lc 1 = some (.ptr mp mq)) (hm : m mp = some mblk) (hq : mq + po + 8 ≤ mblk.length)
-    (hpb : pb < 4294967296)
-    (he : List.take 8 (List.drop (mq + po) mblk) = encodeLE 8 (ptrPack (.ptr pb 0)))
-    (hJ : lc J = some (.int IntTy.u32 i)) (hmp : m pb = some pblk)
-    (hb : i * stride ≤ pblk.length) :
+    (hpb : pb.Ok)
+    (he : List.take 8 (List.drop (mq + po) mblk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
+    (hJ : lc J = some (.int IntTy.u32 i)) (hmp : m pb.b = some pblk)
+    (hb : pb.o + i * stride ≤ pblk.length) :
     EvE Gen.prog ⟨lc, m, false⟩ (.index (.load .ptr (.field (.var 1) po)) (.var J) stride)
-      (.ptr pb (0 + i * stride)) :=
-  evIndexPtrVar lc m false J pb 0 i pblk _ stride
+      (.ptr pb.b (pb.o + i * stride)) :=
+  evIndexPtrVar lc m false J pb.b pb.o i pblk _ stride
     (evModelArr m lc mp mq mblk po pb h1 hm hq hpb he) hJ (by omega) hmp
 
 /-- Inner array pointer stored in an element: `load ptr (field (var V) po)`. -/
-theorem evInnerArr (m : Mem) (lc : Locals) (V eb eq po ab : Nat) (eblk : Block)
+theorem evInnerArr (m : Mem) (lc : Locals) (V eb eq po : Nat) (ab : Loc) (eblk : Block)
     (hV : lc V = some (.ptr eb eq)) (hm : m eb = some eblk) (hq : eq + po + 8 ≤ eblk.length)
-    (hab : ab < 4294967296)
-    (he : List.take 8 (List.drop (eq + po) eblk) = encodeLE 8 (ptrPack (.ptr ab 0))) :
-    EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var V) po)) (.ptr ab 0) :=
+    (hab : ab.Ok)
+    (he : List.take 8 (List.drop (eq + po) eblk) = encodeLE 8 (ptrPack (.ptr ab.b ab.o))) :
+    EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var V) po)) (.ptr ab.b ab.o) :=
   evLoadPtrAt lc m false V eb eq po eblk ab hV hm hq hab he
 
 /-! ### Skins (loops 11, 12) -/
@@ -797,12 +797,12 @@ theorem vi_l12 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hb := hS.hbnd i hi
   have hset := ExS.set (p := Gen.prog) (s := ⟨lc, m, false⟩) (i := 15)
     (evElemPtr m lc mp mq mblk 152 _ 112 i _ 2 hP.2 hL.spec.hm (by omega) hL.spec.hskbase
-      hL.spec.hskptr hJ hS.hm (by omega))
-  let lc1 := lc.upd 15 (.ptr hL.spec.skbase (0 + i * 112))
+      (hL.spec.hskptr (by omega)) hJ hS.hm (by omega))
+  let lc1 := lc.upd 15 (.ptr hL.spec.skbase.b (hL.spec.skbase.o + i * 112))
   have h0 : lc1 0 = some (.ptr cb cq) := by simp [lc1, Locals.upd, hP.1]
   have h1 : lc1 1 = some (.ptr mp mq) := by simp [lc1, Locals.upd, hP.2]
   have h2 : lc1 2 = some (.int IntTy.u32 i) := by simp [lc1, Locals.upd, hJ]
-  have h15 : lc1 15 = some (.ptr hL.spec.skbase (0 + i * 112)) := by simp [lc1, Locals.upd]
+  have h15 : lc1 15 = some (.ptr hL.spec.skbase.b (hL.spec.skbase.o + i * 112)) := by simp [lc1, Locals.upd]
   obtain ⟨e1, he1, hx1⟩ := chk_step lc1 m cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl)
     rep1_params rep1_body h0 (hE.upd_ne _ _ _ (by decide))
     (fun j hj => by simp at hj; subst hj; exact ⟨_, h2⟩)
@@ -812,7 +812,7 @@ theorem vi_l12 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have f0 : lc2 0 = some (.ptr cb cq) := by simp [lc2, upd4_get, h0]
   have f1 : lc2 1 = some (.ptr mp mq) := by simp [lc2, upd4_get, h1]
   have f2 : lc2 2 = some (.int IntTy.u32 i) := by simp [lc2, upd4_get, h2]
-  have f15 : lc2 15 = some (.ptr hL.spec.skbase (0 + i * 112)) := by simp [lc2, upd4_get, h15]
+  have f15 : lc2 15 = some (.ptr hL.spec.skbase.b (hL.spec.skbase.o + i * 112)) := by simp [lc2, upd4_get, h15]
   obtain ⟨e2, he2, hx2⟩ := chk_step lc2 m cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl)
     rep1_params rep1_body f0 (ErrsOk.upd4 _ _ he1)
     (fun j hj => by simp at hj; subst hj; exact ⟨_, f2⟩)
@@ -822,7 +822,7 @@ theorem vi_l12 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have g0 : lc3 0 = some (.ptr cb cq) := by simp [lc3, upd4_get, f0]
   have g1 : lc3 1 = some (.ptr mp mq) := by simp [lc3, upd4_get, f1]
   have g2 : lc3 2 = some (.int IntTy.u32 i) := by simp [lc3, upd4_get, f2]
-  have g15 : lc3 15 = some (.ptr hL.spec.skbase (0 + i * 112)) := by simp [lc3, upd4_get, f15]
+  have g15 : lc3 15 = some (.ptr hL.spec.skbase.b (hL.spec.skbase.o + i * 112)) := by simp [lc3, upd4_get, f15]
   have hjp := hS.hjptr i hi
   have hjc := hS.hjcount i hi
   obtain ⟨lc', hx3, hF, hE'⟩ := frameLoop m cb cq hc 61 18 _ _ _ [2, 16] prog61 (Or.inl rfl)
@@ -833,10 +833,10 @@ theorem vi_l12 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
       · exact ⟨by decide, _, g2⟩
       · exact absurd rfl hjK)
     (fun lc h => evFieldU32 lc m false 15 _ _ _ (by rw [h 15 (by decide) (by decide)]; exact g15)
-      hS.hm 32 _ (by omega) (hS.hjlen32 i hi) (by rw [show 0 + i * 112 + 32 = i * 112 + 32 by omega]; exact hjc))
+      hS.hm 32 _ (by omega) (hS.hjlen32 i hi) (hjc))
     (fun lc k h hK hk => ptrOk_elem0 m lc _ 16 k _ 4 _
       (evInnerArr m lc 15 _ _ 24 _ _ (by rw [h 15 (by decide) (by decide)]; exact g15) hS.hm
-        (by omega) (hS.hjbase i hi) (by rw [show 0 + i * 112 + 24 = i * 112 + 24 by omega]; exact hjp))
+        (by omega) (hS.hjbase i hi) (hjp (by omega)))
       hK (hS.hjarr i hi).hm (by have := (hS.hjarr i hi).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 112 mblk
       (by rw [h 1 (by decide) (by decide)]; exact g1) hL.spec.hm (by omega))
@@ -968,6 +968,51 @@ theorem Good.outer {m ks} (J V n : Nat) (cntE elemE : Expr) (vV : Nat → Val) (
   obtain ⟨lc', hx, hP', hE'⟩ := hrest i hi _ hP1 (hE.upd_ne _ _ _ hV4)
   exact ⟨lc', ExS.seq hset hx, hP'.tail, hE'⟩
 
+/-- Like `Good`, but the statement may also end in `continue`. -/
+def GoodK (m : Mem) (ks : List (Nat × Val)) (st : Stmt) : Prop :=
+  ∀ lc, Pin ks lc → ErrsOk lc →
+    ∃ lc' o, (o = Outcome.normal ∨ o = Outcome.cont) ∧
+      ExS Gen.prog ⟨lc, m, false⟩ st o ⟨lc', m, false⟩ ∧ Pin ks lc' ∧ ErrsOk lc'
+
+theorem Good.toK {m ks st} (h : Good m ks st) : GoodK m ks st := fun lc hP hE => by
+  obtain ⟨lc', hx, h2⟩ := h lc hP hE
+  exact ⟨lc', _, Or.inl rfl, hx, h2⟩
+
+theorem GoodK.seq {m ks a b} (ha : Good m ks a) (hb : GoodK m ks b) : GoodK m ks (.seq a b) := by
+  intro lc hP hE
+  obtain ⟨lc1, h1, hP1, hE1⟩ := ha lc hP hE
+  obtain ⟨lc2, o, ho, h2, h3⟩ := hb lc1 hP1 hE1
+  exact ⟨lc2, o, ho, ExS.seq h1 h2, h3⟩
+
+theorem GoodK.set {m ks} (j : Nat) (e : Expr) (v : Val) (rest : Stmt)
+    (hj4 : j ≠ 4) (hjk : ∀ p ∈ ks, p.1 ≠ j)
+    (he : ∀ lc, Pin ks lc → EvE Gen.prog ⟨lc, m, false⟩ e v)
+    (hr : GoodK m ((j, v) :: ks) rest) : GoodK m ks (.seq (.set j e) rest) := by
+  intro lc hP hE
+  have hs := ExS.set (p := Gen.prog) (s := ⟨lc, m, false⟩) (i := j) (he lc hP)
+  obtain ⟨lc', o, ho, hx, hP', hE'⟩ := hr _ (Pin.cons (by simp [Locals.upd]) (hP.upd j v hjk))
+    (hE.upd_ne _ _ _ hj4)
+  exact ⟨lc', o, ho, ExS.seq hs hx, hP'.tail, hE'⟩
+
+/-- `if (!p) continue; …` with a null `p`. -/
+theorem GoodK.null_cont {m ks} (e : Expr) (b rest : Stmt)
+    (he : ∀ lc, Pin ks lc → EvE Gen.prog ⟨lc, m, false⟩ e .null) :
+    GoodK m ks (.seq (.ite (.un .lnot IntTy.i32 e) .cont b) rest) := fun lc hP hE =>
+  ⟨lc, _, Or.inr rfl, ExS.seq_cont (ExS.ite (bc := true)
+    (evLnotNullTrue lc m false e (he lc hP)) (by simp [truthy_boolVal]) ExS.cont), hP, hE⟩
+
+theorem GoodK.outer0 {m ks} (J n : Nat) (cntE : Expr) (body : Stmt)
+    (hn : n < 4294967296) (hJ4 : J ≠ 4) (hJk : ∀ p ∈ ks, p.1 ≠ J)
+    (hcnt : ∀ lc, Pin ks lc → EvE Gen.prog ⟨lc, m, false⟩ cntE (.int IntTy.u32 n))
+    (hbody : ∀ i, i < n → GoodK m ((J, .int IntTy.u32 i) :: ks) body) :
+    Good m ks (.seq (.set J (.cast IntTy.u32 (.const (.int IntTy.i32 0))))
+      (.loop (.ite (capCond J cntE) body .brk) (incJ J))) := by
+  intro lc hP hE
+  exact capLoop0 m J n cntE body (Pin ks) hn hJ4 (fun lc v h => h.upd J v hJk) hcnt
+    (fun i lc hi hP hE hJ => by
+      obtain ⟨lc', o, ho, hx, hP', hE'⟩ := hbody i hi lc (hP.cons hJ) hE
+      exact ⟨lc', o, ho, hx, hP'.tail, hE', hP'.get (by simp)⟩) lc hP hE
+
 def ks0 (cb cq mp mq : Nat) : List (Nat × Val) := [(0, .ptr cb cq), (1, .ptr mp mq)]
 
 theorem prog62 : Gen.prog 62 = some Gen.tg3__idx_rep3 := rfl
@@ -985,18 +1030,18 @@ theorem vi_l8 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hN := hL.hNode
   have hm := hL.spec.hm
   rw [vi_loop8_eq, vi_loop7_eq]
-  refine Good.outer 2 13 mo.nodes.length _ _ (fun i => .ptr hL.nbase (0 + i * 376)) _ hL.lNode
+  refine Good.outer 2 13 mo.nodes.length _ _ (fun i => .ptr hL.nbase.b (hL.nbase.o + i * 376)) _ hL.lNode
     (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 112 _ (h.get (by simp [ks0])) hm (by omega)
       hL.lNode hL.hcNode)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 104 _ 376 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.bNode hL.hpNode hJ hN.hm (by have := hN.hbnd i hi; omega))
+      (by omega) hL.bNode (hL.hpNode (by omega)) hJ hN.hm (by have := hN.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hN.hbnd i hi
-  have p13 : ∀ lc, Pin ((13, Val.ptr hL.nbase (0 + i * 376)) :: (2, .int IntTy.u32 i) ::
-      ks0 cb cq mp mq) lc → lc 13 = some (.ptr hL.nbase (0 + i * 376)) :=
+  have p13 : ∀ lc, Pin ((13, Val.ptr hL.nbase.b (hL.nbase.o + i * 376)) :: (2, .int IntTy.u32 i) ::
+      ks0 cb cq mp mq) lc → lc 13 = some (.ptr hL.nbase.b (hL.nbase.o + i * 376)) :=
     fun lc h => h.get (by simp)
-  have p1 : ∀ lc, Pin ((13, Val.ptr hL.nbase (0 + i * 376)) :: (2, .int IntTy.u32 i) ::
+  have p1 : ∀ lc, Pin ((13, Val.ptr hL.nbase.b (hL.nbase.o + i * 376)) :: (2, .int IntTy.u32 i) ::
       ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) :=
     fun lc h => h.get (by simp [ks0])
   refine Good.seq (Good.check cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl) rep1_params rep1_body
@@ -1024,10 +1069,10 @@ theorem vi_l8 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
                         · exact ⟨.int IntTy.u32 i, by simp⟩
                         · exact absurd rfl hjK)
     (fun lc h => evFieldU32 lc m false 13 _ _ _ (p13 lc h) hN.hm 64 _ (by omega) (hN.hclen32 i hi)
-      (by rw [show 0 + i * 376 + 64 = i * 376 + 64 by omega]; exact hcc))
+      (hcc))
     (fun lc k h hK hk => ptrOk_elem0 m lc _ 14 k _ 4 _
       (evInnerArr m lc 13 _ _ 56 _ _ (p13 lc h) hN.hm (by omega) (hN.hcbase i hi)
-        (by rw [show 0 + i * 376 + 56 = i * 376 + 56 by omega]; exact hcp))
+        (hcp (by omega)))
       hK (hN.hcarr i hi).hm (by have := (hN.hcarr i hi).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 112 mblk (p1 lc h) hm (by omega))
 
@@ -1084,18 +1129,18 @@ theorem vi_l20 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hm := hL.spec.hm
   have hX := hL.hNode
   rw [vi_loop20_eq, vi_loop19_eq]
-  refine Good.outer 2 21 mo.nodes.length _ _ (fun i => .ptr hL.nbase (0 + i * 376)) _ hL.lNode
+  refine Good.outer 2 21 mo.nodes.length _ _ (fun i => .ptr hL.nbase.b (hL.nbase.o + i * 376)) _ hL.lNode
     (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 112 _ (h.get (by simp [ks0])) hm (by omega)
       hL.lNode hL.hcNode)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 104 _ 376 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.bNode hL.hpNode hJ hX.hm (by have := hX.hbnd i hi; omega))
+      (by omega) hL.bNode (hL.hpNode (by omega)) hJ hX.hm (by have := hX.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hX.hbnd i hi
-  have pV : ∀ lc, Pin (((21 : Nat), Val.ptr hL.nbase (0 + i * 376)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 21 = some (.ptr hL.nbase (0 + i * 376)) :=
+  have pV : ∀ lc, Pin (((21 : Nat), Val.ptr hL.nbase.b (hL.nbase.o + i * 376)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 21 = some (.ptr hL.nbase.b (hL.nbase.o + i * 376)) :=
     fun lc h => h.get (by simp)
-  have p1 : ∀ lc, Pin (((21 : Nat), Val.ptr hL.nbase (0 + i * 376)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
-  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((21 : Nat), Val.ptr hL.nbase (0 + i * 376)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
+  have p1 : ∀ lc, Pin (((21 : Nat), Val.ptr hL.nbase.b (hL.nbase.o + i * 376)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
+  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((21 : Nat), Val.ptr hL.nbase.b (hL.nbase.o + i * 376)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
     fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩
   refine Good.seq (Good.check cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl) rep1_params rep1_body
       (by simp [ks0]) (by simp [ks0]) x2
@@ -1108,10 +1153,10 @@ theorem vi_l20 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
                         · exact ⟨.int IntTy.u32 i, by simp⟩
                         · exact absurd rfl hjK)
     (fun lc h => evFieldU32 lc m false 21 _ _ _ (pV lc h) hX.hm 48 _ (by omega) (hX.hllen32 i hi)
-      (by rw [show 0 + i * 376 + 48 = i * 376 + 48 by omega]; exact hX.hlcount i hi))
+      (hX.hlcount i hi))
     (fun lc k h hK hk => ptrOk_elem0 m lc _ 22 k _ 4 _
       (evInnerArr m lc 21 _ _ 40 _ _ (pV lc h) hX.hm (by omega) (hX.hlbase i hi)
-        (by rw [show 0 + i * 376 + 40 = i * 376 + 40 by omega]; exact hX.hlptr i hi))
+        (hX.hlptr i hi (by omega)))
       hK (hX.hlarr i hi).hm (by have := (hX.hlarr i hi).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 112 mblk (p1 lc h) hm (by omega))
 
@@ -1123,18 +1168,18 @@ theorem vi_l22 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hm := hL.spec.hm
   have hX := hL.hMatIdx
   rw [vi_loop22_eq, vi_loop21_eq]
-  refine Good.outer 2 23 mo.materials.length _ _ (fun i => .ptr hL.spec.matbase (0 + i * 696)) _ hL.spec.hmatlen
+  refine Good.outer 2 23 mo.materials.length _ _ (fun i => .ptr hL.spec.matbase.b (hL.spec.matbase.o + i * 696)) _ hL.spec.hmatlen
     (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 80 _ (h.get (by simp [ks0])) hm (by omega)
       hL.spec.hmatlen hL.spec.hmatcount)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 72 _ 696 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.spec.hmatbase hL.spec.hmatptr hJ hX.hm (by have := hX.hbnd i hi; omega))
+      (by omega) hL.spec.hmatbase (hL.spec.hmatptr (by omega)) hJ hX.hm (by have := hX.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hX.hbnd i hi
-  have pV : ∀ lc, Pin (((23 : Nat), Val.ptr hL.spec.matbase (0 + i * 696)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 23 = some (.ptr hL.spec.matbase (0 + i * 696)) :=
+  have pV : ∀ lc, Pin (((23 : Nat), Val.ptr hL.spec.matbase.b (hL.spec.matbase.o + i * 696)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 23 = some (.ptr hL.spec.matbase.b (hL.spec.matbase.o + i * 696)) :=
     fun lc h => h.get (by simp)
-  have p1 : ∀ lc, Pin (((23 : Nat), Val.ptr hL.spec.matbase (0 + i * 696)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
-  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((23 : Nat), Val.ptr hL.spec.matbase (0 + i * 696)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
+  have p1 : ∀ lc, Pin (((23 : Nat), Val.ptr hL.spec.matbase.b (hL.spec.matbase.o + i * 696)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
+  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((23 : Nat), Val.ptr hL.spec.matbase.b (hL.spec.matbase.o + i * 696)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
     fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩
   refine Good.seq (Good.check cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl) rep1_params rep1_body
       (by simp [ks0]) (by simp [ks0]) x2
@@ -1163,10 +1208,10 @@ theorem vi_l22 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
                         · exact ⟨.int IntTy.u32 i, by simp⟩
                         · exact absurd rfl hjK)
     (fun lc h => evFieldU32 lc m false 23 _ _ _ (pV lc h) hX.hm 80 _ (by omega) (hX.hllen32 i hi)
-      (by rw [show 0 + i * 696 + 80 = i * 696 + 80 by omega]; exact hX.hlcount i hi))
+      (hX.hlcount i hi))
     (fun lc k h hK hk => ptrOk_elem0 m lc _ 24 k _ 4 _
       (evInnerArr m lc 23 _ _ 72 _ _ (pV lc h) hX.hm (by omega) (hX.hlbase i hi)
-        (by rw [show 0 + i * 696 + 72 = i * 696 + 72 by omega]; exact hX.hlptr i hi))
+        (hX.hlptr i hi (by omega)))
       hK (hX.hlarr i hi).hm (by have := (hX.hlarr i hi).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 80 mblk (p1 lc h) hm (by omega))
 
@@ -1178,18 +1223,18 @@ theorem vi_l18 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hm := hL.spec.hm
   have hX := hL.hScene
   rw [vi_loop18_eq, vi_loop16_eq, vi_loop17_eq]
-  refine Good.outer 2 19 mo.scenes.length _ _ (fun i => .ptr hL.scbase (0 + i * 120)) _ hL.lScene
+  refine Good.outer 2 19 mo.scenes.length _ _ (fun i => .ptr hL.scbase.b (hL.scbase.o + i * 120)) _ hL.lScene
     (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 208 _ (h.get (by simp [ks0])) hm (by omega)
       hL.lScene hL.hcScene)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 200 _ 120 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.bScene hL.hpScene hJ hX.hm (by have := hX.hbnd i hi; omega))
+      (by omega) hL.bScene (hL.hpScene (by omega)) hJ hX.hm (by have := hX.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hX.hbnd i hi
-  have pV : ∀ lc, Pin (((19 : Nat), Val.ptr hL.scbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 19 = some (.ptr hL.scbase (0 + i * 120)) :=
+  have pV : ∀ lc, Pin (((19 : Nat), Val.ptr hL.scbase.b (hL.scbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 19 = some (.ptr hL.scbase.b (hL.scbase.o + i * 120)) :=
     fun lc h => h.get (by simp)
-  have p1 : ∀ lc, Pin (((19 : Nat), Val.ptr hL.scbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
-  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((19 : Nat), Val.ptr hL.scbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
+  have p1 : ∀ lc, Pin (((19 : Nat), Val.ptr hL.scbase.b (hL.scbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
+  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((19 : Nat), Val.ptr hL.scbase.b (hL.scbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
     fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩
   refine Good.seq (Good.cloop cb cq hc 61 18 _ _ _ [2, 20] prog61 (Or.inl rfl) rep2_params rep2_body 20
     _ _ _ _ (hX.hnlen32 i hi) (by decide) (by decide)
@@ -1198,10 +1243,10 @@ theorem vi_l18 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
                         · exact ⟨.int IntTy.u32 i, by simp⟩
                         · exact absurd rfl hjK)
     (fun lc h => evFieldU32 lc m false 19 _ _ _ (pV lc h) hX.hm 24 _ (by omega) (hX.hnlen32 i hi)
-      (by rw [show 0 + i * 120 + 24 = i * 120 + 24 by omega]; exact hX.hncount i hi))
+      (hX.hncount i hi))
     (fun lc k h hK hk => ptrOk_elem0 m lc _ 20 k _ 4 _
       (evInnerArr m lc 19 _ _ 16 _ _ (pV lc h) hX.hm (by omega) (hX.hnbase i hi)
-        (by rw [show 0 + i * 120 + 16 = i * 120 + 16 by omega]; exact hX.hnptr i hi))
+        (hX.hnptr i hi (by omega)))
       hK (hX.hnarr i hi).hm (by have := (hX.hnarr i hi).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 112 mblk (p1 lc h) hm (by omega))) ?_
   exact Good.cloop cb cq hc 61 18 _ _ _ [2, 20] prog61 (Or.inl rfl) rep2_params rep2_body 20
@@ -1211,10 +1256,10 @@ theorem vi_l18 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
                         · exact ⟨.int IntTy.u32 i, by simp⟩
                         · exact absurd rfl hjK)
     (fun lc h => evFieldU32 lc m false 19 _ _ _ (pV lc h) hX.hm 40 _ (by omega) (hX.helen32 i hi)
-      (by rw [show 0 + i * 120 + 40 = i * 120 + 40 by omega]; exact hX.hecount i hi))
+      (hX.hecount i hi))
     (fun lc k h hK hk => ptrOk_elem0 m lc _ 20 k _ 4 _
       (evInnerArr m lc 19 _ _ 32 _ _ (pV lc h) hX.hm (by omega) (hX.hebase i hi)
-        (by rw [show 0 + i * 120 + 32 = i * 120 + 32 by omega]; exact hX.heptr i hi))
+        (hX.heptr i hi (by omega)))
       hK (hX.hearr i hi).hm (by have := (hX.hearr i hi).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 240 mblk (p1 lc h) hm (by omega))
 
@@ -1226,40 +1271,40 @@ theorem vi_l15 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hm := hL.spec.hm
   have hX := hL.hAnimIdx
   rw [vi_loop15_eq, vi_loop13_eq, vi_loop14_eq]
-  refine Good.outer 2 17 mo.animations.length _ _ (fun i => .ptr hL.spec.anbase (0 + i * 120)) _ hL.spec.hanlen
+  refine Good.outer 2 17 mo.animations.length _ _ (fun i => .ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) _ hL.spec.hanlen
     (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 32 _ (h.get (by simp [ks0])) hm (by omega)
       hL.spec.hanlen hL.spec.hancount)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 24 _ 120 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.spec.hanbase hL.spec.hanptr hJ hX.hm (by have := hX.hbnd i hi; omega))
+      (by omega) hL.spec.hanbase (hL.spec.hanptr (by omega)) hJ hX.hm (by have := hX.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hX.hbnd i hi
-  have pV : ∀ lc, Pin (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 17 = some (.ptr hL.spec.anbase (0 + i * 120)) :=
+  have pV : ∀ lc, Pin (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 17 = some (.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :=
     fun lc h => h.get (by simp)
-  have p1 : ∀ lc, Pin (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
-  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
+  have p1 : ∀ lc, Pin (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
+  have x2 : ∀ j ∈ [2], ∃ v, (j, v) ∈ (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq) :=
     fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩
   refine Good.seq ?_ ?_
   · refine Good.outer0 18 _ _ _ (hX.hchlen32 i hi) (by decide) (by simp [ks0])
       (fun lc h => evFieldU32 lc m false 17 _ _ _ (pV lc h) hX.hm 24 _ (by omega) (hX.hchlen32 i hi)
-        (by rw [show 0 + i * 120 + 24 = i * 120 + 24 by omega]; exact hX.hchcount i hi))
+        (hX.hchcount i hi))
       (fun k hk => ?_)
-    have pK : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 18 = some (.int IntTy.u32 k) := fun lc h => h.get (by simp)
-    have pV' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 17 = some (.ptr hL.spec.anbase (0 + i * 120)) :=
+    have pK : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 18 = some (.int IntTy.u32 k) := fun lc h => h.get (by simp)
+    have pV' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 17 = some (.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :=
       fun lc h => h.get (by simp)
-    have p1' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
-    have xk : ∀ j ∈ [2, 18], ∃ v, (j, v) ∈ (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) := fun j hj => by
+    have p1' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
+    have xk : ∀ j ∈ [2, 18], ∃ v, (j, v) ∈ (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) := fun j hj => by
       simp at hj; rcases hj with rfl | rfl
       · exact ⟨.int IntTy.u32 i, by simp⟩
       · exact ⟨.int IntTy.u32 k, by simp⟩
     have hbk := (hX.hchS i hi).hbnd k (by simpa using hk)
     have hbk2 := (hX.hchT i hi).hbnd k (by simpa using hk)
-    have hArr : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc →
+    have hArr : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc →
         EvE Gen.prog ⟨lc, m, false⟩ (.index (.load .ptr (.field (.var 17) 16)) (.var 18) 176)
-          (.ptr (hL.spec.cbase i) (0 + k * 176)) := fun lc h =>
-      evIndexPtrVar lc m false 18 _ 0 k _ _ 176
+          (.ptr (hL.spec.cbase i).b ((hL.spec.cbase i).o + k * 176)) := fun lc h =>
+      evIndexPtrVar lc m false 18 _ _ k _ _ 176
         (evInnerArr m lc 17 _ _ 16 _ _ (pV' lc h) hX.hm (by omega) (hX.hchbase i hi)
-          (by rw [show 0 + i * 120 + 16 = i * 120 + 16 by omega]; exact hX.hchptr i hi))
+          (hX.hchptr i hi (by omega)))
         (pK lc h) (by omega) ((hX.hchS i hi).hm)
     refine Good.seq (Good.check cb cq hc 61 18 _ _ _ _ _ [2, 18] prog61 (Or.inl rfl) rep2_params rep2_body
         (by simp [ks0]) (by simp [ks0]) xk
@@ -1273,24 +1318,24 @@ theorem vi_l15 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
         (fun lc h => ptrOk_field_var m lc 1 mp mq 112 mblk (p1' lc h) hm (by omega))
   · refine Good.outer0 18 _ _ _ (hX.hsamlen32 i hi) (by decide) (by simp [ks0])
       (fun lc h => evFieldU32 lc m false 17 _ _ _ (pV lc h) hX.hm 40 _ (by omega) (hX.hsamlen32 i hi)
-        (by rw [show 0 + i * 120 + 40 = i * 120 + 40 by omega]; exact hX.hsamcount i hi))
+        (hX.hsamcount i hi))
       (fun k hk => ?_)
-    have pK : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 18 = some (.int IntTy.u32 k) := fun lc h => h.get (by simp)
-    have pV' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 17 = some (.ptr hL.spec.anbase (0 + i * 120)) :=
+    have pK : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 18 = some (.int IntTy.u32 k) := fun lc h => h.get (by simp)
+    have pV' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 17 = some (.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :=
       fun lc h => h.get (by simp)
-    have p1' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
-    have xk : ∀ j ∈ [2, 18], ∃ v, (j, v) ∈ (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) := fun j hj => by
+    have p1' : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc → lc 1 = some (.ptr mp mq) := fun lc h => h.get (by simp [ks0])
+    have xk : ∀ j ∈ [2, 18], ∃ v, (j, v) ∈ (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) := fun j hj => by
       simp at hj; rcases hj with rfl | rfl
       · exact ⟨.int IntTy.u32 i, by simp⟩
       · exact ⟨.int IntTy.u32 k, by simp⟩
     have hbk := (hX.hsamIn i hi).hbnd k (by simpa using hk)
     have hbk2 := (hX.hsamOut i hi).hbnd k (by simpa using hk)
-    have hArr : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase (0 + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc →
+    have hArr : ∀ lc, Pin (((18 : Nat), Val.int IntTy.u32 k) :: (((17 : Nat), Val.ptr hL.spec.anbase.b (hL.spec.anbase.o + i * 120)) :: ((2 : Nat), Val.int IntTy.u32 i) :: ks0 cb cq mp mq)) lc →
         EvE Gen.prog ⟨lc, m, false⟩ (.index (.load .ptr (.field (.var 17) 32)) (.var 18) 96)
-          (.ptr (hL.spec.sbase i) (0 + k * 96)) := fun lc h =>
-      evIndexPtrVar lc m false 18 _ 0 k _ _ 96
+          (.ptr (hL.spec.sbase i).b ((hL.spec.sbase i).o + k * 96)) := fun lc h =>
+      evIndexPtrVar lc m false 18 _ _ k _ _ 96
         (evInnerArr m lc 17 _ _ 32 _ _ (pV' lc h) hX.hm (by omega) (hX.hsambase i hi)
-          (by rw [show 0 + i * 120 + 32 = i * 120 + 32 by omega]; exact hX.hsamptr i hi))
+          (hX.hsamptr i hi (by omega)))
         (pK lc h) (by omega) ((hX.hsamIn i hi).hm)
     refine Good.seq (Good.check cb cq hc 61 18 _ _ _ _ _ [2, 18] prog61 (Or.inl rfl) rep2_params rep2_body
         (by simp [ks0]) (by simp [ks0]) xk
@@ -1311,26 +1356,26 @@ theorem vi_l1 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hm := hL.spec.hm
   have hX := hL.hAccR
   rw [vi_loop1_eq]
-  refine Good.outer 2 5 mo.accessors.length _ _ (fun i => .ptr hL.spec.accbase (0 + i * 416)) _
+  refine Good.outer 2 5 mo.accessors.length _ _ (fun i => .ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416)) _
     hL.spec.hacclen (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 16 _ (h.get (by simp [ks0])) hm (by omega)
       hL.spec.hacclen hL.spec.hacccount)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 8 _ 416 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.spec.haccbase hL.spec.haccptr hJ hX.hm (by have := hX.hbnd i hi; omega))
+      (by omega) hL.spec.haccbase (hL.spec.haccptr (by omega)) hJ hX.hm (by have := hX.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hX.hbnd i hi
   refine Good.seq (Good.check cb cq hc 60 19 _ _ _ _ _ [2] prog60 (Or.inr rfl) rep1_params rep1_body
       (by simp [ks0]) (by simp [ks0]) (fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩)
-      (fun lc h => ptrOk_of (evFieldE 16 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase (0 + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega))
+      (fun lc h => ptrOk_of (evFieldE 16 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega))
       (fun lc h => ptrOk_field_var m lc 1 mp mq 64 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega))) ?_
-  refine Good.ite (fun lc h _ => ld4_any (evFieldE 4 (evFieldE 88 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase (0 + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega)) ?_ Good.skip
+  refine Good.ite (fun lc h _ => ld4_any (evFieldE 4 (evFieldE 88 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega)) ?_ Good.skip
   exact Good.seq (Good.check cb cq hc 60 18 _ _ _ _ _ [2] prog60 (Or.inl rfl) rep1_params rep1_body
       (by simp [ks0]) (by simp [ks0]) (fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩)
-      (fun lc h => ptrOk_of (evFieldE 8 (evFieldE 8 (evFieldE 88 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase (0 + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega))
+      (fun lc h => ptrOk_of (evFieldE 8 (evFieldE 8 (evFieldE 88 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega))
       (fun lc h => ptrOk_field_var m lc 1 mp mq 64 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega)))
     (Good.check cb cq hc 60 18 _ _ _ _ _ [2] prog60 (Or.inl rfl) rep1_params rep1_body
       (by simp [ks0]) (by simp [ks0]) (fun j hj => by simp at hj; subst hj; exact ⟨.int IntTy.u32 i, by simp⟩)
-      (fun lc h => ptrOk_of (evFieldE 0 (evFieldE 96 (evFieldE 88 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase (0 + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega))
+      (fun lc h => ptrOk_of (evFieldE 0 (evFieldE 96 (evFieldE 88 (evVarP (h.get (k := 5) (v := Val.ptr hL.spec.accbase.b (hL.spec.accbase.o + i * 416)) (by simp [ks0]))) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega)) hX.hm (by omega))
       (fun lc h => ptrOk_field_var m lc 1 mp mq 64 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega)))
 
 theorem vi_l6 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
@@ -1341,23 +1386,23 @@ theorem vi_l6 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   have hm := hL.spec.hm
   have hX := hL.hMeshIdx
   rw [vi_loop6_eq, vi_loop5_eq, vi_loop2_eq, vi_loop4_eq, vi_loop3_eq]
-  refine Good.outer 2 6 mo.meshes.length _ _ (fun i => .ptr hL.spec.meshbase (0 + i * 120)) _
+  refine Good.outer 2 6 mo.meshes.length _ _ (fun i => .ptr hL.spec.meshbase.b (hL.spec.meshbase.o + i * 120)) _
     hL.spec.hmeshlen (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
     (fun lc h => evModelCount m lc mp mq mblk 96 _ (h.get (by simp [ks0])) hm (by omega)
       hL.spec.hmeshlen hL.spec.hmeshcount)
     (fun lc i h hJ hi => evElemPtr m lc mp mq mblk 88 _ 120 i _ 2 (h.get (by simp [ks0])) hm
-      (by omega) hL.spec.hmeshbase hL.spec.hmeshptr hJ hX.hm (by have := hX.hbnd i hi; omega))
+      (by omega) hL.spec.hmeshbase (hL.spec.hmeshptr (by omega)) hJ hX.hm (by have := hX.hbnd i hi; omega))
     (fun i hi => ?_)
   have hb := hX.hbnd i hi
   have hPR := hX.hprims i hi
   refine Good.outer 3 7 (mo.meshes[i].primitives.length) _ _
-    (fun j => .ptr (hL.spec.pbase i) (0 + j * 120)) _ (hX.hlen32 i hi)
+    (fun j => .ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) _ (hX.hlen32 i hi)
     (by decide) (by decide) (by decide) (by simp [ks0]) (by simp [ks0])
-    (fun lc h => evFieldU32 lc m false 6 _ _ _ (h.get (k := 6) (v := Val.ptr hL.spec.meshbase (0 + i * 120)) (by simp [ks0])) hX.hm 24 _ (by omega) (hX.hlen32 i hi)
-      (by rw [show 0 + i * 120 + 24 = i * 120 + 24 by omega]; exact hX.hcount i hi))
-    (fun lc j h hJ hj => evIndexPtrVar lc m false 3 _ 0 j _ _ 120
-      (evInnerArr m lc 6 _ _ 16 _ _ (h.get (k := 6) (v := Val.ptr hL.spec.meshbase (0 + i * 120)) (by simp [ks0])) hX.hm (by omega) (hX.hpbase i hi)
-        (by rw [show 0 + i * 120 + 16 = i * 120 + 16 by omega]; exact hX.hptr i hi))
+    (fun lc h => evFieldU32 lc m false 6 _ _ _ (h.get (k := 6) (v := Val.ptr hL.spec.meshbase.b (hL.spec.meshbase.o + i * 120)) (by simp [ks0])) hX.hm 24 _ (by omega) (hX.hlen32 i hi)
+      (hX.hcount i hi))
+    (fun lc j h hJ hj => evIndexPtrVar lc m false 3 _ _ j _ _ 120
+      (evInnerArr m lc 6 _ _ 16 _ _ (h.get (k := 6) (v := Val.ptr hL.spec.meshbase.b (hL.spec.meshbase.o + i * 120)) (by simp [ks0])) hX.hm (by omega) (hX.hpbase i hi)
+        (hX.hptr i hi (by omega)))
       hJ (by have := hPR.hbnd j hj; omega) hPR.hm)
     (fun j hj => ?_)
   have hbj := hPR.hbnd j hj
@@ -1366,14 +1411,14 @@ theorem vi_l6 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
         simp at hj'; rcases hj' with rfl | rfl
         · exact ⟨Val.int IntTy.u32 i, by simp⟩
         · exact ⟨Val.int IntTy.u32 j, by simp⟩)
-      (fun lc h => ptrOk_field_var m lc 7 _ _ 16 _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0])) hPR.hm (by omega))
+      (fun lc h => ptrOk_field_var m lc 7 _ _ 16 _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0])) hPR.hm (by omega))
       (fun lc h => ptrOk_field_var m lc 1 mp mq 16 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega))) ?_
   refine Good.seq (Good.check cb cq hc 61 19 _ _ _ _ _ [2, 3] prog61 (Or.inr rfl) rep2_params rep2_body
       (by simp [ks0]) (by simp [ks0]) (fun j' hj' => by
         simp at hj'; rcases hj' with rfl | rfl
         · exact ⟨Val.int IntTy.u32 i, by simp⟩
         · exact ⟨Val.int IntTy.u32 j, by simp⟩)
-      (fun lc h => ptrOk_field_var m lc 7 _ _ 12 _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0])) hPR.hm (by omega))
+      (fun lc h => ptrOk_field_var m lc 7 _ _ 12 _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0])) hPR.hm (by omega))
       (fun lc h => ptrOk_field_var m lc 1 mp mq 80 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega))) ?_
   -- attributes (loop 2)
   refine Good.seq (Good.cloop cb cq hc 62 18 _ _ _ [2, 3, 8] prog62 (Or.inl rfl) rep3_params rep3_body 8
@@ -1383,46 +1428,51 @@ theorem vi_l6 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
         · exact ⟨Val.int IntTy.u32 i, by simp⟩
         · exact ⟨Val.int IntTy.u32 j, by simp⟩
         · exact absurd rfl hjK)
-    (fun lc h => evFieldU32 lc m false 7 _ _ _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0])) hPR.hm 8 _ (by omega) (hPR.hattrLen32 j hj)
-      (by rw [show 0 + j * 120 + 8 = j * 120 + 8 by omega]; exact hPR.hattrCount j hj))
+    (fun lc h => evFieldU32 lc m false 7 _ _ _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0])) hPR.hm 8 _ (by omega) (hPR.hattrLen32 j hj)
+      (hPR.hattrCount j hj))
     (fun lc k h hK hk => ptrOk_elem m lc _ 8 k _ 24 16 _
-      (evInnerArr m lc 7 _ _ 0 _ _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0])) hPR.hm (by omega) (hPR.habase j hj)
-        (by rw [show 0 + j * 120 + 0 = j * 120 + 0 by omega]; exact hPR.hattrptr j hj))
+      (evInnerArr m lc 7 _ _ 0 _ _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0])) hPR.hm (by omega) (hPR.habase j hj)
+        (hPR.hattrptr j hj (by omega)))
       hK (hPR.hattrs j hj).hm (by have := (hPR.hattrs j hj).hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 16 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega))) ?_
   -- targets (loops 4, 3)
-  refine Good.outer0 9 _ _ _ (hPR.htcnt32 j hj) (by decide) (by simp [ks0])
-    (fun lc h => evFieldU32 lc m false 7 _ _ _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0])) hPR.hm 40 _ (by omega) (hPR.htcnt32 j hj)
-      (by rw [show 0 + j * 120 + 40 = j * 120 + 40 by omega]; exact hPR.htcount j hj))
+  refine GoodK.outer0 9 _ _ _ (hPR.htcnt32 j hj) (by decide) (by simp [ks0])
+    (fun lc h => evFieldU32 lc m false 7 _ _ _ (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0])) hPR.hm 40 _ (by omega) (hPR.htcnt32 j hj)
+      (hPR.htcount j hj))
     (fun t ht => ?_)
-  have hTP : ∀ lc, lc 7 = some (Val.ptr (hL.spec.pbase i) (0 + j * 120)) →
-      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 7) 24)) (.ptr (hL.meshTbase i j) 0) :=
+  have hTP : ∀ lc, lc 7 = some (Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) →
+      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 7) 24)) (.ptr (hL.meshTbase i j).b (hL.meshTbase i j).o) :=
     fun lc h7 => evInnerArr m lc 7 _ _ 24 _ _ h7 hPR.hm (by omega) (hPR.htbase j hj)
-      (by rw [show 0 + j * 120 + 24 = j * 120 + 24 by omega]; exact hPR.htptr j hj)
-  have hCP : ∀ lc, lc 7 = some (Val.ptr (hL.spec.pbase i) (0 + j * 120)) →
-      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 7) 32)) (.ptr (hL.meshCbase i j) 0) :=
+      (hPR.htptr j hj (by omega))
+  have hCP : ∀ lc, lc 7 = some (Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) →
+      EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 7) 32)) (.ptr (hL.meshCbase i j).b (hL.meshCbase i j).o) :=
     fun lc h7 => evInnerArr m lc 7 _ _ 32 _ _ h7 hPR.hm (by omega) (hPR.hcbase j hj)
-      (by rw [show 0 + j * 120 + 32 = j * 120 + 32 by omega]; exact hPR.hcptr j hj)
-  refine Good.seq (Good.ite_false _ _ _ (fun lc h => lnot_ptr_false (hTP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0])))) Good.skip) ?_
-  refine Good.set 12 _ (Val.ptr (hL.meshTpbase i j t) 0) _ (by decide) (by simp [ks0])
-    (fun lc h => evLoadPtrIndex lc m false _ _ 0 8 t 9 _ _ (hTP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0]))) (h.get (k := 9) (v := Val.int IntTy.u32 t) (by simp [ks0]))
-      (hPR.htblk j hj) (by have := hPR.htbnd j hj t ht; omega) (hPR.htpbase j hj t ht)
-      (by simpa using hPR.htp j hj t ht)) ?_
+      (hPR.hcptr j hj (by omega))
+  refine GoodK.seq (Good.ite_false _ _ _ (fun lc h => lnot_ptr_false (hTP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0])))) Good.skip) ?_
+  rcases hPR.hslot j hj t ht with ⟨hnull, -⟩ | ⟨hnn, htpb, hTA⟩
+  · refine GoodK.set 12 _ Val.null _ (by decide) (by simp [ks0])
+      (fun lc h => evLoadPtrIndexNull lc m false _ _ _ 8 t 9 _ (hTP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0]))) (h.get (k := 9) (v := Val.int IntTy.u32 t) (by simp [ks0]))
+        (hPR.htblk j hj) (hPR.htbnd j hj t ht) hnull) ?_
+    exact GoodK.null_cont _ _ _ (fun lc h => EvE.var (h.get (k := 12) (v := Val.null) (by simp)))
+  refine Good.toK ?_
+  refine Good.set 12 _ (Val.ptr (hL.meshTpbase i j t).b (hL.meshTpbase i j t).o) _ (by decide) (by simp [ks0])
+    (fun lc h => evLoadPtrIndex lc m false _ _ _ 8 t 9 _ _ (hTP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0]))) (h.get (k := 9) (v := Val.int IntTy.u32 t) (by simp [ks0]))
+      (hPR.htblk j hj) (by have := hPR.htbnd j hj t ht; omega) htpb
+      hnn) ?_
   refine Good.seq (Good.ite_false _ _ _
-    (fun lc h => lnot_ptr_false (evVarP (h.get (k := 12) (v := Val.ptr (hL.meshTpbase i j t) 0) (by simp [ks0])))) Good.skip) ?_
+    (fun lc h => lnot_ptr_false (evVarP (h.get (k := 12) (v := Val.ptr (hL.meshTpbase i j t).b (hL.meshTpbase i j t).o) (by simp [ks0])))) Good.skip) ?_
   have hcnts := hPR.hcounts j hj
   have hci : t < ((PrimTargetValues (mo.meshes[i].primitives[j]'hj)).map List.length).length := by
     simpa using ht
   refine Good.set 11 _ (Val.int IntTy.u32 ((PrimTargetValues (mo.meshes[i].primitives[j]'hj))[t]'ht).length)
     _ (by decide) (by simp [ks0])
-    (fun lc h => EvE.cond (bc := true) (hCP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0]))) (by simp [truthy]) (by
+    (fun lc h => EvE.cond (bc := true) (hCP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0]))) (by simp [truthy]) (by
       simp only [ite_true]
-      have hidx := evIndexPtrVar lc m false 9 _ 0 t _ _ 4 (hCP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i) (0 + j * 120)) (by simp [ks0]))) (h.get (k := 9) (v := Val.int IntTy.u32 t) (by simp [ks0]))
+      have hidx := evIndexPtrVar lc m false 9 _ _ t _ _ 4 (hCP lc (h.get (k := 7) (v := Val.ptr (hL.spec.pbase i).b ((hL.spec.pbase i).o + j * 120)) (by simp [ks0]))) (h.get (k := 9) (v := Val.int IntTy.u32 t) (by simp [ks0]))
         (by have := hcnts.hbnd t hci; omega) (hPR.hcblk j hj)
       have hv := hcnts.hval t hci
-      exact evLoadIntAt lc m false _ _ (0 + t * 4) _ IntTy.u32 4 _ hidx rfl (hPR.hcblk j hj)
+      exact evLoadIntAt lc m false _ _ _ _ IntTy.u32 4 _ hidx rfl (hPR.hcblk j hj)
         (by have := hcnts.hbnd t hci; omega) (hPR.hlen32 j hj t ht) (by simpa using hv))) ?_
-  have hTA := hPR.htarrm j hj t ht
   exact Good.cloop cb cq hc 63 18 _ _ _ [2, 3, 9, 10] prog63 (Or.inl rfl) rep4_params rep4_body 10
     _ _ _ _ (hPR.hlen32 j hj t ht) (by decide) (by decide)
     (by simp [ks0]) (by simp [ks0]) (by simp [ks0]) (fun j' hj' hjK => by
@@ -1432,7 +1482,7 @@ theorem vi_l6 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
         · exact ⟨Val.int IntTy.u32 t, by simp⟩
         · exact absurd rfl hjK)
     (fun lc h => EvE.var (h.get (k := 11) (v := Val.int IntTy.u32 ((PrimTargetValues (mo.meshes[i].primitives[j]'hj))[t]'ht).length) (by simp [ks0])))
-    (fun lc k h hK hk => ptrOk_elem m lc _ 10 k _ 24 16 _ (evVarP (h.get (k := 12) (v := Val.ptr (hL.meshTpbase i j t) 0) (by simp [ks0]))) hK hTA.hm
+    (fun lc k h hK hk => ptrOk_elem m lc _ 10 k _ 24 16 _ (evVarP (h.get (k := 12) (v := Val.ptr (hL.meshTpbase i j t).b (hL.meshTpbase i j t).o) (by simp [ks0]))) hK hTA.hm
       (by have := hTA.hbnd k hk; omega))
     (fun lc k h hK hk => ptrOk_field_var m lc 1 mp mq 16 mblk (h.get (k := 1) (v := Val.ptr mp mq) (by simp [ks0])) hm (by omega))
 

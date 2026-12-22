@@ -892,20 +892,20 @@ theorem varLoadAt (loc : Locals) (m : Mem) (ro : Bool) (i bf q : Nat) (fblk : Bl
     decodeLE_encodeLE, IntTy.toInt, IntTy.bytes, Ty.size, Nat.mod_eq_of_lt, isPtr, ptrEq,
     C.guard, hp, hm, show q + o ≤ fblk.length by omega, hq, hw, hv, Nat.mod_eq_of_lt hv, he]
 
-theorem evStrDataPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q da i : Nat)
+theorem evStrDataPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (da : Loc) (i : Nat)
     (ablk : Block)
     (h0 : loc i = some (.ptr pa q)) (hma : m pa = some ablk)
     (hab : q + 16 ≤ ablk.length)
-    (hda : List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da 0)))
-    (hda_lt : da < 4294967296) :
-    EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var i) 0)) (.ptr da 0) := by
+    (hda : List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da.b da.o)))
+    (hda_lt : da.Ok) :
+    EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var i) 0)) (.ptr da.b da.o) := by
   have hf : EvE Gen.prog ⟨loc, m, ro⟩ (.field (.var i) 0) (.ptr pa q) := by
     refine EvE.field (EvE.var (p := Gen.prog) (s := ⟨loc, m, ro⟩) (i := i) h0) ?_
     simp [ptrAddN, hma, show q ≤ ablk.length by omega]
-  have hpval : ptrPack (.ptr da 0) < 256 ^ 8 := ptrPack_lt da hda_lt
-  have hload : load m .ptr (.ptr pa q) = .ok (.ptr da 0) := by
-    have h := load_ptr_of_block m pa ablk q (ptrPack (.ptr da 0)) hma (by omega) hpval hda
-    rw [ptrUnpack_pack da 0 hda_lt (by decide)] at h
+  have hpval : ptrPack (.ptr da.b da.o) < 256 ^ 8 := Loc.pack_lt hda_lt
+  have hload : load m .ptr (.ptr pa q) = .ok (.ptr da.b da.o) := by
+    have h := load_ptr_of_block m pa ablk q (ptrPack (.ptr da.b da.o)) hma (by omega) hpval hda
+    rw [ptrUnpack_pack da.b da.o hda_lt.1 (by have := hda_lt.2; omega)] at h
     exact h
   exact EvE.load hf hload
 
@@ -943,22 +943,22 @@ theorem evStrLen64At (loc : Locals) (m : Mem) (ro : Bool) (pa q : Nat) (ablk : B
       (.int IntTy.u64 x.length) :=
   evCastU32ToU64 loc m ro x.length _ hxlen (evStrLenAt loc m ro pa q ablk x 0 h0 hma hab hxlen halen)
 
-theorem evStrCmpCstrRo (loc : Locals) (m : Mem) (ro : Bool) (da cb ob : Nat)
+theorem evStrCmpCstrRo (loc : Locals) (m : Mem) (ro : Bool) (da : Loc) (cb ob : Nat)
     (adblk cblk : Block) (x cs : Bytes)
-    (hda_blk : m da = some adblk) (hcb_blk : m cb = some cblk)
-    (hx_le : x.length ≤ adblk.length)
+    (hda_blk : m da.b = some adblk) (hcb_blk : m cb = some cblk)
+    (hx_le : da.o + x.length ≤ adblk.length)
     (hobn : ob + x.length ≤ cblk.length)
-    (hx_take : List.take x.length adblk = x)
+    (hx_take : (adblk.drop da.o).take x.length = x)
     (hcs_take : (cblk.drop ob).take x.length = cs)
-    (hdata_a : EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var 0) 0)) (.ptr da 0))
+    (hdata_a : EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var 0) 0)) (.ptr da.b da.o))
     (hd1 : loc 1 = some (.ptr cb ob))
     (hlen64 : EvE Gen.prog ⟨loc, m, ro⟩
       (.cast IntTy.u64 (.load (Ty.int IntTy.u32) (.field (.var 0) 8)))
       (.int IntTy.u64 x.length)) :
     EvE Gen.prog ⟨loc, m, ro⟩ strEqCstrCmpExpr
       (.int IntTy.i32 (if x = cs then 1 else 0)) := by
-  obtain ⟨v, hmc, hv32⟩ := memcmpAt_result_lt (m := m) (ba := da) (bb := cb)
-    (oa := 0) (ob := ob) (n := x.length) hda_blk hcb_blk (by omega) (by omega)
+  obtain ⟨v, hmc, hv32⟩ := memcmpAt_result_lt (m := m) (ba := da.b) (bb := cb)
+    (oa := da.o) (ob := ob) (n := x.length) hda_blk hcb_blk (by omega) (by omega)
   have hcmp : EvE Gen.prog ⟨loc, m, ro⟩
       (.memcmp (.load .ptr (.field (.var 0) 0)) (.var 1)
         (.cast IntTy.u64 (.load (Ty.int IntTy.u32) (.field (.var 0) 8))))
@@ -974,8 +974,7 @@ theorem evStrCmpCstrRo (loc : Locals) (m : Mem) (ro : Bool) (da cb ob : Nat)
     EvE.bin hcmp (EvE.const _) (evalBin_eq_i32_zero v hv32)
   have hveq : (v = 0) ↔ x = cs := by
     have hm := memcmpAt_zero_iff hda_blk hcb_blk (by omega) (by omega) hmc
-    have hL : (adblk.drop 0).take x.length = x := by rw [List.drop_zero]; exact hx_take
-    rw [hm, hL, hcs_take]
+    rw [hm, hx_take, hcs_take]
   show EvE Gen.prog ⟨loc, m, ro⟩
     (.cond (.bin .eq (some IntTy.i32)
       (.memcmp (.load .ptr (.field (.var 0) 0)) (.var 1)
@@ -1011,16 +1010,16 @@ theorem evStrCmpCstrRo (loc : Locals) (m : Mem) (ro : Bool) (da cb ob : Nat)
     rw [hv1]
     exact h
 
-theorem strEqCstrPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob da : Nat)
+theorem strEqCstrPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob : Nat) (da : Loc)
     (ablk cblk adblk : Block) (a cs : Bytes)
     (h0 : loc 0 = some (.ptr pa q)) (h1 : loc 1 = some (.ptr cb ob))
     (hma : m pa = some ablk) (hcb : m cb = some cblk)
     (hab : q + 16 ≤ ablk.length)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 a.length)
     (ha_lt : a.length < 4294967296)
-    (hda : List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da 0)))
-    (hda_lt : da < 4294967296) (hda_blk : m da = some adblk)
-    (ha_le : a.length ≤ adblk.length) (ha_take : List.take a.length adblk = a)
+    (hda : 0 < a.length → List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da.b da.o)))
+    (hda_lt : da.Ok) (hda_blk : m da.b = some adblk)
+    (ha_le : da.o + a.length ≤ adblk.length) (ha_take : (adblk.drop da.o).take a.length = a)
     (hcs_take : (cblk.drop ob).take cs.length = cs)
     (hnul : cblk[ob + cs.length]? = some 0)
     (hnonul : ∀ i < cs.length, cs[i]? ≠ some 0)
@@ -1128,7 +1127,7 @@ theorem strEqCstrPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob da : Nat
               (.ret (some (.const (.int IntTy.i32 1)))) .skip)
           .normal ⟨loc2, m, ro⟩ :=
         ExS.ite (bc := false) heq0 hft ExS.skip
-      have hdata_a := evStrDataPtrAt loc2 m ro pa q da 0 ablk h0' hma hab hda hda_lt
+      have hdata_a := evStrDataPtrAt loc2 m ro pa q da 0 ablk h0' hma hab (hda (by omega)) hda_lt
       have hlen64 := evStrLen64At loc2 m ro pa q ablk a h0' hma hab ha_lt halen
       have hcs_take_x : (cblk.drop ob).take a.length = cs := by
         rw [hxy]; exact hcs_take
@@ -1152,16 +1151,16 @@ theorem strEqCstrPtrAt (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob da : Nat
     rw [hval]
     exact ExS.seq hskip1 (ExS.seq hset (ExS.seq_ret hite_ne))
 
-theorem evStrEqCstr (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob da : Nat)
+theorem evStrEqCstr (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob : Nat) (da : Loc)
     (ablk cblk adblk : Block) (a cs : Bytes) (a1 : Expr)
     (ha1 : EvE Gen.prog ⟨loc, m, ro⟩ a1 (.ptr pa q))
     (hma : m pa = some ablk) (hcb : m cb = some cblk)
     (hab : q + 16 ≤ ablk.length)
     (halen : List.take 4 (List.drop (q + 8) ablk) = encodeLE 4 a.length)
     (ha_lt : a.length < 4294967296)
-    (hda : List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da 0)))
-    (hda_lt : da < 4294967296) (hda_blk : m da = some adblk)
-    (ha_le : a.length ≤ adblk.length) (ha_take : List.take a.length adblk = a)
+    (hda : 0 < a.length → List.take 8 (List.drop q ablk) = encodeLE 8 (ptrPack (.ptr da.b da.o)))
+    (hda_lt : da.Ok) (hda_blk : m da.b = some adblk)
+    (ha_le : da.o + a.length ≤ adblk.length) (ha_take : (adblk.drop da.o).take a.length = a)
     (hcs_take : (cblk.drop ob).take cs.length = cs)
     (hnul : cblk[ob + cs.length]? = some 0)
     (hnonul : ∀ i < cs.length, cs[i]? ≠ some 0)
@@ -1305,15 +1304,15 @@ theorem evFieldPtr (loc : Locals) (m : Mem) (ro : Bool) (i bf q : Nat) (blk : Bl
 /-- A `tg3_str` stored at byte offset `q` of `blk` containing `a`, whose bytes live
     in a separate block referenced by the struct's data pointer. -/
 structure StrAt (m : Mem) (blk : Block) (q : Nat) (a : Bytes) where
-  da : Nat
+  da : Loc
   dblk : Block
   alen : a.length < 4294967296
   hlen : List.take 4 (List.drop (q + 8) blk) = encodeLE 4 a.length
-  hptr : List.take 8 (List.drop q blk) = encodeLE 8 (ptrPack (.ptr da 0))
-  hda : da < 4294967296
-  hblk : m da = some dblk
-  hle : a.length ≤ dblk.length
-  htake : List.take a.length dblk = a
+  hptr : 0 < a.length → List.take 8 (List.drop q blk) = encodeLE 8 (ptrPack (.ptr da.b da.o))
+  hda : da.Ok
+  hblk : m da.b = some dblk
+  hle : da.o + a.length ≤ dblk.length
+  htake : (dblk.drop da.o).take a.length = a
 
 /-- A NUL-terminated C string literal stored at offset `o` of `blk`. -/
 def CStrAt (blk : Block) (o : Nat) (cs : Bytes) : Prop :=
@@ -3652,30 +3651,30 @@ theorem meshMask_toNat (me : Mesh) :
     list_isEmpty_eq_decide _
   rw [e0]
 
-theorem evLoadPtrAt (loc : Locals) (m : Mem) (ro : Bool) (i bf base o : Nat) (blk : Block) (pb : Nat)
+theorem evLoadPtrAt (loc : Locals) (m : Mem) (ro : Bool) (i bf base o : Nat) (blk : Block) (pb : Loc)
     (hp : loc i = some (.ptr bf base)) (hm : m bf = some blk)
     (hq : base + o + 8 ≤ blk.length)
-    (hpb : pb < 4294967296)
-    (he : List.take 8 (List.drop (base + o) blk) = encodeLE 8 (ptrPack (.ptr pb 0))) :
-    EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var i) o)) (.ptr pb 0) := by
+    (hpb : pb.Ok)
+    (he : List.take 8 (List.drop (base + o) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o))) :
+    EvE Gen.prog ⟨loc, m, ro⟩ (.load .ptr (.field (.var i) o)) (.ptr pb.b pb.o) := by
   have hf := evFieldPtr' loc m ro i bf base blk hp hm o (by omega)
-  have hpval : ptrPack (.ptr pb 0) < 256 ^ 8 := ptrPack_lt pb hpb
-  have hload : load m .ptr (.ptr bf (base + o)) = .ok (.ptr pb 0) := by
-    have h := load_ptr_of_block m bf blk (base + o) (ptrPack (.ptr pb 0)) hm (by omega) hpval he
-    rw [ptrUnpack_pack pb 0 hpb (by decide)] at h
+  have hpval : ptrPack (.ptr pb.b pb.o) < 256 ^ 8 := Loc.pack_lt hpb
+  have hload : load m .ptr (.ptr bf (base + o)) = .ok (.ptr pb.b pb.o) := by
+    have h := load_ptr_of_block m bf blk (base + o) (ptrPack (.ptr pb.b pb.o)) hm (by omega) hpval he
+    rw [ptrUnpack_pack pb.b pb.o hpb.1 (by have := hpb.2; omega)] at h
     exact h
   exact EvE.load hf hload
 
 theorem evLoadModeAt (loc : Locals) (m : Mem) (ro : Bool) (j : Nat)
-    (mp q : Nat) (blk pblk : Block) (pb : Nat) (mode : Nat)
+    (mp q : Nat) (blk pblk : Block) (pb : Loc) (mode : Nat)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 32 ≤ blk.length)
-    (hprim : List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb 0)))
-    (hpb : pb < 4294967296) (hmpb : m pb = some pblk)
+    (hprim : List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
+    (hpb : pb.Ok) (hmpb : m pb.b = some pblk)
     (hj : loc 2 = some (.int IntTy.u32 j))
-    (hlen : j * 120 + 20 + 4 ≤ pblk.length)
+    (hlen : pb.o + j * 120 + 20 + 4 ≤ pblk.length)
     (hmode : mode < 4294967296)
-    (he : List.take 4 (List.drop (j * 120 + 20) pblk) = encodeLE 4 mode) :
+    (he : List.take 4 (List.drop (pb.o + j * 120 + 20) pblk) = encodeLE 4 mode) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.load (Ty.int IntTy.i32)
         (.field (.index (.load .ptr (.field (.var 0) 16)) (.var 2) 120) 20))
@@ -3683,18 +3682,18 @@ theorem evLoadModeAt (loc : Locals) (m : Mem) (ro : Bool) (j : Nat)
   have hptr := evLoadPtrAt loc m ro 0 mp q 16 blk pb h0 hm (by omega) hpb
     (by simpa using hprim)
   have hidx : EvE Gen.prog ⟨loc, m, ro⟩
-      (.index (.load .ptr (.field (.var 0) 16)) (.var 2) 120) (.ptr pb (j * 120)) := by
+      (.index (.load .ptr (.field (.var 0) 16)) (.var 2) 120) (.ptr pb.b (pb.o + j * 120)) := by
     refine EvE.index hptr (EvE.var (p := Gen.prog) (s := ⟨loc, m, ro⟩) (i := 2) hj) ?_
-    have hle : j * 120 ≤ pblk.length := by omega
+    have hle : pb.o + j * 120 ≤ pblk.length := by omega
     simp [ptrAddN, hmpb, hle, IntTy.u32]
   have hfld : EvE Gen.prog ⟨loc, m, ro⟩
       (.field (.index (.load .ptr (.field (.var 0) 16)) (.var 2) 120) 20)
-      (.ptr pb (j * 120 + 20)) := by
+      (.ptr pb.b (pb.o + j * 120 + 20)) := by
     refine EvE.field hidx ?_
-    simp [ptrAddN, hmpb, show j * 120 + 20 ≤ pblk.length by omega]
+    simp [ptrAddN, hmpb, show pb.o + j * 120 + 20 ≤ pblk.length by omega]
   refine EvE.load hfld ?_
   simp [load, readBytes, decodeLE_encodeLE, IntTy.toInt, IntTy.bytes, IntTy.i32, Ty.size,
-    Nat.mod_eq_of_lt, hmpb, show j * 120 + 20 + 4 ≤ pblk.length by omega,
+    Nat.mod_eq_of_lt, hmpb, show pb.o + j * 120 + 20 + 4 ≤ pblk.length by omega,
     hmode, Nat.mod_eq_of_lt hmode, he]
 
 theorem take_length_eq_gen {α : Type} : ∀ (l : List α), l.take l.length = l
@@ -3773,15 +3772,15 @@ def meshLoopStmt : Stmt :=
     (.set 2 (.cast IntTy.u32 (.bin .add (some IntTy.u32) (.cast IntTy.u32 (.var 2))
       (.const (.int IntTy.u32 1)))))
 
-theorem meshLoop_exs (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Block) (pb : Nat)
+theorem meshLoop_exs (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Block) (pb : Loc)
     (prims : List Primitive) (r0 : Nat) (b0 : Bool)
     (hm : m mp = some blk) (hblk : q + 32 ≤ blk.length)
-    (hprim : List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb 0)))
-    (hpb : pb < 4294967296) (hmpb : m pb = some pblk)
+    (hprim : 0 < prims.length → List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
+    (hpb : pb.Ok) (hmpb : m pb.b = some pblk)
     (hcount : List.take 4 (List.drop (q + 24) blk) = encodeLE 4 prims.length)
     (hprims : ∀ j (hj : j < prims.length),
-       j * 120 + 20 + 4 ≤ pblk.length ∧
-       List.take 4 (List.drop (j * 120 + 20) pblk) =
+       pb.o + j * 120 + 20 + 4 ≤ pblk.length ∧
+       List.take 4 (List.drop (pb.o + j * 120 + 20) pblk) =
          encodeLE 4 (GlTF.wrap32 (prims[j]'hj).mode))
     (hlen_lt : prims.length < 4294967296)
     (hr0 : r0 < 2) :
@@ -3917,7 +3916,7 @@ theorem meshLoop_exs (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Bloc
               (.field (.index (.load .ptr (.field (.var 0) 16)) (.var 2) 120) 20))
             (.int IntTy.i32 (GlTF.wrap32 mode)) :=
           evLoadModeAt loc m ro k mp q blk pblk pb (GlTF.wrap32 mode) hloc0 hm hblk
-            hprim hpb hmpb hloc2 hmode.1 (w32 mode) hmode.2
+            (hprim (by omega)) hpb hmpb hloc2 hmode.1 (w32 mode) hmode.2
         let loc3 : Locals := loc.upd 3 (.int IntTy.i32 (GlTF.wrap32 mode))
         have hset3 : ExS Gen.prog ⟨loc, m, ro⟩
             (.set 3 (.load (Ty.int IntTy.i32)
@@ -4008,16 +4007,16 @@ theorem meshLoop_exs (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Bloc
 
 
 theorem mesh_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk pblk : Block)
-    (me : Mesh) (pb : Nat)
+    (me : Mesh) (pb : Loc)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 32 ≤ blk.length)
-    (hprim : List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb 0)))
-    (hpb : pb < 4294967296) (hmpb : m pb = some pblk)
+    (hprim : 0 < me.primitives.length → List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
+    (hpb : pb.Ok) (hmpb : m pb.b = some pblk)
     (hcount : List.take 4 (List.drop (q + 24) blk) = encodeLE 4 me.primitives.length)
     (hlen_lt : me.primitives.length < 4294967296)
     (hprims : ∀ j (hj : j < me.primitives.length),
-       j * 120 + 20 + 4 ≤ pblk.length ∧
-       List.take 4 (List.drop (j * 120 + 20) pblk) =
+       pb.o + j * 120 + 20 + 4 ≤ pblk.length ∧
+       List.take 4 (List.drop (pb.o + j * 120 + 20) pblk) =
          encodeLE 4 (GlTF.wrap32 (me.primitives[j]'hj).mode)) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_mesh_mask.body
       (.ret (some (.int IntTy.u32 (Validate.meshMask me).toNat))) s' ∧
@@ -4130,37 +4129,37 @@ theorem evStrNeVar (loc : Locals) (m : Mem) (ro : Bool) (pa q cb ob : Nat)
   simpa [not_decide_eq_bne'] using hnot
 
 theorem evAnimPtr1 (loc : Locals) (m : Mem) (ro : Bool) (mp q : Nat)
-    (blk eb : Block) (pb ptrOff elemSize f1 j : Nat)
+    (blk eb : Block) (pb : Loc) (ptrOff elemSize f1 j : Nat)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
-    (hptr : List.take 8 (List.drop (q + ptrOff) blk) = encodeLE 8 (ptrPack (.ptr pb 0)))
+    (hptr : List.take 8 (List.drop (q + ptrOff) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
     (hptrlen : q + ptrOff + 8 ≤ blk.length)
-    (hpb : pb < 4294967296) (hmpb : m pb = some eb)
+    (hpb : pb.Ok) (hmpb : m pb.b = some eb)
     (hloc2 : loc 2 = some (.int IntTy.u32 j))
-    (hlen : j * elemSize + f1 ≤ eb.length) :
+    (hlen : pb.o + j * elemSize + f1 ≤ eb.length) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.field (.index (.load .ptr (.field (.var 0) ptrOff)) (.var 2) elemSize) f1)
-      (.ptr pb (j * elemSize + f1)) := by
+      (.ptr pb.b (pb.o + j * elemSize + f1)) := by
   have hload := evLoadPtrAt loc m ro 0 mp q ptrOff blk pb h0 hm (by omega) hpb (by simpa using hptr)
   have hidx : EvE Gen.prog ⟨loc, m, ro⟩
       (.index (.load .ptr (.field (.var 0) ptrOff)) (.var 2) elemSize)
-      (.ptr pb (j * elemSize)) := by
+      (.ptr pb.b (pb.o + j * elemSize)) := by
     refine EvE.index hload (EvE.var (p := Gen.prog) (s := ⟨loc, m, ro⟩) (i := 2) hloc2) ?_
-    have hle : j * elemSize ≤ eb.length := by omega
+    have hle : pb.o + j * elemSize ≤ eb.length := by omega
     simp [ptrAddN, hmpb, hle, IntTy.u32]
   refine EvE.field hidx ?_
   simp [ptrAddN, hmpb, hlen]
 
 theorem evAnimPtr2 (loc : Locals) (m : Mem) (ro : Bool) (mp q : Nat)
-    (blk eb : Block) (pb ptrOff elemSize f1 f2 j : Nat)
+    (blk eb : Block) (pb : Loc) (ptrOff elemSize f1 f2 j : Nat)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
-    (hptr : List.take 8 (List.drop (q + ptrOff) blk) = encodeLE 8 (ptrPack (.ptr pb 0)))
+    (hptr : List.take 8 (List.drop (q + ptrOff) blk) = encodeLE 8 (ptrPack (.ptr pb.b pb.o)))
     (hptrlen : q + ptrOff + 8 ≤ blk.length)
-    (hpb : pb < 4294967296) (hmpb : m pb = some eb)
+    (hpb : pb.Ok) (hmpb : m pb.b = some eb)
     (hloc2 : loc 2 = some (.int IntTy.u32 j))
-    (hlen : j * elemSize + f1 + f2 ≤ eb.length) :
+    (hlen : pb.o + j * elemSize + f1 + f2 ≤ eb.length) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.field (.field (.index (.load .ptr (.field (.var 0) ptrOff)) (.var 2) elemSize) f1) f2)
-      (.ptr pb (j * elemSize + f1 + f2)) := by
+      (.ptr pb.b (pb.o + j * elemSize + f1 + f2)) := by
   have h1 := evAnimPtr1 loc m ro mp q blk eb pb ptrOff elemSize f1 j h0 hm hptr hptrlen hpb
     hmpb hloc2 (by omega)
   refine EvE.field h1 ?_
@@ -4191,7 +4190,7 @@ def animLoopStmt (slot bit countOff : Nat) (ptrExpr condExpr : Expr) : Stmt :=
       (.const (.int IntTy.u32 1)))))
 
 theorem animLoop_exs {α : Type} (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk : Block)
-    (pb elemSize strOff countOff slot bit r0 : Nat)
+    (pb : Loc) (elemSize strOff countOff slot bit r0 : Nat)
     (vals : List α) (pred : α → Bool)
     (ptrExpr condExpr : Expr) (b0 : Bool)
     (hm : m mp = some blk) (hcountOk : q + countOff + 4 ≤ blk.length)
@@ -4199,9 +4198,9 @@ theorem animLoop_exs {α : Type} (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk
     (hlen_lt : vals.length < 4294967296)
     (hptrEval : ∀ (loc : Locals) (j : Nat), j < vals.length →
       loc 0 = some (.ptr mp q) → loc 2 = some (.int IntTy.u32 j) →
-      EvE Gen.prog ⟨loc, m, ro⟩ ptrExpr (.ptr pb (j * elemSize + strOff)))
+      EvE Gen.prog ⟨loc, m, ro⟩ ptrExpr (.ptr pb.b (pb.o + j * elemSize + strOff)))
     (hcond : ∀ (loc : Locals) (j : Nat) (hj : j < vals.length),
-      loc slot = some (.ptr pb (j * elemSize + strOff)) →
+      loc slot = some (.ptr pb.b (pb.o + j * elemSize + strOff)) →
       EvE Gen.prog ⟨loc, m, ro⟩ condExpr (boolVal (pred (vals[j]'hj))))
     (hslot0 : slot ≠ 0) (hslot1 : slot ≠ 1) (hslot2 : slot ≠ 2)
     (hr0 : r0 < 2 ^ bit) (hbit : bit < 32) :
@@ -4313,18 +4312,18 @@ theorem animLoop_exs {α : Type} (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk
           show truthy (boolVal (decide (k < vals.length))) = .ok true
           rw [hdt]; rfl
         have hptrE := hptrEval loc k hklt hloc0 hloc2
-        let locS : Locals := loc.upd slot (.ptr pb (k * elemSize + strOff))
+        let locS : Locals := loc.upd slot (.ptr pb.b (pb.o + k * elemSize + strOff))
         have hset := ExS.set (i := slot) hptrE
         have hset' : ExS Gen.prog ⟨loc, m, ro⟩ (.set slot ptrExpr) .normal
             ⟨locS, m, ro⟩ := hset
-        have hslotv : locS slot = some (.ptr pb (k * elemSize + strOff)) :=
+        have hslotv : locS slot = some (.ptr pb.b (pb.o + k * elemSize + strOff)) :=
           Locals.upd_same loc slot _
         have hcondv := hcond locS k hklt hslotv
         let bad : Bool := b0 || (vals.take k).any pred
         have h1locS : locS 1 = some (.int IntTy.u32
             (r0 + (if bad then 2 ^ bit else 0))) := by
           have hget : locS 1 = loc 1 := by
-            show (loc.upd slot (.ptr pb (k * elemSize + strOff))) 1 = loc 1
+            show (loc.upd slot (.ptr pb.b (pb.o + k * elemSize + strOff))) 1 = loc 1
             simp [Locals.upd, Ne.symm hslot1]
           rw [hget]; exact hloc1
         have hsetinner := exs_set_flag_or locS m ro bit r0 bad
@@ -4339,7 +4338,7 @@ theorem animLoop_exs {α : Type} (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk
           (b := .brk) (ExS.seq hset' hsetinner')
         have hloc4_2 : loc4 2 = some (.int IntTy.u32 k) := by
           have hS2 : locS 2 = loc 2 := by
-            show (loc.upd slot (.ptr pb (k * elemSize + strOff))) 2 = loc 2
+            show (loc.upd slot (.ptr pb.b (pb.o + k * elemSize + strOff))) 2 = loc 2
             simp [Locals.upd, Ne.symm hslot2]
           have h42 : loc4 2 = locS 2 := by
             show (locS.upd 1 (.int IntTy.u32 rnew)) 2 = locS 2
@@ -4350,7 +4349,7 @@ theorem animLoop_exs {α : Type} (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk
         have hdiff : vals.length - (k + 1) ≤ n := by omega
         have hloc5_0 : loc5 0 = some (.ptr mp q) := by
           have hS0 : locS 0 = loc 0 := by
-            show (loc.upd slot (.ptr pb (k * elemSize + strOff))) 0 = loc 0
+            show (loc.upd slot (.ptr pb.b (pb.o + k * elemSize + strOff))) 0 = loc 0
             simp [Locals.upd, Ne.symm hslot0]
           have h40 : loc4 0 = locS 0 := by
             show (locS.upd 1 (.int IntTy.u32 rnew)) 0 = locS 0
@@ -4389,7 +4388,7 @@ theorem animLoop_exs {α : Type} (m : Mem) (mp : Nat) (q : Nat) (ro : Bool) (blk
         rw [hloc0']
         show loc5 0 = loc 0
         have hS0 : locS 0 = loc 0 := by
-          show (loc.upd slot (.ptr pb (k * elemSize + strOff))) 0 = loc 0
+          show (loc.upd slot (.ptr pb.b (pb.o + k * elemSize + strOff))) 0 = loc 0
           simp [Locals.upd, Ne.symm hslot0]
         have h40 : loc4 0 = locS 0 := by
           show (locS.upd 1 (.int IntTy.u32 rnew)) 0 = locS 0
@@ -4497,25 +4496,25 @@ theorem animLoop1_eq : Gen.tg3__spec_animation_mask_loop1 =
     animLoopStmt 4 3 40 animPtr1Expr animInterpCond := by rfl
 
 theorem animation_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
-    (blk chblk smblk : Block) (a : Animation) (cb sb : Nat)
+    (blk chblk smblk : Block) (a : Animation) (cb sb : Loc)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 48 ≤ blk.length)
-    (hchptr : List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr cb 0)))
-    (hcb : cb < 4294967296) (hmcb : m cb = some chblk)
-    (hsmptr : List.take 8 (List.drop (q + 32) blk) = encodeLE 8 (ptrPack (.ptr sb 0)))
-    (hsb : sb < 4294967296) (hmsb : m sb = some smblk)
+    (hchptr : 0 < a.channels.length → List.take 8 (List.drop (q + 16) blk) = encodeLE 8 (ptrPack (.ptr cb.b cb.o)))
+    (hcb : cb.Ok) (hmcb : m cb.b = some chblk)
+    (hsmptr : 0 < a.samplers.length → List.take 8 (List.drop (q + 32) blk) = encodeLE 8 (ptrPack (.ptr sb.b sb.o)))
+    (hsb : sb.Ok) (hmsb : m sb.b = some smblk)
     (hchcount : List.take 4 (List.drop (q + 24) blk) = encodeLE 4 a.channels.length)
     (hsmcount : List.take 4 (List.drop (q + 40) blk) = encodeLE 4 a.samplers.length)
     (hchlen : a.channels.length < 4294967296)
     (hsmlen : a.samplers.length < 4294967296)
     (hchq : ∀ j (hj : j < a.channels.length),
-       j * 176 + 16 + 16 ≤ chblk.length)
+       cb.o + j * 176 + 16 + 16 ≤ chblk.length)
     (hchstr : ∀ j (hj : j < a.channels.length),
-       StrAt m chblk (j * 176 + 16) (a.channels[j]'hj).path)
+       StrAt m chblk (cb.o + j * 176 + 16) (a.channels[j]'hj).path)
     (hsmq : ∀ j (hj : j < a.samplers.length),
-       j * 96 + 8 + 16 ≤ smblk.length)
+       sb.o + j * 96 + 8 + 16 ≤ smblk.length)
     (hsmstr : ∀ j (hj : j < a.samplers.length),
-       StrAt m smblk (j * 96 + 8) (a.samplers[j]'hj).interpolation)
+       StrAt m smblk (sb.o + j * 96 + 8) (a.samplers[j]'hj).interpolation)
     (hmlit : m 4096 = some Gen.literals) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_animation_mask.body
       (.ret (some (.int IntTy.u32 (Validate.animationMask a).toNat))) s' ∧
@@ -4615,13 +4614,13 @@ theorem animation_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro
       intro l j hj hl0 hl2
       have hq := hchq j hj
       have hE := evAnimPtr2 l m ro mp q blk chblk cb 16 176 8 8 j hl0 hm
-        hchptr (by omega) hcb hmcb hl2 (by omega)
+        (hchptr (by omega)) (by omega) hcb hmcb hl2 (by omega)
       simpa [animPtr0Expr] using hE)
     (by
       intro l j hj hslot
       have hq := hchq j hj
       have hstr := hchstr j hj
-      have h := animPathCond_evE l m ro cb (j * 176 + 16) chblk
+      have h := animPathCond_evE l m ro cb.b (cb.o + j * 176 + 16) chblk
         (a.channels[j]'hj).path hslot hmcb (by omega) hstr hmlit
       simpa using h)
     (by decide) (by decide) (by decide) hr2lt4 (by decide)
@@ -4666,13 +4665,13 @@ theorem animation_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro
       intro l j hj hl0 hl2
       have hq := hsmq j hj
       have hE := evAnimPtr1 l m ro mp q blk smblk sb 32 96 8 j hl0 hm
-        hsmptr (by omega) hsb hmsb hl2 (by omega)
+        (hsmptr (by omega)) (by omega) hsb hmsb hl2 (by omega)
       simpa [animPtr1Expr] using hE)
     (by
       intro l j hj hslot
       have hq := hsmq j hj
       have hstr := hsmstr j hj
-      have h := animInterpCond_evE l m ro sb (j * 96 + 8) smblk
+      have h := animInterpCond_evE l m ro sb.b (sb.o + j * 96 + 8) smblk
         (a.samplers[j]'hj).interpolation hslot hmsb (by omega) hstr hmlit
       simpa using h)
     (by decide) (by decide) (by decide) hr3lt8 (by decide)
@@ -4781,8 +4780,8 @@ theorem str_eq_at_correct (loc : Locals) (m : Mem) (ro : Bool)
               (.ret (some (.const (.int IntTy.i32 1)))) .skip)
           .normal ⟨loc, m, ro⟩ :=
         ExS.ite (bc := false) heq0 hft ExS.skip
-      have hdata_a := evStrDataPtrAt loc m ro pa qa hx.da 0 ablk h0 hma hqa hx.hptr hx.hda
-      have hdata_b := evStrDataPtrAt loc m ro pb qb hy.da 1 bblk h1 hmb hqb hy.hptr hy.hda
+      have hdata_a := evStrDataPtrAt loc m ro pa qa hx.da 0 ablk h0 hma hqa (hx.hptr (by omega)) hx.hda
+      have hdata_b := evStrDataPtrAt loc m ro pb qb hy.da 1 bblk h1 hmb hqb (hy.hptr (by omega)) hy.hda
       have hlen64 := evStrLen64At loc m ro pa qa ablk x h0 hma hqa hx.alen hx.hlen
       have hcond := ev_strCmp loc m ro hx.da hy.da hx.dblk hy.dblk x y
         hx.hblk hy.hblk hx.hle hy.hle hx.htake hy.htake hxy hdata_a hdata_b hlen64
@@ -4841,44 +4840,44 @@ theorem truthyIntEqVal (x y : Bytes) :
   by_cases h : x = y <;> simp [truthy, h]
 
 theorem evModelStrEqAt (loc : Locals) (m : Mem) (ro : Bool)
-    (mp q : Nat) (blk reqblk usedblk : Block) (reqb usedb i j : Nat)
+    (mp q : Nat) (blk reqblk usedblk : Block) (reqb usedb : Loc) (i j : Nat)
     (x y : Bytes)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 324 ≤ blk.length)
-    (hreqptr : List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb 0)))
-    (hreqb : reqb < 4294967296) (hmreqb : m reqb = some reqblk)
-    (husedptr : List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb 0)))
-    (husedb : usedb < 4294967296) (hmusedb : m usedb = some usedblk)
+    (hreqptr : List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb.b reqb.o)))
+    (hreqb : reqb.Ok) (hmreqb : m reqb.b = some reqblk)
+    (husedptr : List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb.b usedb.o)))
+    (husedb : usedb.Ok) (hmusedb : m usedb.b = some usedblk)
     (hloc2 : loc 2 = some (.int IntTy.u32 i))
     (hloc3 : loc 3 = some (.int IntTy.u32 j))
-    (hreqq : i * 16 + 16 ≤ reqblk.length) (hx : StrAt m reqblk (i * 16) x)
-    (husedq : j * 16 + 16 ≤ usedblk.length) (hy : StrAt m usedblk (j * 16) y) :
+    (hreqq : reqb.o + i * 16 + 16 ≤ reqblk.length) (hx : StrAt m reqblk (reqb.o + i * 16) x)
+    (husedq : usedb.o + j * 16 + 16 ≤ usedblk.length) (hy : StrAt m usedblk (usedb.o + j * 16) y) :
     EvE Gen.prog ⟨loc, m, ro⟩
       (.call 25 [
         (.index (.load .ptr (.field (.var 0) 312)) (.var 2) 16),
         (.index (.load .ptr (.field (.var 0) 296)) (.var 3) 16)])
       (.int IntTy.i32 (if x = y then 1 else 0)) := by
   have hreqbase : EvE Gen.prog ⟨loc, m, ro⟩
-      (.load .ptr (.field (.var 0) 312)) (.ptr reqb 0) :=
+      (.load .ptr (.field (.var 0) 312)) (.ptr reqb.b reqb.o) :=
     evLoadPtrAt loc m ro 0 mp q 312 blk reqb h0 hm (by omega) hreqb (by simpa using hreqptr)
   have ha1 : EvE Gen.prog ⟨loc, m, ro⟩
       (.index (.load .ptr (.field (.var 0) 312)) (.var 2) 16)
-      (.ptr reqb (i * 16)) := by
+      (.ptr reqb.b (reqb.o + i * 16)) := by
     refine EvE.index hreqbase
       (EvE.var (p := Gen.prog) (s := ⟨loc, m, ro⟩) (i := 2) hloc2) ?_
-    have hle : i * 16 ≤ reqblk.length := by omega
+    have hle : reqb.o + i * 16 ≤ reqblk.length := by omega
     simp [ptrAddN, hmreqb, hle, IntTy.u32]
   have husedbase : EvE Gen.prog ⟨loc, m, ro⟩
-      (.load .ptr (.field (.var 0) 296)) (.ptr usedb 0) :=
+      (.load .ptr (.field (.var 0) 296)) (.ptr usedb.b usedb.o) :=
     evLoadPtrAt loc m ro 0 mp q 296 blk usedb h0 hm (by omega) husedb (by simpa using husedptr)
   have ha2 : EvE Gen.prog ⟨loc, m, ro⟩
       (.index (.load .ptr (.field (.var 0) 296)) (.var 3) 16)
-      (.ptr usedb (j * 16)) := by
+      (.ptr usedb.b (usedb.o + j * 16)) := by
     refine EvE.index husedbase
       (EvE.var (p := Gen.prog) (s := ⟨loc, m, ro⟩) (i := 3) hloc3) ?_
-    have hle : j * 16 ≤ usedblk.length := by omega
+    have hle : usedb.o + j * 16 ≤ usedblk.length := by omega
     simp [ptrAddN, hmusedb, hle, IntTy.u32]
-  exact evStrEqCallAt loc m ro reqb usedb (i * 16) (j * 16) reqblk usedblk x y
+  exact evStrEqCallAt loc m ro reqb.b usedb.b (reqb.o + i * 16) (usedb.o + j * 16) reqblk usedblk x y
     _ _ ha1 ha2 hmreqb hmusedb hreqq husedq hx hy
 
 def modelStrCallExpr : Expr :=
@@ -4924,22 +4923,22 @@ theorem u32IncVar_exs (loc : Locals) (m : Mem) (ro : Bool) (i k : Nat)
 
 theorem modelInner_exs (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
     (blk reqblk usedblk : Block) (used : List Bytes) (x : Bytes)
-    (reqb usedb i : Nat)
+    (reqb usedb : Loc) (i : Nat)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 324 ≤ blk.length)
-    (hreqptr : List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb 0)))
-    (hreqb : reqb < 4294967296) (hmreqb : m reqb = some reqblk)
-    (husedptr : List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb 0)))
-    (husedb : usedb < 4294967296) (hmusedb : m usedb = some usedblk)
+    (hreqptr : List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb.b reqb.o)))
+    (hreqb : reqb.Ok) (hmreqb : m reqb.b = some reqblk)
+    (husedptr : 0 < used.length → List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb.b usedb.o)))
+    (husedb : usedb.Ok) (hmusedb : m usedb.b = some usedblk)
     (husedcount : List.take 4 (List.drop (q + 304) blk) = encodeLE 4 used.length)
     (hlen_lt : used.length < 4294967296)
     (hloc2 : loc 2 = some (.int IntTy.u32 i))
     (hloc3 : loc 3 = some (.int IntTy.u32 0))
     (hloc4 : loc 4 = some (boolVal false))
-    (hreqq : i * 16 + 16 ≤ reqblk.length) (hx : StrAt m reqblk (i * 16) x)
-    (husedq : ∀ j (hj : j < used.length), j * 16 + 16 ≤ usedblk.length)
+    (hreqq : reqb.o + i * 16 + 16 ≤ reqblk.length) (hx : StrAt m reqblk (reqb.o + i * 16) x)
+    (husedq : ∀ j (hj : j < used.length), usedb.o + j * 16 + 16 ≤ usedblk.length)
     (husedstr : ∀ j (hj : j < used.length),
-       StrAt m usedblk (j * 16) (used[j]'hj)) :
+       StrAt m usedblk (usedb.o + j * 16) (used[j]'hj)) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_model_mask_loop0 .normal s' ∧
       s'.mem = m ∧ s'.ro = ro ∧
       s'.locals 0 = loc 0 ∧ s'.locals 1 = loc 1 ∧ s'.locals 2 = loc 2 ∧
@@ -5038,7 +5037,7 @@ theorem modelInner_exs (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
         have hl2' : loc' 2 = some (.int IntTy.u32 i) := by rw [hl2]; exact hloc2
         have hy := husedstr k hklt
         have hcall := evModelStrEqAt loc' m ro mp q blk reqblk usedblk reqb usedb i k
-          x (used[k]'hklt) hl0 hm hblk hreqptr hreqb hmreqb husedptr husedb hmusedb
+          x (used[k]'hklt) hl0 hm hblk hreqptr hreqb hmreqb (husedptr (by omega)) husedb hmusedb
           hl2' hl3 hreqq hx (husedq k hklt) hy
         by_cases heq : x = (used[k]'hklt)
         · have htruth : truthy (.int IntTy.i32 (if x = (used[k]'hklt) then 1 else 0))
@@ -5227,21 +5226,21 @@ def modelOuterLoop : Stmt :=
 theorem modelOuterLoop_eq : Gen.tg3__spec_model_mask_loop1 = modelOuterLoop := by rfl
 
 theorem modelOuter_exs (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
-    (blk reqblk usedblk : Block) (req used : List Bytes) (reqb usedb : Nat)
+    (blk reqblk usedblk : Block) (req used : List Bytes) (reqb usedb : Loc)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 324 ≤ blk.length)
-    (hreqptr : List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb 0)))
-    (hreqb : reqb < 4294967296) (hmreqb : m reqb = some reqblk)
-    (husedptr : List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb 0)))
-    (husedb : usedb < 4294967296) (hmusedb : m usedb = some usedblk)
+    (hreqptr : 0 < req.length → List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb.b reqb.o)))
+    (hreqb : reqb.Ok) (hmreqb : m reqb.b = some reqblk)
+    (husedptr : 0 < used.length → List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb.b usedb.o)))
+    (husedb : usedb.Ok) (hmusedb : m usedb.b = some usedblk)
     (hreqcount : List.take 4 (List.drop (q + 320) blk) = encodeLE 4 req.length)
     (husedcount : List.take 4 (List.drop (q + 304) blk) = encodeLE 4 used.length)
     (hreqlen : req.length < 4294967296)
     (husedlen : used.length < 4294967296)
-    (hreqq : ∀ i (hi : i < req.length), i * 16 + 16 ≤ reqblk.length)
-    (hreqstr : ∀ i (hi : i < req.length), StrAt m reqblk (i * 16) (req[i]'hi))
-    (husedq : ∀ j (hj : j < used.length), j * 16 + 16 ≤ usedblk.length)
-    (husedstr : ∀ j (hj : j < used.length), StrAt m usedblk (j * 16) (used[j]'hj))
+    (hreqq : ∀ i (hi : i < req.length), reqb.o + i * 16 + 16 ≤ reqblk.length)
+    (hreqstr : ∀ i (hi : i < req.length), StrAt m reqblk (reqb.o + i * 16) (req[i]'hi))
+    (husedq : ∀ j (hj : j < used.length), usedb.o + j * 16 + 16 ≤ usedblk.length)
+    (husedstr : ∀ j (hj : j < used.length), StrAt m usedblk (usedb.o + j * 16) (used[j]'hj))
     (hloc2 : loc 2 = some (.int IntTy.u32 0))
     (hloc1 : loc 1 = some (.int IntTy.u32 0)) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_model_mask_loop1 .normal s' ∧
@@ -5356,7 +5355,7 @@ theorem modelOuter_exs (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
           rw [h3, h4]; rfl
         have hreqk := hreqstr k hklt
         have hinner := modelInner_exs loc43 m mp q ro blk reqblk usedblk used
-          (req[k]'hklt) reqb usedb k h43_0 hm hblk hreqptr hreqb hmreqb
+          (req[k]'hklt) reqb usedb k h43_0 hm hblk (hreqptr (by omega)) hreqb hmreqb
           husedptr husedb hmusedb husedcount husedlen h43_2 h43_3 h43_4
           (hreqq k hklt) hreqk husedq husedstr
         obtain ⟨s3, hinnerEx, hmem3, hro3, h0_3, h1_3, h2_3, h4_3⟩ := hinner
@@ -5476,13 +5475,13 @@ theorem modelMask_toNat (mo : Model) :
     simp [Validate.flag, h, bit0_toNat]
 
 theorem model_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : Bool)
-    (blk reqblk usedblk : Block) (mo : Model) (reqb usedb : Nat)
+    (blk reqblk usedblk : Block) (mo : Model) (reqb usedb : Loc)
     (h0 : loc 0 = some (.ptr mp q)) (hm : m mp = some blk)
     (hblk : q + 324 ≤ blk.length)
-    (hreqptr : List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb 0)))
-    (hreqb : reqb < 4294967296) (hmreqb : m reqb = some reqblk)
-    (husedptr : List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb 0)))
-    (husedb : usedb < 4294967296) (hmusedb : m usedb = some usedblk)
+    (hreqptr : 0 < mo.extensionsRequired.length → List.take 8 (List.drop (q + 312) blk) = encodeLE 8 (ptrPack (.ptr reqb.b reqb.o)))
+    (hreqb : reqb.Ok) (hmreqb : m reqb.b = some reqblk)
+    (husedptr : 0 < mo.extensionsUsed.length → List.take 8 (List.drop (q + 296) blk) = encodeLE 8 (ptrPack (.ptr usedb.b usedb.o)))
+    (husedb : usedb.Ok) (hmusedb : m usedb.b = some usedblk)
     (hreqcount : List.take 4 (List.drop (q + 320) blk) =
       encodeLE 4 mo.extensionsRequired.length)
     (husedcount : List.take 4 (List.drop (q + 304) blk) =
@@ -5490,13 +5489,13 @@ theorem model_mask_correct (loc : Locals) (m : Mem) (mp : Nat) (q : Nat) (ro : B
     (hreqlen : mo.extensionsRequired.length < 4294967296)
     (husedlen : mo.extensionsUsed.length < 4294967296)
     (hreqq : ∀ i (hi : i < mo.extensionsRequired.length),
-      i * 16 + 16 ≤ reqblk.length)
+      reqb.o + i * 16 + 16 ≤ reqblk.length)
     (hreqstr : ∀ i (hi : i < mo.extensionsRequired.length),
-      StrAt m reqblk (i * 16) (mo.extensionsRequired[i]'hi))
+      StrAt m reqblk (reqb.o + i * 16) (mo.extensionsRequired[i]'hi))
     (husedq : ∀ j (hj : j < mo.extensionsUsed.length),
-      j * 16 + 16 ≤ usedblk.length)
+      usedb.o + j * 16 + 16 ≤ usedblk.length)
     (husedstr : ∀ j (hj : j < mo.extensionsUsed.length),
-      StrAt m usedblk (j * 16) (mo.extensionsUsed[j]'hj)) :
+      StrAt m usedblk (usedb.o + j * 16) (mo.extensionsUsed[j]'hj)) :
     ∃ s', ExS Gen.prog ⟨loc, m, ro⟩ Gen.tg3__spec_model_mask.body
       (.ret (some (.int IntTy.u32 (Validate.modelMask mo).toNat))) s' ∧
       s'.mem = m ∧ s'.ro = ro ∧
