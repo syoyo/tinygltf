@@ -82,5 +82,8 @@ import GlTF.C.Proofs.T5Array
 import GlTF.C.Proofs.T5Extras
 import GlTF.C.Proofs.T5Obj
 import GlTF.C.Proofs.T5Objects
+import GlTF.C.Proofs.T5ObjA
+import GlTF.C.Proofs.T5ObjC
+import GlTF.C.Proofs.T5ObjM
 import GlTF.C.Proofs.T5Step
 import GlTF.C.Proofs.T5String

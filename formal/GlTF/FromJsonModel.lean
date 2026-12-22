@@ -248,24 +248,28 @@ def animation (o : Value) : Option Animation := do
            samplers := ← (arr o "samplers").mapM animationSampler }
 
 /-- Only the projection named by `type` is read. -/
+def perspective (type : Bytes) (o : Value) : Option PerspectiveCamera :=
+  if type = str "perspective" then
+    ifObj (obj? o "perspective") {} fun p => do
+      return { aspectRatio := ← double p "aspectRatio" F64.zero
+               yfov := ← double p "yfov" F64.zero true
+               zfar := ← double p "zfar" F64.zero
+               znear := ← double p "znear" F64.zero true }
+  else some {}
+
+def orthographic (type : Bytes) (o : Value) : Option OrthographicCamera :=
+  if type = str "orthographic" then
+    ifObj (obj? o "orthographic") {} fun p => do
+      return { xmag := ← double p "xmag" F64.zero true
+               ymag := ← double p "ymag" F64.zero true
+               zfar := ← double p "zfar" F64.zero true
+               znear := ← double p "znear" F64.zero true }
+  else some {}
+
 def camera (o : Value) : Option Camera := do
   let _ ← string o "name"
   let type ← string o "type" true
-  let perspective ← if type = str "perspective" then
-      ifObj (obj? o "perspective") {} fun p => do
-        return ({ aspectRatio := ← double p "aspectRatio" F64.zero
-                  yfov := ← double p "yfov" F64.zero true
-                  zfar := ← double p "zfar" F64.zero
-                  znear := ← double p "znear" F64.zero true } : PerspectiveCamera)
-    else some {}
-  let orthographic ← if type = str "orthographic" then
-      ifObj (obj? o "orthographic") {} fun p => do
-        return ({ xmag := ← double p "xmag" F64.zero true
-                  ymag := ← double p "ymag" F64.zero true
-                  zfar := ← double p "zfar" F64.zero true
-                  znear := ← double p "znear" F64.zero true } : OrthographicCamera)
-    else some {}
-  return { type, perspective, orthographic }
+  return { type, perspective := ← perspective type o, orthographic := ← orthographic type o }
 
 def scene (o : Value) : Option Scene := do
   let _ ← string o "name"
