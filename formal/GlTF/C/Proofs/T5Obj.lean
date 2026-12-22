@@ -100,44 +100,99 @@ theorem Run.res {α : Type} {d k : Nat} {C : Nat → Nat → α → Mem → Prop
 
 /-! ### Goals -/
 
-/-- Running `st` finishes the object: some outcome, and the result `C x` with
-    `spec = some x` unless an error is recorded. -/
-def Goal (w : World) {α : Type} (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo N : Nat)
-    (C : Nat → Nat → α → Mem → Prop) (spec : Option α) (lc : Locals) (m : Mem) (st : Stmt) : Prop :=
-  ∃ o s', ExS Gen.prog ⟨lc, m, false⟩ st o s' ∧ (o = .normal ∨ ∃ v, o = .ret v) ∧
-    w.Res m0 A0 c0 s'.mem q qo N C spec
+/-- Running `st` terminates without undefined behaviour in a state satisfying `Post`. -/
+def Wp (Post : Outcome → State → Prop) (lc : Locals) (m : Mem) (st : Stmt) : Prop :=
+  ∃ o s', ExS Gen.prog ⟨lc, m, false⟩ st o s' ∧ Post o s'
 
-theorem Goal.seq {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc lc' : Locals} {a b : Stmt}
+/-- The object is finished: the result is `C x` with `spec = some x` unless an
+    error is recorded. -/
+def Fin (w : World) {α : Type} (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo N : Nat)
+    (C : Nat → Nat → α → Mem → Prop) (spec : Option α) (o : Outcome) (s' : State) : Prop :=
+  (o = .normal ∨ ∃ v, o = .ret v) ∧ w.Res m0 A0 c0 s'.mem q qo N C spec
+
+theorem Goal.seq {Post : Outcome → State → Prop} {lc lc' : Locals} {a b : Stmt}
     (hx : ExS Gen.prog ⟨lc, m, false⟩ a .normal ⟨lc', m', false⟩)
-    (h : w.Goal m0 A0 c0 q qo N C spec lc' m' b) : w.Goal m0 A0 c0 q qo N C spec lc m (.seq a b) := by
-  obtain ⟨o, s', hy, ho, hr⟩ := h
-  exact ⟨o, s', ExS.seq hx hy, ho, hr⟩
+    (h : Wp Post lc' m' b) : Wp Post lc m (.seq a b) := by
+  obtain ⟨o, s', hy, hr⟩ := h
+  exact ⟨o, s', ExS.seq hx hy, hr⟩
 
-theorem Goal.ite {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {a b : Stmt}
+theorem Goal.ite {Post : Outcome → State → Prop} {lc : Locals} {a b : Stmt}
     {e : Expr} {v : Val} {x : Bool} (he : EvE Gen.prog ⟨lc, m, false⟩ e v) (hv : truthy v = .ok x)
-    (h1 : x = true → w.Goal m0 A0 c0 q qo N C spec lc m a)
-    (h2 : x = false → w.Goal m0 A0 c0 q qo N C spec lc m b) :
-    w.Goal m0 A0 c0 q qo N C spec lc m (.ite e a b) := by
+    (h1 : x = true → Wp Post lc m a) (h2 : x = false → Wp Post lc m b) :
+    Wp Post lc m (.ite e a b) := by
   cases x with
   | true => obtain ⟨o, s', hx, h⟩ := h1 rfl; exact ⟨o, s', ExS.ite (bc := true) he hv hx, h⟩
   | false => obtain ⟨o, s', hx, h⟩ := h2 rfl; exact ⟨o, s', ExS.ite (bc := false) he hv hx, h⟩
 
-/-- The last statement: from here on it is about the collected members. -/
-theorem Run.done {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {st : Stmt}
-    {o : Outcome} (r : w.Run m0 A0 c0 q qo N F Q m A c) (x : α)
-    (hx : ExS Gen.prog ⟨lc, m, false⟩ st o ⟨lc, m, false⟩) (ho : o = .normal ∨ ∃ v, o = .ret v)
-    (hC : ∀ m, (∀ f ∈ F, f.P m) → C q qo x m) (hs : Q → spec = some x) :
-    w.Goal m0 A0 c0 q qo N C spec lc m st := by
-  refine ⟨o, _, hx, ho, A, c, x, r.T, fun m' A' h1 h2 => hC m' fun f hf => ?_, fun h => hs (r.sp h)⟩
+/-- `if (e) return ...;` and other guards that end the function when taken. -/
+theorem Goal.guard {Post : Outcome → State → Prop} {lc : Locals} {a rest : Stmt}
+    {e : Expr} {v : Val} {x : Bool} (he : EvE Gen.prog ⟨lc, m, false⟩ e v) (hv : truthy v = .ok x)
+    (h1 : x = true → Wp (fun o s => (∃ r, o = .ret r) ∧ Post o s) lc m a)
+    (h2 : x = false → Wp Post lc m rest) : Wp Post lc m (.seq (.ite e a .skip) rest) := by
+  cases x with
+  | true =>
+    obtain ⟨o, s', hx, ⟨r, rfl⟩, h⟩ := h1 rfl
+    exact ⟨_, s', ExS.seq_ret (ExS.ite (bc := true) he hv hx), h⟩
+  | false =>
+    obtain ⟨o, s', hx, h⟩ := h2 rfl
+    exact ⟨o, s', ExS.seq (ExS.ite (bc := false) he hv ExS.skip) hx, h⟩
+
+/-- Prove a statement on its own and continue from what it establishes. -/
+theorem Goal.join {Post : Outcome → State → Prop} (Mid : Locals → Mem → Prop) {lc : Locals} {a rest : Stmt}
+    (h1 : Wp (fun o s => o = .normal ∧ s.ro = false ∧ Mid s.locals s.mem) lc m a)
+    (h2 : ∀ lc' m', Mid lc' m' → Wp Post lc' m' rest) : Wp Post lc m (.seq a rest) := by
+  obtain ⟨o, ⟨lc', m', ro⟩, hx, rfl, hro, h⟩ := h1
+  obtain rfl : ro = false := hro
+  exact Goal.seq hx (h2 _ _ h)
+
+/-- A statement as the first of a sequence. -/
+theorem Goal.last {Post : Outcome → State → Prop} {lc : Locals} {a : Stmt} (h : Wp Post lc m (.seq a .skip)) :
+    Wp Post lc m a := by
+  obtain ⟨o, s', ⟨K, hx⟩, hp⟩ := h
+  refine ⟨o, s', ⟨K + 1, fun n hn => ?_⟩, hp⟩
+  have h1 := hx (n + 1) (by omega)
+  simp only [execStmt, Res.bind_eq] at h1
+  cases ha : execStmt Gen.prog n ⟨lc, m, false⟩ a with
+  | ok r =>
+    obtain ⟨o1, s1⟩ := r
+    rw [ha] at h1
+    cases o1 with
+    | normal =>
+      cases n with
+      | zero => omega
+      | succ n => simpa [execStmt, Res.bind_ok] using h1
+    | _ => simpa [Res.bind_ok] using h1
+  | _ => rw [ha] at h1; simp [Res.bind] at h1
+
+theorem Goal.skip {Post : Outcome → State → Prop} {lc : Locals} (h : Post .normal ⟨lc, m, false⟩) :
+    Wp Post lc m .skip := ⟨_, _, ExS.skip, h⟩
+
+theorem Goal.ret {Post : Outcome → State → Prop} {lc : Locals} {e : Expr} {v : Val}
+    (he : EvE Gen.prog ⟨lc, m, false⟩ e v) (h : Post (.ret (some v)) ⟨lc, m, false⟩) :
+    Wp Post lc m (.ret (some e)) := ⟨_, _, ExS.ret he, h⟩
+
+/-- The object is complete: from here on it is about the collected members. -/
+theorem Run.fin {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {s' : State}
+    {o : Outcome} (r : w.Run m0 A0 c0 q qo N F Q s'.mem A c) (x : α) (ho : o = .normal ∨ ∃ v, o = .ret v)
+    (hC : ∀ m, (∀ f ∈ F, f.P m) → C q qo x m) (hs : ¬ hasErr c → Q → spec = some x) :
+    w.Fin m0 A0 c0 q qo N C spec o s' := by
+  refine ⟨ho, A, c, x, r.T, fun m' A' h1 h2 => hC m' fun f hf => ?_, fun h => hs h (r.sp h)⟩
   obtain ⟨h3, h4⟩ := r.fd f hf
   exact h4 m' A' (h1.weaken fun y i _ _ h => ⟨h.1, fun hr => h.2 ⟨hr.1, by have := hr.2.1; omega,
     by have := hr.2.2; omega⟩⟩) h2
+
+/-- `return constant;` at the end of an object parser. -/
+theorem Run.done {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {v : Val}
+    (r : w.Run m0 A0 c0 q qo N F Q m A c) (x : α)
+    (hC : ∀ m, (∀ f ∈ F, f.P m) → C q qo x m) (hs : ¬ hasErr c → Q → spec = some x) :
+    Wp (w.Fin m0 A0 c0 q qo N C spec) lc m (.ret (some (.const v))) :=
+  Goal.ret (EvE.const _) (Run.fin (s' := ⟨lc, m, false⟩) r x (Or.inr ⟨_, rfl⟩) hC hs)
 
 /-- From a finished function body to the call statement. -/
 theorem Goal.call {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {args : List Expr}
     {vs : List Val} {f : Nat} {fn : Func} (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs)
     (hf : Gen.prog f = some fn) (hl : fn.params.length = vs.length)
-    (h : w.Goal m A c q qo N C spec (frameLocals fn.params vs) m fn.body) :
+    (h : Wp (w.Fin m A c q qo N C spec) (frameLocals fn.params vs) m fn.body) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none f args) .normal ⟨lc, m', false⟩ ∧
       w.Res m A c m' q qo N C spec := by
   obtain ⟨o, s', hx, ho, hr⟩ := h
@@ -214,12 +269,12 @@ theorem zs_holds {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat →
     List.getElem?_replicate, if_pos (by omega)] at this
   exact this
 
-theorem Goal.zero {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {rest : Stmt}
+theorem Goal.zero {Post : Outcome → State → Prop} {lc : Locals} {rest : Stmt}
     {j : Nat} (F : List Fd) (S : w.St m A c) (O : w.Out m A q qo N) (hj : lc j = some (.ptr q qo))
     (hN : N < 18446744073709551616)
     (hF : ∀ f ∈ F, f.off + f.wd ≤ N ∧ ∀ m, Zs q (qo + f.off) f.wd m → f.P m)
-    (k : ∀ m' A' c', w.Run m A c q qo N F True m' A' c' → w.Goal m A c q qo N C spec lc m' rest) :
-    w.Goal m A c q qo N C spec lc m (.seq (.call none 141 [.var j, .const (.int IntTy.u64 N)]) rest) := by
+    (k : ∀ m' A' c', w.Run m A c q qo N F True m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m (.seq (.call none 141 [.var j, .const (.int IntTy.u64 N)]) rest) := by
   obtain ⟨m', A', c', hx, T, hz⟩ := zero_call (args := [.var j, .const (.int IntTy.u64 N)]) S O hN
     (EvArgs.cons (EvE.var hj) (EvArgs.cons (EvE.const _) EvArgs.nil))
   exact Goal.seq hx (k m' A' c' ⟨T, O, fun f hf => ⟨(hF f hf).1, (zs_holds O T hz (hF f hf).1).imp (hF f hf).2⟩,
@@ -228,7 +283,7 @@ theorem Goal.zero {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : 
 /-! ### Steps -/
 
 section
-variable {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : Option α} {lc : Locals} {rest : Stmt}
+variable {Post : Outcome → State → Prop} {lc : Locals} {rest : Stmt}
   {pe path : Expr} {kp op par : Val} {ov : Value} {key : String} {jo jp d : Nat}
 
 /-- Common premises of the calls: context, JSON object and output pointer. -/
@@ -242,8 +297,8 @@ theorem Goal.int (req : Bool) (key : String) (dv : Int32) (r : w.Run m0 A0 c0 q 
     (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hN : d + 4 ≤ N)
     (hF : ⟨d, 4, I32 q (qo + d) dv⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
     (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 4, I32 q (qo + d) x⟩ :: cutFd d 4 F)
-      (Q ∧ FromJson.int ov key dv req = some x) m' A' c' → w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m
+      (Q ∧ FromJson.int ov key dv req = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
       (.seq (.call none 128 [.var 0, .var jo, .const kp, pe, .const (boolVal req), path]) rest) := by
   obtain ⟨m', hx, hr⟩ := int_call (d := dv) (req := req) r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
     (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
@@ -255,8 +310,8 @@ theorem Goal.uint64 (req : Bool) (key : String) (r : w.Run m0 A0 c0 q qo N F Q m
     (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hN : d + 8 ≤ N)
     (hF : ⟨d, 8, U64 q (qo + d) 0⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
     (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 8, U64 q (qo + d) x⟩ :: cutFd d 8 F)
-      (Q ∧ FromJson.uint64 ov key req = some x) m' A' c' → w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m
+      (Q ∧ FromJson.uint64 ov key req = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
       (.seq (.call none 129 [.var 0, .var jo, .const kp, pe, .const (boolVal req), path]) rest) := by
   obtain ⟨m', hx, hr⟩ := uint64_call (req := req) r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
     (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
@@ -268,8 +323,8 @@ theorem Goal.double (req : Bool) (key : String) (dv : F64) (r : w.Run m0 A0 c0 q
     (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hN : d + 8 ≤ N)
     (hF : ⟨d, 8, D64 q (qo + d) dv⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
     (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 8, D64 q (qo + d) x⟩ :: cutFd d 8 F)
-      (Q ∧ FromJson.double ov key dv req = some x) m' A' c' → w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m
+      (Q ∧ FromJson.double ov key dv req = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
       (.seq (.call none 130 [.var 0, .var jo, .const kp, pe, .const (boolVal req), path]) rest) := by
   obtain ⟨m', hx, hr⟩ := double_call (d := dv) (req := req) r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
     (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
@@ -281,8 +336,8 @@ theorem Goal.bool (key : String) (r : w.Run m0 A0 c0 q qo N F Q m A c)
     (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hN : d + 4 ≤ N)
     (hF : ⟨d, 4, I32 q (qo + d) 0⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
     (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 4, I32 q (qo + d) x⟩ :: cutFd d 4 F)
-      (Q ∧ FromJson.bool ov key = some x) m' A' c' → w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m
+      (Q ∧ FromJson.bool ov key = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
       (.seq (.call none 131 [.var 0, .var jo, .const kp, pe, .const (.int IntTy.i32 0), path]) rest) := by
   obtain ⟨m', hx, hr⟩ := bool_call r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
     (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
@@ -294,8 +349,8 @@ theorem Goal.string (req : Bool) (key : String) (r : w.Run m0 A0 c0 q qo N F Q m
     (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hN : d + 16 ≤ N)
     (hF : ⟨d, 16, StrZ q (qo + d)⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
     (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 16, StrC q (qo + d) x⟩ :: cutFd d 16 F)
-      (Q ∧ FromJson.string ov key req = some x) m' A' c' → w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m
+      (Q ∧ FromJson.string ov key req = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
       (.seq (.call none 135 [.var 0, .var jo, .const kp, pe, .const (boolVal req), path]) rest) := by
   obtain ⟨m', hx, hr⟩ := string_call (req := req) r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
     (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
@@ -305,8 +360,8 @@ theorem Goal.string (req : Bool) (key : String) (r : w.Run m0 A0 c0 q qo N F Q m
 
 theorem Goal.extras (hopt : w.Opts) (r : w.Run m0 A0 c0 q qo N F Q m A c)
     (a : w.Args lc jo jp op ov q qo) (hd : offE jp pe = some d) (hN : d + 72 ≤ N)
-    (k : ∀ m' A' c', w.Run m0 A0 c0 q qo N (cutFd d 72 F) Q m' A' c' → w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m (.seq (.call none 147 [.var 0, .var jo, pe]) rest) := by
+    (k : ∀ m' A' c', w.Run m0 A0 c0 q qo N (cutFd d 72 F) Q m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m (.seq (.call none 147 [.var 0, .var jo, pe]) rest) := by
   obtain ⟨m', A', c', hx, T⟩ := extras_call hopt r.T.st (r.out.sub (qo' := qo + d) (n' := 72) (by omega) (by omega))
     a.jv (args := [.var 0, .var jo, pe]) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons
       (r.out.offE a.hp hd (by omega)) EvArgs.nil)))
@@ -317,8 +372,8 @@ theorem Goal.setI32 {vE : Expr} (x : Int32) (r : w.Run m0 A0 c0 q qo N F Q m A c
     (hd : offE jp pe = some d) (hN : d + 4 ≤ N)
     (hv : EvE Gen.prog ⟨lc, m, false⟩ vE (.int IntTy.i32 (wrap32 x)))
     (k : ∀ m' A' c', w.Run m0 A0 c0 q qo N (⟨d, 4, I32 q (qo + d) x⟩ :: cutFd d 4 F) Q m' A' c' →
-      w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m (.seq (.store (.int IntTy.i32) pe vE) rest) := by
+      Wp Post lc m' rest) :
+    Wp Post lc m (.seq (.store (.int IntTy.i32) pe vE) rest) := by
   have O := r.out.sub (qo' := qo + d) (n' := 4) (by omega) (by omega)
   obtain ⟨m', hx, T, a⟩ := store_i32 r.T.st O (r.out.offE hp hd (by omega)) hv
   exact Goal.seq hx (k _ _ _ (r.put hN T (O.holds T a (Nat.le_refl _) (by simp))))
@@ -328,11 +383,166 @@ theorem Goal.setF64 {vE : Expr} (x : F64) (r : w.Run m0 A0 c0 q qo N F Q m A c) 
     (hd : offE jp pe = some d) (hN : d + 8 ≤ N)
     (hv : EvE Gen.prog ⟨lc, m, false⟩ vE (.f64 x.bits.toNat))
     (k : ∀ m' A' c', w.Run m0 A0 c0 q qo N (⟨d, 8, D64 q (qo + d) x⟩ :: cutFd d 8 F) Q m' A' c' →
-      w.Goal m0 A0 c0 q qo N C spec lc m' rest) :
-    w.Goal m0 A0 c0 q qo N C spec lc m (.seq (.store .f64 pe vE) rest) := by
+      Wp Post lc m' rest) :
+    Wp Post lc m (.seq (.store .f64 pe vE) rest) := by
   have O := r.out.sub (qo' := qo + d) (n' := 8) (by omega) (by omega)
   obtain ⟨m', hx, T, a⟩ := store_f64 r.T.st O (r.out.offE hp hd (by omega)) hv
   exact Goal.seq hx (k _ _ _ (r.put hN T (O.holds T a (Nat.le_refl _) (by simp))))
+
+theorem Goal.ints (req : Bool) (key : String) {ce : Expr} (r : w.Run m0 A0 c0 q qo N F Q m A c)
+    (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d)
+    (hd2 : offE jp ce = some (d + 8)) (hN : d + 12 ≤ N)
+    (hF : ⟨d, 12, ArrZ q (qo + d)⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
+    (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 12, ArrC 4 I32 q (qo + d) x⟩ :: cutFd d 12 F)
+      (Q ∧ FromJson.ints ov key req = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
+      (.seq (.call none 138 [.var 0, .var jo, .const kp, pe, ce, .const (boolVal req), path]) rest) := by
+  obtain ⟨m', hx, hr⟩ := ints_call (req := req) r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
+    (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
+      (r.out.offE a.hp hd (by omega)) (EvArgs.cons (by rw [Nat.add_assoc]; exact r.out.offE a.hp hd2 (by omega))
+        (EvArgs.cons (EvE.const _) (EvArgs.cons (hpa _) EvArgs.nil))))))) a.jv hk
+  obtain ⟨A', c', x, r'⟩ := r.res hN hr
+  exact Goal.seq hx (k _ _ _ x r')
+
+theorem Goal.doubles (key : String) {ce : Expr} (r : w.Run m0 A0 c0 q qo N F Q m A c)
+    (a : w.Args lc jo jp op ov q qo) (hk : w.Key kp (str key)) (hd : offE jp pe = some d)
+    (hd2 : offE jp ce = some (d + 8)) (hN : d + 12 ≤ N)
+    (hF : ⟨d, 12, ArrZ q (qo + d)⟩ ∈ F) (hpa : ∀ m, EvE Gen.prog ⟨lc, m, false⟩ path par)
+    (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 12, ArrC 8 D64 q (qo + d) x⟩ :: cutFd d 12 F)
+      (Q ∧ FromJson.doubles ov key = some x) m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m
+      (.seq (.call none 137 [.var 0, .var jo, .const kp, pe, ce, .const (.int IntTy.i32 0), path]) rest) := by
+  obtain ⟨m', hx, hr⟩ := doubles_call r.T.st (r.out.sub (qo' := qo + d) (by omega) (by omega))
+    (r.now hF) (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
+      (r.out.offE a.hp hd (by omega)) (EvArgs.cons (by rw [Nat.add_assoc]; exact r.out.offE a.hp hd2 (by omega))
+        (EvArgs.cons (EvE.const _) (EvArgs.cons (hpa _) EvArgs.nil))))))) a.jv hk
+  obtain ⟨A', c', x, r'⟩ := r.res hN hr
+  exact Goal.seq hx (k _ _ _ x r')
+
+/-- `it = tg3__json_get(o, key);` -/
+theorem Goal.get {j jo : Nat} {kp op : Val} {ov : Value} (key : String) (S : w.St m A c) (ho : lc jo = some op)
+    (hv : w.JV op (some ov)) (hk : w.Key kp (str key))
+    (k : ∀ p, w.JV p (get? ov (str key)) → Wp Post (lc.upd j p) m rest) :
+    Wp Post lc m (.seq (.set j (.call 126 [.var jo, .const kp])) rest) := by
+  obtain ⟨r, h1, h2⟩ := get_ev S ho hv hk
+  exact Goal.seq (ExS.set h1) (k r h2)
+
+/-- `if (tg3__json_is_object(it)) a else b`, in terms of `obj?`. -/
+theorem Goal.isObj {j : Nat} {p : Val} {ov : Value} {key : String} {a b : Stmt} (S : w.St m A c)
+    (hj : lc j = some p) (hv : w.JV p (get? ov (str key)))
+    (h1 : ∀ v, obj? ov key = some v → w.JV p (some v) → Wp Post lc m a)
+    (h2 : obj? ov key = none → Wp Post lc m b) : Wp Post lc m (.ite (.call 120 [.var j]) a b) := by
+  refine Goal.ite (is_object_ev (s := ⟨lc, m, false⟩) (a := .var j) (EvE.var hj) (hv.at S).at) (truthy_boolVal _)
+    (fun h => ?_) (fun h => h2 ?_)
+  · unfold obj? at h1
+    cases hg : get? ov (str key) with
+    | none => rw [hg] at h; simp at h
+    | some v =>
+      rw [hg] at h h1 hv
+      cases v <;> simp [isObjV] at h
+      exact h1 _ rfl hv
+  · unfold obj?
+    cases hg : get? ov (str key) with
+    | none => rfl
+    | some v => rw [hg] at h; cases v <;> simp [isObjV] at h <;> rfl
+
+/-- `if (!it) return ..; if (!tg3__json_is_object(it)) return ..;` -/
+theorem Goal.needObj {j : Nat} {p v1 v2 : Val} {ov : Value} {key : String} (S : w.St m A c)
+    (hj : lc j = some p) (hv : w.JV p (get? ov (str key)))
+    (h1 : obj? ov key = none → ∀ v, Post (.ret (some v)) ⟨lc, m, false⟩)
+    (h2 : ∀ v, obj? ov key = some v → w.JV p (some v) → Wp Post lc m rest) :
+    Wp Post lc m (.seq (.ite (.un .lnot IntTy.i32 (.var j)) (.ret (some (.const v1))) .skip)
+      (.seq (.ite (.un .lnot IntTy.i32 (.call 120 [.var j])) (.ret (some (.const v2))) .skip) rest)) := by
+  have hq : EvE Gen.prog ⟨lc, m, false⟩ (.un .lnot IntTy.i32 (.var j)) (boolVal (!(get? ov (str key)).isSome)) :=
+    EvE.un (EvE.var hj) (by simp only [evalUn, jv_truthy hv]; rfl)
+  refine Goal.guard hq (truthy_boolVal _) (fun h => ⟨_, _, ExS.ret (EvE.const _), ⟨_, rfl⟩, h1 ?_ _⟩) fun _ => ?_
+  · unfold obj?
+    cases hg : get? ov (str key) with
+    | none => rfl
+    | some v => rw [hg] at h; simp at h
+  have ho := ev_lnot (is_object_ev (s := ⟨lc, m, false⟩) (a := .var j) (EvE.var hj) (hv.at S).at)
+  refine Goal.guard ho (truthy_boolVal _) (fun h => ⟨_, _, ExS.ret (EvE.const _), ⟨_, rfl⟩, h1 ?_ _⟩) fun h => ?_
+  · unfold obj?
+    cases hg : get? ov (str key) with
+    | none => rfl
+    | some v => rw [hg] at h; cases v <;> simp [isObjV] at h <;> rfl
+  · cases hg : get? ov (str key) with
+    | none => rw [hg] at h; simp at h
+    | some v =>
+      rw [hg] at h hv
+      cases v <;> simp [isObjV] at h
+      exact h2 _ (by simp [obj?, hg]) hv
+
+end
+
+/-! ### Nested structs -/
+
+def shiftFd (d : Nat) (f : Fd) : Fd := ⟨d + f.off, f.wd, f.P⟩
+
+theorem Run.sub {d k : Nat} {G : List Fd} (r : w.Run m0 A0 c0 q qo N F Q m A c) (hd : d + k ≤ N)
+    (r' : w.Run m A c q (qo + d) k G True m' A' c') :
+    w.Run m0 A0 c0 q qo N (G.map (shiftFd d) ++ cutFd d k F) Q m' A' c' := by
+  have h := r.write hd r'.T
+  refine ⟨h.T, h.O, fun f hf => ?_, h.sp⟩
+  rcases List.mem_append.1 hf with hf | hf
+  · obtain ⟨g, hg, rfl⟩ := List.mem_map.1 hf
+    obtain ⟨h1, h2⟩ := r'.fd g hg
+    refine ⟨by simp only [shiftFd]; omega, h2.mono fun y i hy _ h => ?_⟩
+    simp only [shiftFd] at h
+    rw [← Nat.add_assoc] at h
+    exact ⟨r.T.step.old r.T.st.env.nodup hy h.1, h.2⟩
+  · exact h.fd f hf
+
+/-- An initialiser of an `N`-byte struct establishing the members `F0`. -/
+def InitOk (w : World) (f N : Nat) (F0 : Nat → Nat → List Fd) : Prop :=
+  ∀ {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals} {args : List Expr},
+    w.St m A c → w.Out m A q qo N → EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr q qo] →
+    ∃ m' A' c', ExS Gen.prog ⟨lc, m, false⟩ (.call none f args) .normal ⟨lc, m', false⟩ ∧
+      w.Run m A c q qo N (F0 q qo) True m' A' c'
+
+/-- Postcondition of an initialiser. -/
+def IFin (w : World) (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo N : Nat) (F0 : List Fd)
+    (o : Outcome) (s' : State) : Prop :=
+  (o = .normal ∨ ∃ v, o = .ret v) ∧ ∃ A c, w.Run m0 A0 c0 q qo N F0 True s'.mem A c
+
+theorem InitOk.of {f N : Nat} {fn : Func} {F0 : Nat → Nat → List Fd} (hf : Gen.prog f = some fn)
+    (hp : fn.params = [0])
+    (h : ∀ {m A c q qo} {lc : Locals}, w.St m A c → w.Out m A q qo N → lc 0 = some (.ptr q qo) →
+      Wp (w.IFin m A c q qo N (F0 q qo)) lc m fn.body) : w.InitOk f N F0 := by
+  intro m A c q qo lc args S O ha
+  obtain ⟨o, s', hx, ho, A', c', r⟩ := h (lc := frameLocals [0] [.ptr q qo]) S O rfl
+  exact ⟨_, A', c', ExS.call_any ha hf (by rw [hp]; rfl) (by rw [hp]; exact hx) ho, r⟩
+
+section
+variable {Post : Outcome → State → Prop} {lc : Locals} {rest : Stmt} {pe : Expr} {j d k f : Nat}
+
+/-- The struct itself is initialised by a function. -/
+theorem Goal.init {F0 : Nat → Nat → List Fd} (h : w.InitOk f N F0) (S : w.St m A c) (O : w.Out m A q qo N)
+    (hj : lc j = some (.ptr q qo))
+    (k : ∀ m' A' c', w.Run m A c q qo N (F0 q qo) True m' A' c' → Wp Post lc m' rest) :
+    Wp Post lc m (.seq (.call none f [.var j]) rest) := by
+  obtain ⟨m', A', c', hx, r⟩ := h S O (EvArgs.cons (EvE.var hj) EvArgs.nil)
+  exact Goal.seq hx (k _ _ _ r)
+
+/-- A nested struct is initialised by a function. -/
+theorem Goal.initAt {F0 : Nat → Nat → List Fd} (h : w.InitOk f k F0) (r : w.Run m0 A0 c0 q qo N F Q m A c)
+    (hj : lc j = some (.ptr q qo)) (hd : offE j pe = some d) (hN : d + k ≤ N)
+    (kk : ∀ m' A' c', w.Run m0 A0 c0 q qo N ((F0 q (qo + d)).map (shiftFd d) ++ cutFd d k F) Q m' A' c' →
+      Wp Post lc m' rest) :
+    Wp Post lc m (.seq (.call none f [pe]) rest) := by
+  obtain ⟨m', A', c', hx, r'⟩ := h r.T.st (r.out.sub (qo' := qo + d) (n' := k) (by omega) (by omega))
+    (EvArgs.cons (r.out.offE hj hd (by omega)) EvArgs.nil)
+  exact Goal.seq hx (kk _ _ _ (r.sub hN r'))
+
+/-- Any statement that parses member `d`. -/
+theorem Goal.res {α : Type} {st : Stmt} {C : Nat → Nat → α → Mem → Prop} {spec : Option α}
+    (r : w.Run m0 A0 c0 q qo N F Q m A c) (hN : d + k ≤ N)
+    (h : ∃ m', ExS Gen.prog ⟨lc, m, false⟩ st .normal ⟨lc, m', false⟩ ∧ w.Res m A c m' q (qo + d) k C spec)
+    (kk : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, k, C q (qo + d) x⟩ :: cutFd d k F) (Q ∧ spec = some x) m' A' c' →
+      Wp Post lc m' rest) : Wp Post lc m (.seq st rest) := by
+  obtain ⟨m', hx, hr⟩ := h
+  obtain ⟨A', c', x, r'⟩ := r.res hN hr
+  exact Goal.seq hx (kk _ _ _ x r')
 
 end
 
