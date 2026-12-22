@@ -76,14 +76,16 @@ theorem ctx_str_call {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals
   · have T := S.next E' hct (fun _ => h2) hS O.regJ
     exact ⟨[], T, strZero_holds O T h, fun h => absurd h2 h⟩
 
-/-- `tg3__parse_string` as a statement. -/
-theorem string_call {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals} {args : List Expr}
+/-- `tg3__parse_string` as a statement. Even after an error a non-empty
+    result is the string of the document. -/
+theorem string_call' {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals} {args : List Expr}
     {op kp par : Val} {ov : Value} {key : String} {req : Bool} (S : w.St m A c)
     (O : w.Out m A q qo 16) (hd : StrZ q qo m)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, op, kp, .ptr q qo, boolVal req, par])
     (hv : w.JV op (some ov)) (hk : w.Key kp (str key)) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 135 args) .normal ⟨lc, m', false⟩ ∧
-      w.Res m A c m' q qo 16 StrC (FromJson.string ov key req) := by
+      ∃ A' c' x, w.To m A c m' A' c' (Reg q qo 16) ∧ Holds w.ap w.cb m' A' (Rest m A q qo 16) (StrC q qo x) ∧
+        (¬ hasErr c' → FromJson.string ov key req = some x) ∧ (x = [] ∨ FromJson.string ov key req = some x) := by
   obtain ⟨qblk, hq⟩ := O.ex
   have hsm : ∀ s, get? ov (str key) = some (.string s) → s.length < 4294967296 :=
     fun s h => ((hv.small ov rfl).get? h).str
@@ -97,7 +99,7 @@ theorem string_call {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals}
     obtain ⟨_, he, rfl, hm⟩ := hr
     have T := S.next E' hct (fun _ => he) hS O.regJ
     have hqc : q ≠ w.cb := fun e => O.own (Or.inr (Or.inr e))
-    refine ⟨[], T, ?_, fun h => absurd he h⟩
+    refine ⟨[], T, ?_, fun h => absurd he h, Or.inl rfl⟩
     have e : s'.mem q = m q := by rw [hm]; simp [Mem.upd, hqc]
     have mv : ∀ {d bs}, At m q d bs → At s'.mem q d bs := fun ⟨b, h1, h2⟩ => ⟨b, e.trans h1, h2⟩
     obtain ⟨h0, h1⟩ := hd
@@ -107,7 +109,7 @@ theorem string_call {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals}
     rw [hf] at hr
     obtain ⟨_, rfl, h⟩ := hr
     have T := S.next E' hct S.inv hS O.regJ
-    exact ⟨[], T, strNew_holds O T (by decide) h, fun _ => rfl⟩
+    exact ⟨[], T, strNew_holds O T (by decide) h, fun _ => rfl, Or.inl rfl⟩
   | value s =>
     rw [hf] at hr
     have hs : s.length < 4294967296 := by
@@ -120,9 +122,19 @@ theorem string_call {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals}
         subst hf; exact hsm _ hg
     rcases hr with ⟨_, rfl, h⟩ | ⟨_, h1, h2, h⟩
     · have T := S.next E' hct S.inv hS O.regJ
-      exact ⟨s, T, strNew_holds O T hs h, fun _ => rfl⟩
+      exact ⟨s, T, strNew_holds O T hs h, fun _ => rfl, Or.inr rfl⟩
     · have T := S.next E' hct (fun _ => h2) hS O.regJ
-      exact ⟨[], T, strZero_holds O T h, fun h => absurd h2 h⟩
+      exact ⟨[], T, strZero_holds O T h, fun h => absurd h2 h, Or.inl rfl⟩
+
+theorem string_call {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals} {args : List Expr}
+    {op kp par : Val} {ov : Value} {key : String} {req : Bool} (S : w.St m A c)
+    (O : w.Out m A q qo 16) (hd : StrZ q qo m)
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, op, kp, .ptr q qo, boolVal req, par])
+    (hv : w.JV op (some ov)) (hk : w.Key kp (str key)) :
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 135 args) .normal ⟨lc, m', false⟩ ∧
+      w.Res m A c m' q qo 16 StrC (FromJson.string ov key req) := by
+  obtain ⟨m', hx, A', c', x, T, h, hs, _⟩ := string_call' S O hd ha hv hk
+  exact ⟨m', hx, A', c', x, T, h, hs⟩
 
 /-! ### Allocation -/
 

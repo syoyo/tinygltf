@@ -91,5 +91,7 @@ import GlTF.C.Proofs.T5ObjN
 import GlTF.C.Proofs.T5ObjV
 import GlTF.C.Proofs.T5Items
 import GlTF.C.Proofs.T5ObjP
+import GlTF.C.Proofs.T5Buffer
+import GlTF.C.Proofs.T5BufferObj
 import GlTF.C.Proofs.T5Step
 import GlTF.C.Proofs.T5String
