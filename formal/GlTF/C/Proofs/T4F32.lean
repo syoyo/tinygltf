@@ -1227,15 +1227,602 @@ private theorem f32_loop_exs (ro : Bool) (m : Mem) :
       rw [hsub] at hl10
       exact hl10
 
+/-! ## Evaluation helpers -/
+
+private abbrev u64v (v : Nat) : Val := .int IntTy.u64 v
+private abbrev i32v (z : Int) : Val := .int IntTy.i32 (IntTy.i32.wrap z)
+
+private theorem i32v_nat (n : Nat) (h : n < 2147483648) :
+    (Val.int IntTy.i32 n) = i32v (n : Int) := by
+  simp only [i32v]; rw [sx_i32_wrap_small _ (by omega) (by omega)]; simp
+
+private theorem f32_i32_bin {op : BinOp} {x y : Int}
+    (hx1 : -2147483648 ≤ x) (hx2 : x < 2147483648)
+    (hy1 : -2147483648 ≤ y) (hy2 : y < 2147483648) :
+    (-2147483648 ≤ x + y → x + y < 2147483648 →
+      evalBin .add (some IntTy.i32) (i32v x) (i32v y) = .ok (i32v (x + y))) ∧
+    (-2147483648 ≤ x - y → x - y < 2147483648 →
+      evalBin .sub (some IntTy.i32) (i32v x) (i32v y) = .ok (i32v (x - y))) ∧
+    evalBin .lt (some IntTy.i32) (i32v x) (i32v y) = .ok (boolVal (decide (x < y))) ∧
+    evalBin .gt (some IntTy.i32) (i32v x) (i32v y) = .ok (boolVal (decide (x > y))) := by
+  have tx := sx_i32_toInt_wrap x hx1 hx2
+  have ty := sx_i32_toInt_wrap y hy1 hy2
+  refine ⟨fun h1 h2 => ?_, fun h1 h2 => ?_, ?_, ?_⟩
+  · simp only [i32v, evalBin, isPtr, Bool.and_false, Bool.false_eq_true, if_false,
+      evalBinInt, binInt, intOf, if_true, Res.bind_eq, Res.bind_ok,
+      show IntTy.i32.signed = true from rfl, tx, ty]
+    simp only [arith, show IntTy.i32.signed = true from rfl, if_true, sx_inRange_i32 _ h1 h2]
+  · simp only [i32v, evalBin, isPtr, Bool.and_false, Bool.false_eq_true, if_false,
+      evalBinInt, binInt, intOf, if_true, Res.bind_eq, Res.bind_ok,
+      show IntTy.i32.signed = true from rfl, tx, ty]
+    simp only [arith, show IntTy.i32.signed = true from rfl, if_true, sx_inRange_i32 _ h1 h2]
+  · rw [evalBin_lt_i32_toInt _ _ (sx_i32_wrap_lt _) (sx_i32_wrap_lt _), tx, ty]
+  · rw [evalBin_gt_i32_toInt _ _ (sx_i32_wrap_lt _) (sx_i32_wrap_lt _), tx, ty]
+
+private theorem f32_i32_neg {x : Int} (h1 : -2147483647 ≤ x) (h2 : x < 2147483648) :
+    evalUn .neg IntTy.i32 (i32v x) = .ok (i32v (-x)) := by
+  simp only [i32v, evalUn, intOf, if_true, Res.bind_eq, Res.bind_ok,
+    sx_i32_toInt_wrap x (by omega) h2, arith, show IntTy.i32.signed = true from rfl,
+    sx_inRange_i32 (-x) (by omega) (by omega)]
+
+private theorem f32_cast_i32 {x : Int} (h1 : -2147483648 ≤ x) (h2 : x < 2147483648) :
+    evalCast IntTy.i32 (i32v x) = .ok (i32v x) := by
+  simp only [i32v, evalCast, show IntTy.i32.signed = true from rfl, if_true,
+    sx_i32_toInt_wrap x h1 h2]
+
+private theorem f32_cast_u64_i32 {n : Nat} (h : n < 2147483648) :
+    evalCast IntTy.u64 (i32v (n : Int)) = .ok (u64v n) := by
+  rw [← i32v_nat n h]; exact evalCast_u64_i32_small n h
+
+section Ev
+variable {st : State}
+
+private theorem eE (k : Nat) (h : k < 2147483648) : EvE Gen.prog st (f32E k) (i32v (k : Int)) := by
+  rw [← i32v_nat k h]; exact EvE.const _
+
+private theorem eCast {e : Expr} {v : Nat} (h : EvE Gen.prog st e (u64v v))
+    (hv : v < 18446744073709551616) : EvE Gen.prog st (.cast ⟨64, false⟩ e) (u64v v) :=
+  EvE.cast h (evalCast_u64_u64_lt v hv)
+
+private theorem eShl {e : Expr} {v k : Nat} (h : EvE Gen.prog st e (u64v v)) (hk : k < 64)
+    (hv : v < 18446744073709551616) (hp : v * 2 ^ k < 18446744073709551616) :
+    EvE Gen.prog st (.bin .shl (some ⟨64, false⟩) e (f32E k)) (u64v (v * 2 ^ k)) :=
+  EvE.bin h (EvE.const _) (evalBin_shl_u64_lt v k hv hk hp)
+
+private theorem eShr {e : Expr} {v k : Nat} (h : EvE Gen.prog st e (u64v v)) (hk : k < 64)
+    (hv : v < 18446744073709551616) :
+    EvE Gen.prog st (.bin .shr (some ⟨64, false⟩) e (f32E k)) (u64v (v / 2 ^ k)) :=
+  EvE.bin h (EvE.const _) (td_evalBin_shr_u64 v k hv hk)
+
+private theorem eMask {e e' : Expr} {v k : Nat} (h : EvE Gen.prog st e (u64v v))
+    (h' : EvE Gen.prog st e' (u64v (2 ^ k - 1))) (hk : k < 64) (hv : v < 18446744073709551616) :
+    EvE Gen.prog st (.bin .band (some ⟨64, false⟩) e e') (u64v (v % 2 ^ k)) := by
+  have hk64 : 2 ^ k ≤ 2 ^ 63 := Nat.pow_le_pow_right (by decide) (by omega)
+  have hb := EvE.bin (op := .band) (t := some ⟨64, false⟩) h h'
+    (td_evalBin_band_u64 v (2 ^ k - 1) hv (by omega))
+  rwa [Nat.and_two_pow_sub_one_eq_mod] at hb
+
+private theorem eBor {e e' : Expr} {a b : Nat} (h : EvE Gen.prog st e (u64v a))
+    (h' : EvE Gen.prog st e' (u64v b)) (ha : a < 18446744073709551616)
+    (hb : b < 18446744073709551616) :
+    EvE Gen.prog st (.bin .bor (some ⟨64, false⟩) e e') (u64v (a ||| b)) :=
+  EvE.bin h h' (td_evalBin_bor_u64 a b ha hb)
+
+private theorem eEq {e e' : Expr} {a b : Nat} (h : EvE Gen.prog st e (u64v a))
+    (h' : EvE Gen.prog st e' (u64v b)) (ha : a < 18446744073709551616)
+    (hb : b < 18446744073709551616) :
+    EvE Gen.prog st (.bin .eq (some ⟨64, false⟩) e e') (boolVal (decide (a = b))) :=
+  EvE.bin h h' (evalBin_eq_u64_lit a b ha hb)
+
+private theorem eZero : EvE Gen.prog st (.cast ⟨64, false⟩ (f32E 0)) (u64v 0) :=
+  EvE.cast (EvE.const _) evalCast_u64_i32_zero
+
+/-- `if (c) return e;` taken / not taken. -/
+private theorem xGuardT {c e : Expr} {v : Val} {P : Prop} [Decidable P]
+    (hc : EvE Gen.prog st c (boolVal (decide P))) (hP : P) (he : EvE Gen.prog st e v) :
+    ExS Gen.prog st (.ite c (.ret (some e)) .skip) (.ret (some v)) st :=
+  ExS.ite (bc := true) (gcond hc hP) (truthy_boolVal true) (ExS.ret he)
+
+private theorem xGuardF {c : Expr} {a : Stmt} {P : Prop} [Decidable P]
+    (hc : EvE Gen.prog st c (boolVal (decide P))) (hP : ¬P) :
+    ExS Gen.prog st (.ite c a .skip) .normal st :=
+  ExS.ite (bc := false) (gcond' hc hP) (truthy_boolVal false) ExS.skip
+
+end Ev
+
+private theorem f32_zeroRet {lc : Locals} {m : Mem} {ro : Bool} {s : Nat} (hs : s < 2)
+    (h1 : lc 1 = some (u64v s)) :
+    ExS Gen.prog ⟨lc, m, ro⟩ f32ZeroRet (.ret (some (u64v (s * 2 ^ 63)))) ⟨lc, m, ro⟩ :=
+  ExS.ret (eShl (evVarL h1) (by decide) (by omega) (by omega))
+
+/-- Round-half-even on `(q, rem, half)`. -/
+private theorem f32_round_exs {lc : Locals} {m : Mem} {ro : Bool} {q r half : Nat}
+    (h5 : lc 5 = some (u64v q)) (h6 : lc 6 = some (u64v r)) (h7 : lc 7 = some (u64v half))
+    (hq : q + 1 < 18446744073709551616) (hr : r < 18446744073709551616)
+    (hh : half < 18446744073709551616) :
+    ExS Gen.prog ⟨lc, m, ro⟩ f32RoundIte .normal
+      ⟨lc.upd 5 (u64v (roundQuotRem q r (2 * half))), m, ro⟩ := by
+  have v5 := evVarL (m := m) (rr := ro) h5
+  have v6 := evVarL (m := m) (rr := ro) h6
+  have v7 := evVarL (m := m) (rr := ro) h7
+  have hone : EvE Gen.prog ⟨lc, m, ro⟩ (f32U 1) (u64v (2 ^ 1 - 1)) := EvE.const _
+  have hodd := EvE.bin (eMask (k := 1) (eCast v5 (by omega)) hone (by decide) (by omega)) eZero
+    (bnEvalBin_ne_u64 (q % 2 ^ 1) 0 (by omega) (by decide))
+  have hc : EvE Gen.prog ⟨lc, m, ro⟩ f32RoundCond
+      (boolVal (decide (r > half) || (decide (r = half) && decide (q % 2 ^ 1 ≠ 0)))) :=
+    EvE.lor_bool (aevGtU64 v6 v7 hr hh) (EvE.land_bool (eEq v6 v7 hr hh) hodd)
+  have hself : lc.upd 5 (u64v q) = lc := by
+    funext i; by_cases hi : i = 5
+    · subst hi; simp [Locals.upd, h5]
+    · simp [Locals.upd, hi]
+  have hinc : ExS Gen.prog ⟨lc, m, ro⟩ f32IncQ .normal ⟨lc.upd 5 (u64v (q + 1)), m, ro⟩ := by
+    have h1 : EvE Gen.prog ⟨lc, m, ro⟩ (.cast ⟨64, false⟩ (.cast ⟨64, false⟩ (f32E 1))) (u64v 1) :=
+      eCast (EvE.cast (EvE.const _) (evalCast_u64_i32_small 1 (by decide))) (by decide)
+    exact ExS.set (eCast (aevAddU64 (eCast v5 (by omega)) h1 (by omega) (by decide) (by omega)) hq)
+  unfold roundQuotRem
+  by_cases hlt : 2 * r < 2 * half
+  · rw [if_pos hlt, hself]
+    refine ExS.ite (bc := false) (vc := boolVal false) ?_ (truthy_boolVal false) ExS.skip
+    have : (decide (r > half) || (decide (r = half) && decide (q % 2 ^ 1 ≠ 0))) = false := by
+      simp; constructor <;> omega
+    rwa [this] at hc
+  · rw [if_neg hlt]
+    by_cases hgt : 2 * half < 2 * r
+    · rw [if_pos hgt]
+      refine ExS.ite (bc := true) (vc := boolVal true) ?_ (truthy_boolVal true) hinc
+      have : (decide (r > half) || (decide (r = half) && decide (q % 2 ^ 1 ≠ 0))) = true := by
+        simp; left; omega
+      rwa [this] at hc
+    · rw [if_neg hgt]
+      have hrh : r = half := by omega
+      by_cases hev : q % 2 = 0
+      · rw [if_pos hev, hself]
+        refine ExS.ite (bc := false) (vc := boolVal false) ?_ (truthy_boolVal false) ExS.skip
+        have : (decide (r > half) || (decide (r = half) && decide (q % 2 ^ 1 ≠ 0))) = false := by
+          simp [hrh, hev]
+        rwa [this] at hc
+      · rw [if_neg hev]
+        refine ExS.ite (bc := true) (vc := boolVal true) ?_ (truthy_boolVal true) hinc
+        have : (decide (r > half) || (decide (r = half) && decide (q % 2 ^ 1 ≠ 0))) = true := by
+          simp [hrh, hev]
+        rwa [this] at hc
+
+private theorem roundQuotRem_le (q r d : Nat) : roundQuotRem q r d ≤ q + 1 := by
+  unfold roundQuotRem; split
+  · omega
+  · split
+    · omega
+    · split <;> omega
+
+/-! ## The normal range -/
+
+private def normVal (s q f : Nat) : Nat :=
+  if f > 254 then s * 2 ^ 63 + 2047 * 2 ^ 52
+  else s * 2 ^ 63 + (f + 896) * 2 ^ 52 + (q % 2 ^ 23) * 2 ^ 29
+
+private theorem f32_norm_tail {lc : Locals} {m : Mem} {ro : Bool} {s q f : Nat} (hs : s < 2)
+    (hq : q < 18446744073709551616) (hf : f < 4096)
+    (h1 : lc 1 = some (u64v s)) (h5 : lc 5 = some (u64v q))
+    (h10 : lc 10 = some (i32v ((f : Int) - 127))) :
+    ∃ l', ExS Gen.prog ⟨lc, m, ro⟩
+      (.seq f32OverflowIte (.seq f32SetFbits (.ret (some f32NormFinalRet))))
+      (.ret (some (u64v (normVal s q f)))) ⟨l', m, ro⟩ := by
+  have hB := f32_i32_bin (op := .add) (x := (f : Int) - 127) (y := ((127 : Nat) : Int))
+    (by omega) (by omega) (by omega) (by omega)
+  have hc : EvE Gen.prog ⟨lc, m, ro⟩ f32EGt127 (boolVal (decide ((f : Int) - 127 > ((127 : Nat) : Int)))) :=
+    EvE.bin (evVarL h10) (eE 127 (by decide)) hB.2.2.2
+  have hsgn := eCast (eShl (st := ⟨lc, m, ro⟩) (evVarL h1) (k := 63) (by decide) (by omega) (by omega))
+    (by omega)
+  unfold normVal
+  by_cases hov : f > 254
+  · rw [if_pos hov]
+    have hret : EvE Gen.prog ⟨lc, m, ro⟩ f32OverflowRet (u64v (s * 2 ^ 63 + 2047 * 2 ^ 52)) := by
+      have hb := eBor hsgn (EvE.const (u64v (2047 * 2 ^ 52))) (by omega) (by decide)
+      rw [or_mul_pow_add s (2047 * 2 ^ 52) 63 (by decide)] at hb
+      exact eCast hb (by omega)
+    exact ⟨lc, ExS.seq_ret (xGuardT hc (by omega) hret)⟩
+  · rw [if_neg hov]
+    have hadd : EvE Gen.prog ⟨lc, m, ro⟩ (.bin .add (some ⟨32, true⟩) (.var 10) (f32E 127))
+        (i32v (f : Int)) := by
+      have h := hB.1 (by omega) (by omega)
+      rw [show (f : Int) - 127 + ((127 : Nat) : Int) = f by omega] at h
+      exact EvE.bin (evVarL h10) (eE 127 (by decide)) h
+    have hset : ExS Gen.prog ⟨lc, m, ro⟩ f32SetFbits .normal ⟨lc.upd 9 (u64v f), m, ro⟩ :=
+      ExS.set (EvE.cast hadd (f32_cast_u64_i32 (by omega)))
+    let l2 := lc.upd 9 (u64v f)
+    have k1 : l2 1 = some (u64v s) := by simp [l2, Locals.upd, h1]
+    have k5 : l2 5 = some (u64v q) := by simp [l2, Locals.upd, h5]
+    have k9 : l2 9 = some (u64v f) := by simp [l2, Locals.upd]
+    have e1 := eCast (eShl (st := ⟨l2, m, ro⟩) (evVarL k1) (k := 63) (by decide) (by omega) (by omega))
+      (by omega)
+    have e2 := eShl (st := ⟨l2, m, ro⟩) (k := 52) (aevAddU64 (eCast (evVarL k9) (by omega))
+      (EvE.const (u64v 896)) (by omega) (by decide) (by omega)) (by decide) (by omega) (by omega)
+    have hm23 : q % 2 ^ 23 < 2 ^ 23 := Nat.mod_lt _ (by decide)
+    have e3 := eShl (st := ⟨l2, m, ro⟩) (k := 29) (eMask (k := 23) (eCast (evVarL k5) hq)
+      (EvE.const (u64v (2 ^ 23 - 1))) (by decide) hq) (by decide) (by omega) (by omega)
+    have hp := or_pack_f32 s (f + 896) (q % 2 ^ 23) hs (by omega) hm23
+    have ha1 : s * 2 ^ 63 ||| (f + 896) * 2 ^ 52 = s * 2 ^ 63 + (f + 896) * 2 ^ 52 :=
+      or_mul_pow_add s _ 63 (by omega)
+    have e := eCast (eBor (eBor e1 e2 (by omega) (by omega)) e3 (by rw [ha1]; omega) (by omega))
+      (by rw [hp]; omega)
+    rw [hp] at e
+    exact ⟨l2, ExS.seq (xGuardF hc (by omega)) (ExS.seq hset (ExS.ret e))⟩
+
+private theorem f32_norm_exs {lc : Locals} {m : Mem} {ro : Bool} {s M f : Nat} (hs : s < 2)
+    (hMlo : 2 ^ 52 ≤ M) (hMhi : M < 2 ^ 53) (hf : f < 2048)
+    (h1 : lc 1 = some (u64v s)) (h4 : lc 4 = some (u64v M))
+    (h10 : lc 10 = some (i32v ((f : Int) - 127))) :
+    ∃ l', ExS Gen.prog ⟨lc, m, ro⟩ f32NormBody
+      (.ret (some (u64v (if rndShift M 29 = 2 ^ 24 then normVal s (2 ^ 23) (f + 1)
+        else normVal s (rndShift M 29) f)))) ⟨l', m, ro⟩ := by
+  have x1 : ExS Gen.prog ⟨lc, m, ro⟩ f32SetQNorm .normal ⟨lc.upd 5 (u64v (M / 2 ^ 29)), m, ro⟩ :=
+    ExS.set (eShr (evVarL h4) (by decide) (by omega))
+  let l1 := lc.upd 5 (u64v (M / 2 ^ 29))
+  have j4 : l1 4 = some (u64v M) := by simp [l1, Locals.upd, h4]
+  have x2 : ExS Gen.prog ⟨l1, m, ro⟩ f32SetRemNorm .normal ⟨l1.upd 6 (u64v (M % 2 ^ 29)), m, ro⟩ :=
+    ExS.set (eCast (eMask (k := 29) (eCast (evVarL j4) (by omega)) (EvE.const (u64v (2 ^ 29 - 1)))
+      (by decide) (by omega)) (by omega))
+  let l2 := l1.upd 6 (u64v (M % 2 ^ 29))
+  have x3 : ExS Gen.prog ⟨l2, m, ro⟩ f32SetHalfNorm .normal ⟨l2.upd 7 (u64v 268435456), m, ro⟩ :=
+    ExS.set (eCast (EvE.const (u64v 268435456)) (by decide))
+  let l3 := l2.upd 7 (u64v 268435456)
+  have x4 := f32_round_exs (lc := l3) (m := m) (ro := ro) (q := M / 2 ^ 29) (r := M % 2 ^ 29)
+    (half := 268435456) (by simp [l3, l2, l1, Locals.upd]) (by simp [l3, l2, l1, Locals.upd])
+    (by simp [l3, Locals.upd]) (by omega) (by omega) (by decide)
+  have hrs : roundQuotRem (M / 2 ^ 29) (M % 2 ^ 29) (2 * 268435456) = rndShift M 29 := rfl
+  rw [hrs] at x4
+  have hrle : rndShift M 29 ≤ M / 2 ^ 29 + 1 := roundQuotRem_le _ _ _
+  generalize hR : rndShift M 29 = R at x4 hrle ⊢
+  let l4 := l3.upd 5 (u64v R)
+  have k1 : l4 1 = some (u64v s) := by simp [l4, l3, l2, l1, Locals.upd, h1]
+  have k5 : l4 5 = some (u64v R) := by simp [l4, Locals.upd]
+  have k10 : l4 10 = some (i32v ((f : Int) - 127)) := by simp [l4, l3, l2, l1, Locals.upd, h10]
+  have hc := eEq (st := ⟨l4, m, ro⟩) (eCast (evVarL k5) (by omega)) (EvE.const (u64v 16777216))
+    (by omega) (by decide)
+  by_cases hcar : R = 2 ^ 24
+  · rw [if_pos hcar]
+    have hs1 : ExS Gen.prog ⟨l4, m, ro⟩ (.set 5 (.cast ⟨64, false⟩ (f32U 8388608))) .normal
+        ⟨l4.upd 5 (u64v (2 ^ 23)), m, ro⟩ := ExS.set (eCast (EvE.const (u64v (2 ^ 23))) (by decide))
+    let l5 := l4.upd 5 (u64v (2 ^ 23))
+    have i10 : l5 10 = some (i32v ((f : Int) - 127)) := by simp [l5, Locals.upd, k10]
+    have hB := (f32_i32_bin (op := .add) (x := (f : Int) - 127) (y := ((1 : Nat) : Int))
+      (by omega) (by omega) (by omega) (by omega)).1 (by omega) (by omega)
+    rw [show (f : Int) - 127 + ((1 : Nat) : Int) = ((f + 1 : Nat) : Int) - 127 by omega] at hB
+    have hs2 : ExS Gen.prog ⟨l5, m, ro⟩ (.set 10 (.cast ⟨32, true⟩ (.bin .add (some ⟨32, true⟩)
+        (.cast ⟨32, true⟩ (.var 10)) (.cast ⟨32, true⟩ (f32E 1))))) .normal
+        ⟨l5.upd 10 (i32v (((f + 1 : Nat) : Int) - 127)), m, ro⟩ :=
+      ExS.set (EvE.cast (EvE.bin (EvE.cast (evVarL i10) (f32_cast_i32 (by omega) (by omega)))
+        (EvE.cast (eE 1 (by decide)) (f32_cast_i32 (by omega) (by omega))) hB)
+        (f32_cast_i32 (by omega) (by omega)))
+    obtain ⟨l', ht⟩ := f32_norm_tail (lc := l5.upd 10 (i32v (((f + 1 : Nat) : Int) - 127))) (m := m)
+      (ro := ro) (s := s) (q := 2 ^ 23) (f := f + 1) hs (by decide) (by omega)
+      (by simp [l5, Locals.upd, k1]) (by simp [l5, Locals.upd]) (by simp [Locals.upd])
+    exact ⟨l', ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq
+      (ExS.ite (bc := true) (gcond hc hcar) (truthy_boolVal true) (ExS.seq hs1 hs2)) ht))))⟩
+  · rw [if_neg hcar]
+    obtain ⟨l', ht⟩ := f32_norm_tail (lc := l4) (m := m) (ro := ro) (s := s) (q := R) (f := f) hs
+      (by omega) (by omega) k1 k5 k10
+    exact ⟨l', ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq (xGuardF hc hcar) ht))))⟩
+
+/-! ## The subnormal range -/
+
+private def subVal (s m : Nat) : Nat :=
+  if 2 ^ 23 ≤ m then s * 2 ^ 63 + 897 * 2 ^ 52
+  else if m = 0 then s * 2 ^ 63
+  else s * 2 ^ 63 + (normSubF32Aux 23 897 m).1 * 2 ^ 52 +
+    ((normSubF32Aux 23 897 m).2 % 2 ^ 23) * 2 ^ 29
+
+private theorem f32_sub_exs {lc : Locals} {m : Mem} {ro : Bool} {s M k : Nat} (hs : s < 2)
+    (hMlo : 2 ^ 52 ≤ M) (hMhi : M < 2 ^ 53) (hk30 : 30 ≤ k) (hk53 : k ≤ 53)
+    (h1 : lc 1 = some (u64v s)) (h4 : lc 4 = some (u64v M))
+    (h10 : lc 10 = some (i32v (-(k : Int) - 97))) :
+    ∃ l', ExS Gen.prog ⟨lc, m, ro⟩ f32SubBody
+      (.ret (some (u64v (subVal s (rndShift M k))))) ⟨l', m, ro⟩ := by
+  have hkp : 2 ^ k ≤ 2 ^ 53 := Nat.pow_le_pow_right (by decide) hk53
+  have hkp30 : 2 ^ 30 ≤ 2 ^ k := Nat.pow_le_pow_right (by decide) hk30
+  have hkpos : 0 < 2 ^ k := Nat.two_pow_pos k
+  have x0 : ExS Gen.prog ⟨lc, m, ro⟩ f32SetS .normal ⟨lc.upd 11 (.int IntTy.i32 k), m, ro⟩ := by
+    have hB := (f32_i32_bin (op := .add) (x := -(k : Int) - 97) (y := ((97 : Nat) : Int))
+      (by omega) (by omega) (by omega) (by omega)).1 (by omega) (by omega)
+    have hn := f32_i32_neg (x := -(k : Int) - 97 + ((97 : Nat) : Int)) (by omega) (by omega)
+    rw [show -(-(k : Int) - 97 + ((97 : Nat) : Int)) = (k : Int) by omega,
+      ← i32v_nat k (by omega)] at hn
+    exact ExS.set (EvE.un (EvE.bin (evVarL h10) (eE 97 (by decide)) hB) hn)
+  let l0 := lc.upd 11 (.int IntTy.i32 k)
+  have a11 : l0 11 = some (.int IntTy.i32 k) := by simp [l0, Locals.upd]
+  have a4 : l0 4 = some (u64v M) := by simp [l0, Locals.upd, h4]
+  have x1 : ExS Gen.prog ⟨l0, m, ro⟩ f32SetQSub .normal ⟨l0.upd 5 (u64v (M / 2 ^ k)), m, ro⟩ :=
+    ExS.set (EvE.bin (evVarL a4) (evVarL a11) (td_evalBin_shr_u64 M k (by omega) (by omega)))
+  let l1 := l0.upd 5 (u64v (M / 2 ^ k))
+  have b11 : l1 11 = some (.int IntTy.i32 k) := by simp [l1, Locals.upd, a11]
+  have b4 : l1 4 = some (u64v M) := by simp [l1, Locals.upd, a4]
+  have hmask : EvE Gen.prog ⟨l1, m, ro⟩ (.bin .sub (some ⟨64, false⟩)
+      (.bin .shl (some ⟨64, false⟩) (f32U 1) (.var 11)) (f32U 1)) (u64v (2 ^ k - 1)) := by
+    have h := EvE.bin (p := Gen.prog) (s := ⟨l1, m, ro⟩) (EvE.const (u64v 1)) (evVarL b11)
+      (evalBin_shl_u64_lt 1 k (by decide) (by omega) (by omega))
+    have h2 := EvE.bin h (EvE.const (u64v 1)) (evalBin_sub_u64 (1 * 2 ^ k) 1 (by omega) (by decide))
+    rw [if_pos (by omega), Nat.one_mul] at h2
+    exact h2
+  have hrem : M % 2 ^ k < 2 ^ k := Nat.mod_lt _ hkpos
+  have x2 : ExS Gen.prog ⟨l1, m, ro⟩ f32SetRem .normal ⟨l1.upd 6 (u64v (M % 2 ^ k)), m, ro⟩ :=
+    ExS.set (eCast (eMask (eCast (evVarL b4) (by omega)) hmask (by omega) (by omega)) (by omega))
+  let l2 := l1.upd 6 (u64v (M % 2 ^ k))
+  have c11 : l2 11 = some (.int IntTy.i32 k) := by simp [l2, Locals.upd, b11]
+  have hhalf2 : 2 * (1 * 2 ^ (k - 1)) = 2 ^ k := by
+    rw [Nat.one_mul, Nat.mul_comm, ← Nat.pow_succ]; congr 1; omega
+  have x3 : ExS Gen.prog ⟨l2, m, ro⟩ f32SetHalf .normal ⟨l2.upd 7 (u64v (1 * 2 ^ (k - 1))), m, ro⟩ :=
+    ExS.set (eCast (EvE.bin (EvE.const (u64v 1)) (EvE.bin (evVarL c11) (EvE.const _)
+      (td_evalBin_sub_i32 k 1 (by omega) (by decide) (by omega)))
+      (evalBin_shl_u64_lt 1 (k - 1) (by decide) (by omega) (by omega))) (by omega))
+  let l3 := l2.upd 7 (u64v (1 * 2 ^ (k - 1)))
+  have hqb : M / 2 ^ k < 2 ^ 23 := by
+    rw [Nat.div_lt_iff_lt_mul hkpos]
+    calc M < 2 ^ 23 * 2 ^ 30 := by omega
+      _ ≤ 2 ^ 23 * 2 ^ k := Nat.mul_le_mul_left _ hkp30
+  have x4 := f32_round_exs (lc := l3) (m := m) (ro := ro) (q := M / 2 ^ k) (r := M % 2 ^ k)
+    (half := 1 * 2 ^ (k - 1)) (by simp [l3, l2, l1, Locals.upd]) (by simp [l3, l2, Locals.upd])
+    (by simp [l3, Locals.upd]) (by omega) (by omega) (by omega)
+  rw [hhalf2, show roundQuotRem (M / 2 ^ k) (M % 2 ^ k) (2 ^ k) = rndShift M k from rfl] at x4
+  have hrle : rndShift M k ≤ M / 2 ^ k + 1 := roundQuotRem_le _ _ _
+  generalize hR : rndShift M k = R at x4 hrle ⊢
+  let l4 := l3.upd 5 (u64v R)
+  have k1 : l4 1 = some (u64v s) := by simp [l4, l3, l2, l1, l0, Locals.upd, h1]
+  have k5 : l4 5 = some (u64v R) := by simp [l4, Locals.upd]
+  have hge : EvE Gen.prog ⟨l4, m, ro⟩ (.bin .ge (some ⟨64, false⟩) (.cast ⟨64, false⟩ (.var 5))
+      (f32U 8388608)) (boolVal (decide (R ≥ 8388608))) := by
+    refine EvE.bin (eCast (evVarL k5) (by omega)) (EvE.const (u64v 8388608)) ?_
+    simp [evalBin, isPtr, evalBinInt, binInt, intOf, IntTy.u64, IntTy.modulus,
+      Nat.mod_eq_of_lt (show R < 18446744073709551616 by omega), boolVal]
+  have pre : ∀ {r : Outcome} {l' : Locals}, ExS Gen.prog ⟨l4, m, ro⟩ (.seq f32SubMinIte (.seq f32SubZeroIte
+      (.seq (.set 8 (.var 5)) (.seq (.set 10 (f32E 897))
+        (.seq Gen.tg3json__f64_to_f32_widen_bits_loop0 (.ret (some f32SubFinalRet))))))) r ⟨l', m, ro⟩ →
+      ExS Gen.prog ⟨lc, m, ro⟩ f32SubBody r ⟨l', m, ro⟩ := fun h =>
+    ExS.seq x0 (ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 h))))
+  unfold subVal
+  by_cases hbig : 2 ^ 23 ≤ R
+  · rw [if_pos hbig]
+    have hret : EvE Gen.prog ⟨l4, m, ro⟩ f32SubMinRet (u64v (s * 2 ^ 63 + 897 * 2 ^ 52)) := by
+      have hb := eBor (eCast (eShl (st := ⟨l4, m, ro⟩) (evVarL k1) (k := 63) (by decide) (by omega)
+        (by omega)) (by omega)) (eShl (EvE.const (u64v 897)) (k := 52) (by decide) (by decide)
+        (by decide)) (by omega) (by decide)
+      rw [or_mul_pow_add s (897 * 2 ^ 52) 63 (by decide)] at hb
+      exact eCast hb (by omega)
+    exact ⟨l4, pre (ExS.seq_ret (xGuardT hge hbig hret))⟩
+  · rw [if_neg hbig]
+    have g1 : ExS Gen.prog ⟨l4, m, ro⟩ f32SubMinIte .normal ⟨l4, m, ro⟩ := xGuardF hge hbig
+    have hz := eEq (st := ⟨l4, m, ro⟩) (evVarL k5) eZero (by omega) (by decide)
+    by_cases hR0 : R = 0
+    · rw [if_pos hR0]
+      exact ⟨l4, pre (ExS.seq g1 (ExS.seq_ret (ExS.ite (bc := true) (gcond hz hR0)
+        (truthy_boolVal true) (f32_zeroRet hs k1))))⟩
+    · rw [if_neg hR0]
+      have g2 : ExS Gen.prog ⟨l4, m, ro⟩ f32SubZeroIte .normal ⟨l4, m, ro⟩ := xGuardF hz hR0
+      obtain ⟨j, hj, hlo, hhi, hmin⟩ := exists_top_bit 23 R (by omega) (by omega)
+      let l6 := (l4.upd 8 (u64v R)).upd 10 (.int IntTy.i32 897)
+      have y1 : ExS Gen.prog ⟨l4, m, ro⟩ (.set 8 (.var 5)) .normal ⟨l4.upd 8 (u64v R), m, ro⟩ :=
+        ExS.set (evVarL k5)
+      have y2 : ExS Gen.prog ⟨l4.upd 8 (u64v R), m, ro⟩ (.set 10 (f32E 897)) .normal ⟨l6, m, ro⟩ :=
+        ExS.set (EvE.const _)
+      obtain ⟨l7, hloop, n8, n10⟩ := f32_loop_exs ro m j R 897 l6 (by omega) hj
+        (by simp [l6, Locals.upd]) (by simp [l6, Locals.upd]) (by omega) (by decide) hlo hhi hmin
+        (by omega) hlo (by omega)
+      have n1 : l7 1 = some (u64v s) := by
+        have := ExS.frame 1 (by decide) hloop
+        exact this.trans (by simp [l6, Locals.upd, k1])
+      rw [normSubF32Aux_eq_of_shift 23 897 R j hj hlo hhi hmin]
+      generalize hT : R * 2 ^ j = T at n8 hlo hhi ⊢
+      have hm23 : T % 2 ^ 23 < 2 ^ 23 := Nat.mod_lt _ (by decide)
+      have e1 := eShl (st := ⟨l7, m, ro⟩) (evVarL n1) (k := 63) (by decide) (by omega) (by omega)
+      have e2 := eShl (st := ⟨l7, m, ro⟩) (EvE.cast (evVarL n10)
+        (evalCast_u64_i32_small (897 - j) (by omega))) (k := 52) (by decide) (by omega) (by omega)
+      have e3 := eShl (st := ⟨l7, m, ro⟩) (k := 29) (eMask (k := 23) (eCast (evVarL n8) (by omega))
+        (EvE.const (u64v (2 ^ 23 - 1))) (by decide) (by omega)) (by decide) (by omega) (by omega)
+      have hp := or_pack_f32 s (897 - j) (T % 2 ^ 23) hs (by omega) hm23
+      have ha1 : s * 2 ^ 63 ||| (897 - j) * 2 ^ 52 = s * 2 ^ 63 + (897 - j) * 2 ^ 52 :=
+        or_mul_pow_add s _ 63 (by omega)
+      have e := eCast (eBor (eCast (eBor e1 e2 (by omega) (by omega)) (by rw [ha1]; omega)) e3
+        (by rw [ha1]; omega) (by omega)) (by rw [hp]; omega)
+      rw [hp] at e
+      exact ⟨l7, pre (ExS.seq g1 (ExS.seq g2 (ExS.seq y1 (ExS.seq y2 (ExS.seq hloop
+        (ExS.ret e))))))⟩
+
+/-! ## The whole function -/
+
+private theorem bitMag_norm {z : Nat} (h : bitExp z ≠ 0) :
+    bitMag z = ((2 ^ 52 + bitMant z : Nat) : Rat) * pow2 ((bitExp z : Int) - 1075) := by
+  unfold bitMag; rw [if_neg h, rat_natCast_add]
+
+private theorem f32_zero_spec {z : Nat} (hz : z < 2 ^ 64) (h : bitExp z < 873) :
+    Binary64.toBits (castF64ToF32 (Binary64.ofBits z)) = bitSign z * 2 ^ 63 := by
+  obtain ⟨hs2, _, hm, _⟩ := bits_decomp z hz
+  have h0 : roundAbsBinary32Bits (bitMag z) = 0 := by
+    by_cases he : bitExp z = 0
+    · apply roundAbsBinary32Bits_zero_of_lt
+      · unfold bitMag; rw [if_pos he]
+        exact Rat.mul_nonneg (rat_natCast_nonneg _) (Rat.le_of_lt (pow2_pos _))
+      · unfold bitMag; rw [if_pos he]
+        have h1 : (bitMant z : Rat) * pow2 (-1074) < ((2 ^ 52 : Nat) : Rat) * pow2 (-1074) := by
+          refine Rat.mul_lt_mul_of_pos_right ?_ (pow2_pos _)
+          exact rat_natCast_lt hm
+        refine rat_lt_le_trans h1 ?_
+        have h2 := (rat_scale_bounds (M := 2 ^ 52) (e := -1022) (by decide) (by decide)).2
+        rw [show (-1022 : Int) - 52 = -1074 by decide] at h2
+        exact Rat.le_of_lt (rat_lt_le_trans h2 (pow2_mono (by decide)))
+    · rw [bitMag_norm he]
+      apply roundAbsBinary32Bits_zero_of_lt
+      · exact Rat.mul_nonneg (rat_natCast_nonneg _) (Rat.le_of_lt (pow2_pos _))
+      · have h2 := (rat_scale_bounds (M := 2 ^ 52 + bitMant z) (e := (bitExp z : Int) - 1023)
+          (by omega) (by omega)).2
+        rw [show (bitExp z : Int) - 1023 - 52 = (bitExp z : Int) - 1075 by omega] at h2
+        exact rat_lt_le_trans h2 (pow2_mono (by omega))
+  rw [toBits_castF64ToF32 z hz, h0, Nat.zero_add]
+  exact f32WidenBits_zero _ hs2
+
+private theorem f32_sub_spec {z : Nat} (hz : z < 2 ^ 64) (h1 : 873 ≤ bitExp z)
+    (h2 : bitExp z < 897) :
+    Binary64.toBits (castF64ToF32 (Binary64.ofBits z)) =
+      subVal (bitSign z) (rndShift (2 ^ 52 + bitMant z) (926 - bitExp z)) := by
+  obtain ⟨hs2, _, hm, _⟩ := bits_decomp z hz
+  have h := roundAbs_subnormal_spec (2 ^ 52 + bitMant z) (926 - bitExp z) (by omega) (by omega)
+    (by omega) (by omega)
+  rw [show -(((926 - bitExp z : Nat) : Int) + 149) = (bitExp z : Int) - 1075 by omega] at h
+  rw [toBits_castF64ToF32 z hz, bitMag_norm (by omega), h, f32WidenBits_subSpecBits _ _ _ hs2]
+  rfl
+
+private theorem f32_norm_spec {z : Nat} (hz : z < 2 ^ 64) (h1 : 897 ≤ bitExp z)
+    (h2 : bitExp z < 2047) :
+    Binary64.toBits (castF64ToF32 (Binary64.ofBits z)) =
+      (if rndShift (2 ^ 52 + bitMant z) 29 = 2 ^ 24 then
+        normVal (bitSign z) (2 ^ 23) (bitExp z - 896 + 1)
+       else normVal (bitSign z) (rndShift (2 ^ 52 + bitMant z) 29) (bitExp z - 896)) := by
+  obtain ⟨hs2, _, hm, _⟩ := bits_decomp z hz
+  have h := roundAbs_normal_spec (2 ^ 52 + bitMant z) (bitExp z) (by omega) (by omega) h1 h2
+  rw [toBits_castF64ToF32 z hz, bitMag_norm (by omega), h,
+    f32WidenBits_normSpecBits _ _ _ hs2 (by omega)]
+  unfold normVal
+  rw [Nat.mod_self, Nat.zero_mul,
+    Nat.add_zero (bitSign z * 2 ^ 63 + (bitExp z - 896 + 1 + 896) * 2 ^ 52)]
+
+private theorem f32_cast_i32_u64 {n : Nat} (h : n < 2147483648) :
+    evalCast IntTy.i32 (u64v n) = .ok (i32v (n : Int)) := by
+  rw [← i32v_nat n h]
+  simp [evalCast, IntTy.u64, IntTy.i32, IntTy.modulus, Nat.mod_eq_of_lt (show n < 4294967296 by omega)]
+
+private theorem eNegE {st : State} (k : Nat) (h : k < 2147483648) :
+    EvE Gen.prog st (.un .neg ⟨32, true⟩ (f32E k)) (i32v (-(k : Int))) :=
+  EvE.un (eE k h) (f32_i32_neg (by omega) (by omega))
+
+/-- **`tg3json__f64_to_f32_widen_bits`** computes C's `(double)(float)x` on bit
+    patterns: for every finite binary64 the result is the bit pattern of
+    `Json.castF64ToF32` (nearest-even binary32, overflow to infinity). -/
+theorem f64_to_f32_widen_bits_correct (lc : Locals) (m : Mem) (ro : Bool) (z : Nat)
+    (h0 : lc 0 = some (.int IntTy.u64 z)) (hz : z < 2 ^ 64)
+    (hfin : (z / 2 ^ 52) % 2048 ≠ 2047) :
+    ∃ l', ExS Gen.prog ⟨lc, m, ro⟩ Gen.tg3json__f64_to_f32_widen_bits.body
+      (.ret (some (.int IntTy.u64 (Binary64.toBits (castF64ToF32 (Binary64.ofBits z))))))
+      ⟨l', m, ro⟩ := by
+  obtain ⟨hs2, he2, hm, _⟩ := bits_decomp z hz
+  rw [f32_body_eq]
+  have x1 : ExS Gen.prog ⟨lc, m, ro⟩ (.set 1 f32SignShr) .normal
+      ⟨lc.upd 1 (u64v (bitSign z)), m, ro⟩ := ExS.set (eShr (evVarL h0) (by decide) (by omega))
+  let l1 := lc.upd 1 (u64v (bitSign z))
+  have a0 : l1 0 = some (u64v z) := by simp [l1, Locals.upd, h0]
+  have x2 : ExS Gen.prog ⟨l1, m, ro⟩ (.set 2 f32ExpExpr) .normal
+      ⟨l1.upd 2 (u64v (bitExp z)), m, ro⟩ :=
+    ExS.set (eCast (eMask (k := 11) (eCast (eShr (evVarL a0) (by decide) (by omega)) (by omega))
+      (EvE.const (u64v (2 ^ 11 - 1))) (by decide) (by omega)) (by omega))
+  let l2 := l1.upd 2 (u64v (bitExp z))
+  have b0 : l2 0 = some (u64v z) := by simp [l2, Locals.upd, a0]
+  have x3 : ExS Gen.prog ⟨l2, m, ro⟩ (.set 3 f32MantExpr) .normal
+      ⟨l2.upd 3 (u64v (bitMant z)), m, ro⟩ :=
+    ExS.set (eCast (eMask (k := 52) (eCast (evVarL b0) (by omega))
+      (EvE.const (u64v (2 ^ 52 - 1))) (by decide) (by omega)) (by omega))
+  let l3 := l2.upd 3 (u64v (bitMant z))
+  have c1 : l3 1 = some (u64v (bitSign z)) := by simp [l3, l2, l1, Locals.upd]
+  have c2 : l3 2 = some (u64v (bitExp z)) := by simp [l3, l2, Locals.upd]
+  have c3 : l3 3 = some (u64v (bitMant z)) := by simp [l3, Locals.upd]
+  have g1 : ExS Gen.prog ⟨l3, m, ro⟩ (.ite f32ExpEq2047 (.ret (some (.var 0))) .skip) .normal
+      ⟨l3, m, ro⟩ :=
+    xGuardF (eEq (eCast (evVarL c2) (by omega)) (EvE.const (u64v 2047)) (by omega) (by decide)) hfin
+  have hz0 := eEq (evVarL (m := m) (rr := ro) c2) eZero (by omega) (by decide)
+  by_cases he0 : bitExp z = 0
+  · rw [f32_zero_spec hz (by omega)]
+    exact ⟨l3, ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq g1 (ExS.seq_ret
+      (ExS.ite (bc := true) (gcond hz0 he0) (truthy_boolVal true) (f32_zeroRet hs2 c1))))))⟩
+  have g2 : ExS Gen.prog ⟨l3, m, ro⟩ (.ite f32ExpEq0 f32ZeroRet .skip) .normal ⟨l3, m, ro⟩ :=
+    xGuardF hz0 he0
+  let l4 := l3.upd 10 (i32v ((bitExp z : Int) - 1023))
+  have x4 : ExS Gen.prog ⟨l3, m, ro⟩ f32SetE .normal ⟨l4, m, ro⟩ :=
+    ExS.set (EvE.bin (EvE.cast (evVarL c2) (f32_cast_i32_u64 (by omega))) (eE 1023 (by decide))
+      ((f32_i32_bin (op := .sub) (x := (bitExp z : Int)) (y := ((1023 : Nat) : Int)) (by omega) (by omega)
+        (by omega) (by omega)).2.1 (by omega) (by omega)))
+  have d3 : l4 3 = some (u64v (bitMant z)) := by simp [l4, Locals.upd, c3]
+  let l5 := l4.upd 4 (u64v (2 ^ 52 + bitMant z))
+  have x5 : ExS Gen.prog ⟨l4, m, ro⟩ f32SetM .normal ⟨l5, m, ro⟩ := by
+    have hb := eBor (EvE.const (u64v (1 * 2 ^ 52))) (eCast (evVarL (m := m) (rr := ro) d3) (by omega))
+      (by decide) (by omega)
+    rw [or_mul_pow_add 1 (bitMant z) 52 hm, Nat.one_mul] at hb
+    exact ExS.set (eCast hb (by omega))
+  have e1 : l5 1 = some (u64v (bitSign z)) := by simp [l5, l4, Locals.upd, c1]
+  have e4 : l5 4 = some (u64v (2 ^ 52 + bitMant z)) := by simp [l5, Locals.upd]
+  have e10 : l5 10 = some (i32v ((bitExp z : Int) - 1023)) := by simp [l5, l4, Locals.upd]
+  have hlt : ∀ k : Nat, k < 2147483648 → EvE Gen.prog ⟨l5, m, ro⟩
+      (.bin .lt (some ⟨32, true⟩) (.var 10) (.un .neg ⟨32, true⟩ (f32E k)))
+      (boolVal (decide ((bitExp z : Int) - 1023 < -(k : Int)))) := fun k hk =>
+    EvE.bin (evVarL e10) (eNegE k hk) (f32_i32_bin (op := .lt) (by omega) (by omega) (by omega)
+      (by omega)).2.2.1
+  have h150 := hlt 150 (by decide)
+  have h126 := hlt 126 (by decide)
+  have pre : ∀ {r : Outcome} {l' : Locals}, ExS Gen.prog ⟨l5, m, ro⟩
+      (.seq (.ite f32ELt150 f32ZeroRet .skip) (.seq (.ite f32ELt126 f32SubBody .skip) f32NormBody))
+      r ⟨l', m, ro⟩ → ExS Gen.prog ⟨lc, m, ro⟩ f32Body r ⟨l', m, ro⟩ := fun h =>
+    ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq g1 (ExS.seq g2 (ExS.seq x4 (ExS.seq x5 h))))))
+  by_cases hA : bitExp z < 873
+  · rw [f32_zero_spec hz hA]
+    exact ⟨l5, pre (ExS.seq_ret (ExS.ite (bc := true) (gcond h150 (by omega)) (truthy_boolVal true)
+      (f32_zeroRet hs2 e1)))⟩
+  have g3 : ExS Gen.prog ⟨l5, m, ro⟩ (.ite f32ELt150 f32ZeroRet .skip) .normal ⟨l5, m, ro⟩ :=
+    xGuardF h150 (by omega)
+  by_cases hB : bitExp z < 897
+  · rw [f32_sub_spec hz (by omega) hB]
+    obtain ⟨l', hx⟩ := f32_sub_exs (lc := l5) (m := m) (ro := ro) (M := 2 ^ 52 + bitMant z)
+      (k := 926 - bitExp z) hs2 (by omega) (by omega) (by omega) (by omega) e1 e4
+      (by rw [e10, show (bitExp z : Int) - 1023 = -((926 - bitExp z : Nat) : Int) - 97 by omega])
+    exact ⟨l', pre (ExS.seq g3 (ExS.seq_ret (ExS.ite (bc := true) (gcond h126 (by omega))
+      (truthy_boolVal true) hx)))⟩
+  · rw [f32_norm_spec hz (by omega) (by omega)]
+    obtain ⟨l', hx⟩ := f32_norm_exs (lc := l5) (m := m) (ro := ro) (M := 2 ^ 52 + bitMant z)
+      (f := bitExp z - 896) hs2 (by omega) (by omega) (by omega) e1 e4
+      (by rw [e10, show (bitExp z : Int) - 1023 = ((bitExp z - 896 : Nat) : Int) - 127 by omega])
+    exact ⟨l', pre (ExS.seq g3 (ExS.seq (xGuardF h126 (by omega)) hx))⟩
+
+/-! ## Interface used by `tg3json__parse_number` -/
+
+theorem ofBits_b64Bits {x : Binary64} (hx : x.Finite) : Binary64.ofBits (b64Bits x) = x := by
+  obtain ⟨s, e, mt⟩ := x
+  obtain ⟨he, hm⟩ := hx
+  simp only at he hm
+  unfold Binary64.ofBits b64Bits
+  cases s
+  · simp only [Bool.false_eq_true, if_false]
+    refine congr (congr (congrArg _ ?_) ?_) ?_
+    · simp; omega
+    · omega
+    · omega
+  · simp only [if_true]
+    refine congr (congr (congrArg _ ?_) ?_) ?_
+    · simp; omega
+    · omega
+    · omega
+
+theorem b64Bits_castF64ToF32_lt {x : Binary64} (hx : x.Finite) :
+    b64Bits (castF64ToF32 x) < 18446744073709551616 := by
+  have h := toBits_castF64ToF32 (b64Bits x) (b64Bits_lt hx)
+  rw [ofBits_b64Bits hx] at h
+  change Binary64.toBits _ < _
+  rw [h]; exact f32WidenBits_lt _
+
+theorem b64Bits_castF64ToF32_zero (s : Bool) :
+    b64Bits (castF64ToF32 ⟨s, 0, 0⟩) = b64Bits ⟨s, 0, 0⟩ := by
+  have hx : (⟨s, 0, 0⟩ : Binary64).Finite := ⟨Nat.zero_lt_succ _, Nat.two_pow_pos _⟩
+  have h := f32_zero_spec (z := b64Bits ⟨s, 0, 0⟩) (b64Bits_lt hx) (by cases s <;> decide)
+  rw [ofBits_b64Bits hx] at h
+  change Binary64.toBits _ = _
+  rw [h]; cases s <;> decide
+
+/-- The call `tg3json__f64_to_f32_widen_bits(bits)` as an expression. -/
+theorem f64_to_f32_ev {lc : Locals} {m : Mem} {ro : Bool} {e : Expr} {x : Binary64}
+    (hx : x.Finite) (he : EvE Gen.prog ⟨lc, m, ro⟩ e (.int IntTy.u64 (b64Bits x))) :
+    EvE Gen.prog ⟨lc, m, ro⟩ (.call 101 [e])
+      (.int IntTy.u64 (b64Bits (castF64ToF32 x))) := by
+  have hfin : (b64Bits x / 2 ^ 52) % 2048 ≠ 2047 := by
+    have h := congrArg Binary64.exp (ofBits_b64Bits hx)
+    change (b64Bits x / 2 ^ 52) % 2048 = x.exp at h
+    rw [h]; have := hx.1; omega
+  obtain ⟨l', h⟩ := f64_to_f32_widen_bits_correct
+    (frameLocals Gen.tg3json__f64_to_f32_widen_bits.params [.int IntTy.u64 (b64Bits x)]) m true
+    (b64Bits x) rfl (b64Bits_lt hx) hfin
+  rw [ofBits_b64Bits hx] at h
+  exact EvE.call (EvArgs.cons he EvArgs.nil) rfl rfl h
+
 end GlTF.C.Proofs
-
-
-
-
-
-
-
-
-
-
-

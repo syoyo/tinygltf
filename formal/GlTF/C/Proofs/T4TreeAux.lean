@@ -10,6 +10,7 @@
   exactly (including store types and return values).
 -/
 import GlTF.C.Proofs.T4TreeCtx
+import GlTF.C.Proofs.T4ValueFree
 
 namespace GlTF.C.Proofs
 open GlTF GlTF.C GlTF.Json
@@ -892,5 +893,208 @@ theorem gp_upd_step (lc : Locals) (m : Mem) (pp : Nat) (V : PV) (delta : Nat)
         (ExS.ite (bc := false) hCf (truthy_boolVal false) ExS.skip)
     rw [← hmem]
     exact hskip
+
+/-- One allocation step: either it fails and memory is unchanged, or a fresh
+    zero-filled block appears and only the allocator metadata also changes. -/
+theorem allocStep_cases {m : Mem} (hAI : AllocInv m) (size : Nat) :
+    allocStep m size = .ok (none, m) ∨
+    ∃ nx m1, allocStep m size = .ok (some nx, m1) ∧ nx < 4294967295 ∧
+      nx ≠ allocMetaBlockId ∧ m nx = none ∧ m1 nx = some (List.replicate size 0) ∧
+      (∀ x, x ≠ nx → x ≠ allocMetaBlockId → m1 x = m x) ∧ AllocInv m1 := by
+  obtain ⟨nx, rm, hal, hnxle, hfr⟩ := hAI
+  have hstep := allocStep_meta (size := size) hal hfr
+  by_cases hf : size > rm ∨ 4294967295 ≤ nx
+  · rw [if_pos hf] at hstep; exact Or.inl hstep
+  · rw [if_neg hf] at hstep
+    have hnxM : nx ≠ allocMetaBlockId := by simp [allocMetaBlockId]; omega
+    have hrm := (readAllocMeta_lt hal).2
+    have ho : ∀ x, x ≠ nx → x ≠ allocMetaBlockId →
+        ((writeAllocMeta m (nx + 1) (rm - size)).upd nx (List.replicate size 0)) x = m x := by
+      intro x hx hxM
+      simp only [Mem.upd, if_neg hx, writeAllocMeta, if_neg hxM]
+    refine Or.inr ⟨nx, _, hstep, by omega, hnxM, hfr nx (Nat.le_refl _) hnxM,
+      by simp [Mem.upd], ho, nx + 1, rm - size, ?_, by omega, ?_⟩
+    · rw [readAllocMeta_upd hnxM, readAllocMeta_write (by omega) (by omega)]
+    · intro k hk hkM
+      rw [ho k (by omega) hkM]; exact hfr k (by omega) hkM
+
+theorem gp_delta_ev {s : State} {old new : Nat} (h2 : s.locals 2 = some (.int IntTy.u64 old))
+    (h3 : s.locals 3 = some (.int IntTy.u64 new)) (ho : old < 18446744073709551616)
+    (hn : new < 18446744073709551616) :
+    EvE Gen.prog s gpDelta (.int IntTy.u64 (if new > old then new - old else 0)) := by
+  have hc := aevGtU64 (EvE.var h3) (EvE.var h2) hn ho
+  by_cases h : new > old
+  · rw [if_pos h]
+    refine EvE.cond (bc := true) (gcond hc h) (truthy_boolVal true) ?_
+    have hs := EvE.bin (p := Gen.prog) (EvE.var h3) (EvE.var h2) (evalBin_sub_u64 new old hn ho)
+    rw [if_pos (by omega)] at hs
+    exact hs
+  · rw [if_neg h]
+    exact EvE.cond (bc := false) (gcond' hc h) (truthy_boolVal false) (evConstCastU64Zero s)
+
+/-- The limit checks: either both pass, or NULL is returned. -/
+theorem gp_guard_step {lc : Locals} {m : Mem} {pp : Nat} {V : PV} {new delta : Nat}
+    (h0 : lc 0 = some (.ptr pp 0)) (h3 : lc 3 = some (.int IntTy.u64 new))
+    (h5 : lc 5 = some (.int IntTy.u64 delta)) (hm : m pp = some V.enc) (hW : V.WF)
+    (hn : new < 18446744073709551616) (hd : delta < 18446744073709551616) :
+    ExS Gen.prog ⟨lc, m, false⟩ gpGuard (.ret (some .null)) ⟨lc, m, false⟩ ∨
+    ExS Gen.prog ⟨lc, m, false⟩ gpGuard .normal ⟨lc, m, false⟩ := by
+  have wbud : V.bud < 18446744073709551616 := hW.2.2.2.2.1
+  have wmaxs : V.maxs < 18446744073709551616 := hW.2.2.2.2.2.1
+  have walloc : V.alloc < 18446744073709551616 := hW.2.2.2.2.2.2.2.1
+  have v3 := EvE.var (p := Gen.prog) (s := ⟨lc, m, false⟩) (i := 3) h3
+  have v5 := EvE.var (p := Gen.prog) (s := ⟨lc, m, false⟩) (i := 5) h5
+  have hmaxL := evLoadU64Field0 (rr := false) (o := 40) h0 hm (PV.fld_maxs hW)
+  have hbudL := evLoadU64Field0 (rr := false) (o := 32) h0 hm (PV.fld_bud hW)
+  have halL := evLoadU64Field0 (rr := false) (o := 56) h0 hm (PV.fld_alloc hW)
+  have hcmax := evLandU64 hmaxL (aevGtU64 v3 hmaxL hn wmaxs)
+  have hsub := EvE.bin hbudL v5 (evalBin_sub_u64 V.bud delta wbud hd)
+  have hsublt : (if delta ≤ V.bud then V.bud - delta
+      else V.bud + 18446744073709551616 - delta) < 18446744073709551616 := by
+    split <;> omega
+  have hcbud := EvE.land_bool
+    (evLandU64 hbudL (aevGtU64 v5 (evConstCastU64Zero ⟨lc, m, false⟩) hd (by decide)))
+    (EvE.lor_bool (aevGtU64 v5 hbudL hd wbud) (aevGtU64 halL hsub walloc hsublt))
+  have v0 := EvE.var (p := Gen.prog) (s := ⟨lc, m, false⟩) (i := 0) h0
+  have retN : ExS Gen.prog ⟨lc, m, false⟩ (.ret (some (.const .null))) (.ret (some .null))
+      ⟨lc, m, false⟩ := ExS.ret (EvE.const _)
+  have key : ∀ (c1 c2 : Bool), EvE Gen.prog ⟨lc, m, false⟩ gpCmax (boolVal c1) →
+      EvE Gen.prog ⟨lc, m, false⟩ gpCbud (boolVal c2) →
+      ExS Gen.prog ⟨lc, m, false⟩ gpGuard (.ret (some .null)) ⟨lc, m, false⟩ ∨
+      ExS Gen.prog ⟨lc, m, false⟩ gpGuard .normal ⟨lc, m, false⟩ := by
+    intro c1 c2 e1 e2
+    cases c1 with
+    | true =>
+      exact Or.inl (ExS.ite (bc := true) v0 rfl
+        (ExS.seq_ret (ExS.ite (bc := true) e1 (truthy_boolVal true) retN)))
+    | false =>
+      have g1 : ExS Gen.prog ⟨lc, m, false⟩ gpGmax .normal ⟨lc, m, false⟩ :=
+        ExS.ite (bc := false) e1 (truthy_boolVal false) ExS.skip
+      cases c2 with
+      | true =>
+        exact Or.inl (ExS.ite (bc := true) v0 rfl
+          (ExS.seq g1 (ExS.ite (bc := true) e2 (truthy_boolVal true) retN)))
+      | false =>
+        exact Or.inr (ExS.ite (bc := true) v0 rfl
+          (ExS.seq g1 (ExS.ite (bc := false) e2 (truthy_boolVal false) ExS.skip)))
+  exact key _ _ hcmax hcbud
+
+/-- **`tg3json__grow_parser`**: `realloc` built from alloc, copy and free,
+    under the parser's limits. `old_ptr` is null or a whole live block of
+    `old_bytes` bytes. -/
+theorem grow_parser_correct (lc : Locals) (m : Mem) (pp : Nat) (V : PV) (old_ptr : Val)
+    (old new : Nat)
+    (h0 : lc 0 = some (.ptr pp 0)) (h1 : lc 1 = some old_ptr)
+    (h2 : lc 2 = some (.int IntTy.u64 old)) (h3 : lc 3 = some (.int IntTy.u64 new))
+    (hn : new < 18446744073709551616) (hle : old ≤ new)
+    (hold : (old_ptr = .null ∧ old = 0) ∨
+      ∃ ob oblk, old_ptr = .ptr ob 0 ∧ m ob = some oblk ∧ oblk.length = old ∧
+        ob ≠ pp ∧ ob ≠ allocMetaBlockId)
+    (hm : m pp = some V.enc) (hmeta : pp ≠ allocMetaBlockId)
+    (hAI : AllocInv m) (hW : V.WF) :
+    ∃ lc' m' V' res,
+      ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__grow_parser.body (.ret (some res))
+        ⟨lc', m', false⟩ ∧ GrowParserPost m m' pp V V' old_ptr old new res := by
+  have ho : old < 18446744073709551616 := by omega
+  generalize hdel : (if new > old then new - old else 0) = delta
+  have hdlt : delta < 18446744073709551616 := by rw [← hdel]; split <;> omega
+  let l5 : Locals := lc.upd 5 (.int IntTy.u64 delta)
+  have hset : ExS Gen.prog ⟨lc, m, false⟩ (.set 5 gpDelta) .normal ⟨l5, m, false⟩ := by
+    have := gp_delta_ev (s := ⟨lc, m, false⟩) h2 h3 ho hn
+    rw [hdel] at this; exact ExS.set this
+  have k0 : l5 0 = some (.ptr pp 0) := by simp [l5, Locals.upd, h0]
+  have k3 : l5 3 = some (.int IntTy.u64 new) := by simp [l5, Locals.upd, h3]
+  have k5 : l5 5 = some (.int IntTy.u64 delta) := by simp [l5, Locals.upd]
+  have failP : GrowParserPost m m pp V V old_ptr old new .null :=
+    Or.inl ⟨rfl, rfl, rfl, hm, hAI⟩
+  rw [grow_parser_body_eq]
+  rcases gp_guard_step k0 k3 k5 hm hW hn hdlt with hg | hg
+  · exact ⟨l5, m, V, .null, ExS.seq hset (ExS.seq_ret hg), failP⟩
+  rcases allocStep_cases hAI new with hst | ⟨nx, m1, hst, hnx, hnxM, hmnx, hm1nx, hm1o, hAI1⟩
+  · have ha : ExS Gen.prog ⟨l5, m, false⟩ gpAlloc .normal ⟨l5.upd 4 .null, m, false⟩ :=
+      exs_alloc_dst (d := 4) (EvE.var (s := ⟨l5, m, false⟩) (i := 3) k3) hst
+    have hnl : ExS Gen.prog ⟨l5.upd 4 .null, m, false⟩ gpGnull (.ret (some .null))
+        ⟨l5.upd 4 .null, m, false⟩ :=
+      ExS.ite (bc := true) (evLnotNull (EvE.var (by simp [Locals.upd]))) (truthy_boolVal true)
+        (ExS.ret (EvE.const _))
+    exact ⟨_, m, V, .null, ExS.seq hset (ExS.seq hg (ExS.seq ha (ExS.seq_ret hnl))), failP⟩
+  have ha : ExS Gen.prog ⟨l5, m, false⟩ gpAlloc .normal ⟨l5.upd 4 (.ptr nx 0), m1, false⟩ :=
+    exs_alloc_dst (d := 4) (EvE.var (s := ⟨l5, m, false⟩) (i := 3) k3) hst
+  generalize hl4 : l5.upd 4 (.ptr nx 0) = l4 at ha
+  have j0 : l4 0 = some (.ptr pp 0) := by subst hl4; simp [Locals.upd, k0]
+  have j1 : l4 1 = some old_ptr := by subst hl4; simp [l5, Locals.upd, h1]
+  have j2 : l4 2 = some (.int IntTy.u64 old) := by subst hl4; simp [l5, Locals.upd, h2]
+  have j4 : l4 4 = some (.ptr nx 0) := by subst hl4; simp [Locals.upd]
+  have j5 : l4 5 = some (.int IntTy.u64 delta) := by subst hl4; simp [Locals.upd, k5]
+  have hnl : ExS Gen.prog ⟨l4, m1, false⟩ gpGnull .normal ⟨l4, m1, false⟩ :=
+    ExS.ite (bc := false) (evLnotPtr (EvE.var j4)) (truthy_boolVal false) ExS.skip
+  have hppnx : pp ≠ nx := by intro e; rw [e, hmnx] at hm; cases hm
+  have hm1pp : m1 pp = some V.enc := by rw [hm1o pp hppnx hmeta]; exact hm
+  have hgt : ∀ mm, EvE Gen.prog ⟨l4, mm, false⟩ (.bin .gt (some ⟨64, false⟩) (.var 2) gpZero64)
+      (boolVal (decide (old > 0))) := fun mm =>
+    aevGtU64 (EvE.var j2) (evConstCastU64Zero _) ho (by decide)
+  have hret : ∀ mm, ExS Gen.prog ⟨l4, mm, false⟩ gpRet (.ret (some (.ptr nx 0))) ⟨l4, mm, false⟩ :=
+    fun mm => ExS.ret (EvE.var j4)
+  rcases hold with ⟨hnull, hold0⟩ | ⟨ob, oblk, hop, hmob, hobl, hobpp, hobM⟩
+  · subst hnull; subst hold0
+    have hC : ExS Gen.prog ⟨l4, m1, false⟩ gpCopy .normal ⟨l4, m1, false⟩ :=
+      ExS.ite (bc := false) (vc := boolVal false) (EvE.land_false (EvE.var j1) rfl)
+        (truthy_boolVal false) ExS.skip
+    have hF : ExS Gen.prog ⟨l4, m1, false⟩ gpFree .normal ⟨l4, m1, false⟩ :=
+      ExS.ite (bc := false) (EvE.var j1) rfl ExS.skip
+    have hU := gp_upd_step l4 m1 pp V delta j0 j5 hm1pp hW hdlt
+    refine ⟨l4, _, { V with alloc := (V.alloc + delta) % 18446744073709551616 }, _, ExS.seq hset (ExS.seq hg (ExS.seq ha (ExS.seq hnl (ExS.seq hC
+      (ExS.seq hF (ExS.seq hU (hret _))))))), Or.inr ⟨nx, List.replicate new 0, rfl, hnx,
+      hppnx.symm, hnxM, hmnx, ?_, by simp, fun _ => rfl, ?_, by simp [Mem.upd], ?_, ?_, ?_⟩⟩
+    · simp [Mem.upd, hppnx.symm, hm1nx]
+    · intro ob oblk h; cases h
+    · simp only [hdel]
+    · exact sbA_AI_upd hAI1 (by simp [hm1pp]) hmeta
+    · intro x hx hxn _ hxM
+      simp only [Mem.upd, if_neg hx]; exact hm1o x hxn hxM
+  · subst hop
+    have hobnx : ob ≠ nx := by intro e; rw [e, hmnx] at hmob; cases hmob
+    have hm1ob : m1 ob = some oblk := by rw [hm1o ob hobnx hobM]; exact hmob
+    generalize hnb : oblk ++ List.replicate (new - old) 0 = nb
+    have hnbl : nb.length = new := by subst hnb; simp; omega
+    have hC : ExS Gen.prog ⟨l4, m1, false⟩ gpCopy .normal ⟨l4, m1.upd nx nb, false⟩ := by
+      have hcond := EvE.land_true (EvE.var (p := Gen.prog) (s := ⟨l4, m1, false⟩) j1) rfl (hgt m1)
+        (truthy_boolVal _)
+      by_cases hpos : old > 0
+      · refine ExS.ite (bc := true) (gcond hcond hpos) (truthy_boolVal true) ?_
+        refine ExS.memcpy (EvE.var j4) (EvE.var j1) (EvE.var j2) rfl ?_
+        have hrd : readBytes m1 ob 0 old = .ok oblk := by
+          simp only [readBytes, hm1ob]; rw [if_pos (by omega)]; simp [← hobl]
+        have hsp : splice (List.replicate new 0) 0 oblk = nb := by
+          subst hnb; simp [splice, List.drop_replicate, hobl]
+        simp only [memcpyMem, hobnx.symm, false_and, if_false, hrd]
+        rw [writeBytes_eq m1 nx 0 _ hm1nx oblk (by simp; omega), hsp]
+      · have hob0 : oblk = [] := by apply List.eq_nil_of_length_eq_zero; omega
+        have : m1.upd nx nb = m1 := by
+          apply Mem.upd_same_val; rw [hm1nx, ← hnb, hob0]; simp; omega
+        rw [this]
+        exact ExS.ite (bc := false) (gcond' hcond hpos) (truthy_boolVal false) ExS.skip
+    have hm2ob : (m1.upd nx nb) ob = some oblk := by simp [Mem.upd, hobnx, hm1ob]
+    have hF : ExS Gen.prog ⟨l4, m1.upd nx nb, false⟩ gpFree .normal
+        ⟨l4, (m1.upd nx nb).erase ob, false⟩ :=
+      ExS.ite (bc := true) (EvE.var j1) rfl
+        (ExS.free (EvE.var j1) (EvE.var j2) rfl hobM hm2ob hobl)
+    have hm3pp : ((m1.upd nx nb).erase ob) pp = some V.enc := by
+      simp [Mem.erase, Mem.upd, Ne.symm hobpp, hppnx, hm1pp]
+    have hU := gp_upd_step l4 _ pp V delta j0 j5 hm3pp hW hdlt
+    refine ⟨l4, _, { V with alloc := (V.alloc + delta) % 18446744073709551616 }, _, ExS.seq hset (ExS.seq hg (ExS.seq ha (ExS.seq hnl (ExS.seq hC
+      (ExS.seq hF (ExS.seq hU (hret _))))))), Or.inr ⟨nx, nb, rfl, hnx,
+      hppnx.symm, hnxM, hmnx, ?_, hnbl, by simp, ?_, by simp [Mem.upd], ?_, ?_, ?_⟩⟩
+    · simp [Mem.upd, Mem.erase, hppnx.symm, hobnx.symm]
+    · intro ob' oblk' h hmo' _
+      injection h with h1 h2; subst h1
+      rw [hmob] at hmo'; injection hmo' with hmo'; subst hmo'
+      exact ⟨by simp [Mem.upd, Mem.erase, hobpp], hnb.symm⟩
+    · simp only [hdel]
+    · refine sbA_AI_upd (vfree_AllocInv_erase (sbA_AI_upd hAI1 (by simp [hm1nx]) hnxM) hobM)
+        (by simp [hm3pp]) hmeta
+    · intro x hx hxn hxo hxM
+      have hxob : x ≠ ob := by simpa [gpOldIds] using hxo
+      simp only [Mem.upd, Mem.erase, if_neg hx, if_neg hxob, if_neg hxn]; exact hm1o x hxn hxM
 
 end GlTF.C.Proofs

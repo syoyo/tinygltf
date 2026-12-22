@@ -48,6 +48,7 @@ import GlTF.C.Proofs.T4TreeBase
 import GlTF.C.Proofs.T4TreeCtx
 import GlTF.C.Proofs.T4TreeClaims
 import GlTF.C.Proofs.T4TreeAux
+import GlTF.C.Proofs.T4NumberSpan
 import GlTF.C.Proofs.T4Number
 import GlTF.C.Proofs.T4F32
 import GlTF.C.Proofs.T4ValueFree

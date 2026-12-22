@@ -1506,4 +1506,201 @@ theorem vfree_loop1_correct (N : Nat)
             exact vfree_AllocInv_erase hA2 hvmeta
           exact halloc2 hA3
 
+/-! ### `tg3json_value_free` -/
+
+/-- Common tail: once the dispatch has released `ids` and nothing else, the
+    final `init_value` call establishes `VFreePost`. -/
+theorem vfree_finish {lc lc1 : Locals} {m m1 : Mem} {b o : Nat} {blk : Block} {ids : List Nat}
+    (h0 : lc 0 = some (.ptr b o)) (hm : m b = some blk) (hmeta : b ≠ allocMetaBlockId)
+    (hlen : o + 24 ≤ blk.length) (hb : b ∉ ids)
+    (hdisp : ExS Gen.prog ⟨lc, m, false⟩ vfDispatch .normal ⟨lc1, m1, false⟩)
+    (h01 : lc1 0 = lc 0)
+    (herased : ∀ x ∈ ids, m1 x = none)
+    (hkeep : ∀ x, x ∉ ids → m1 x = m x)
+    (hrm : readAllocMeta m1 = readAllocMeta m)
+    (hA : AllocInv m → AllocInv m1) :
+    ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_value_free.body .normal
+      ⟨lc', m', false⟩ ∧ VFreePost m m' b o ids := by
+  have hm1 : m1 b = some blk := by rw [hkeep b hb]; exact hm
+  obtain ⟨m2, hinit, ⟨blk2, hm2, hlen2, hdrop2, hf2⟩, hk2, hr2, hA2⟩ :=
+    vfree_init_call lc1 m1 b o blk (h01.trans h0) hm1 hlen hmeta
+  have hchk : ExS Gen.prog ⟨lc, m, false⟩ vfNullCheck .normal ⟨lc, m, false⟩ :=
+    ExS.ite (bc := false) (vfree_evNotNullCond (rr := false) h0) (truthy_boolVal false) ExS.skip
+  refine ⟨lc1, m2, ExS.seq hchk (ExS.seq hdisp hinit), ?_, ⟨blk, blk2, hm, hm2, hlen2, hdrop2⟩,
+    ?_, ?_, hr2.trans hrm, fun h => hA2 (hA h)⟩
+  · exact ValAt.null hm2 hmeta (by omega) hf2
+  · intro x hx
+    rw [hk2 x (fun h => hb (h ▸ hx))]; exact herased x hx
+  · intro x hxb hx
+    rw [hk2 x hxb]; exact hkeep x hx
+
+/-- Dispatch for values that own nothing and are not string/array/object. -/
+theorem vfree_dispatch_leaf {lc : Locals} {m : Mem} {b o t : Nat} {blk : Block}
+    (h0 : lc 0 = some (.ptr b o)) (hm : m b = some blk) (hlen : o + 24 ≤ blk.length)
+    (hf : Fld32 blk o t) (h4 : t ≠ 4) (h5 : t ≠ 5) (h6 : t ≠ 6) :
+    ExS Gen.prog ⟨lc, m, false⟩ vfDispatch .normal ⟨lc, m, false⟩ := by
+  refine ExS.ite (bc := false) (vfree_evTypeEq_ne (rr := false) h0 hm hlen hf (by decide) (by decide) h4)
+    (truthy_boolVal false) ?_
+  refine ExS.ite (bc := false) (vfree_evTypeEq_ne (rr := false) h0 hm hlen hf (by decide) (by decide) h5)
+    (truthy_boolVal false) ?_
+  exact ExS.ite (bc := false) (vfree_evTypeEq_ne (rr := false) h0 hm hlen hf (by decide) (by decide) h6)
+    (truthy_boolVal false) ExS.skip
+
+theorem vfree_dispatch_string {lc : Locals} {m m1 : Mem} {b o : Nat} {blk : Block}
+    (h0 : lc 0 = some (.ptr b o)) (hm : m b = some blk) (hlen : o + 24 ≤ blk.length)
+    (hf : Fld32 blk o 4)
+    (hs : ExS Gen.prog ⟨lc, m, false⟩ (.freeAny vfItemsE) .normal ⟨lc, m1, false⟩) :
+    ExS Gen.prog ⟨lc, m, false⟩ vfDispatch .normal ⟨lc, m1, false⟩ :=
+  ExS.ite (bc := true) (vfree_evTypeEq_eq (rr := false) h0 hm hlen hf (by decide) (by decide) rfl)
+    (truthy_boolVal true) hs
+
+theorem vfree_dispatch_array {lc lc1 : Locals} {m m1 : Mem} {b o : Nat} {blk : Block}
+    (h0 : lc 0 = some (.ptr b o)) (hm : m b = some blk) (hlen : o + 24 ≤ blk.length)
+    (hf : Fld32 blk o 5)
+    (hs : ExS Gen.prog ⟨lc, m, false⟩ (.seq vfSetI0 (.seq vfLoop0 (.freeAny vfItemsE))) .normal
+      ⟨lc1, m1, false⟩) :
+    ExS Gen.prog ⟨lc, m, false⟩ vfDispatch .normal ⟨lc1, m1, false⟩ := by
+  refine ExS.ite (bc := false) (vfree_evTypeEq_ne (rr := false) h0 hm hlen hf (by decide) (by decide) (by decide))
+    (truthy_boolVal false) ?_
+  exact ExS.ite (bc := true) (vfree_evTypeEq_eq (rr := false) h0 hm hlen hf (by decide) (by decide) rfl)
+    (truthy_boolVal true) hs
+
+theorem vfree_dispatch_object {lc lc1 : Locals} {m m1 : Mem} {b o : Nat} {blk : Block}
+    (h0 : lc 0 = some (.ptr b o)) (hm : m b = some blk) (hlen : o + 24 ≤ blk.length)
+    (hf : Fld32 blk o 6)
+    (hs : ExS Gen.prog ⟨lc, m, false⟩ (.seq vfSetI0 (.seq vfLoop1 (.freeAny vfItemsE))) .normal
+      ⟨lc1, m1, false⟩) :
+    ExS Gen.prog ⟨lc, m, false⟩ vfDispatch .normal ⟨lc1, m1, false⟩ := by
+  refine ExS.ite (bc := false) (vfree_evTypeEq_ne (rr := false) h0 hm hlen hf (by decide) (by decide) (by decide))
+    (truthy_boolVal false) ?_
+  refine ExS.ite (bc := false) (vfree_evTypeEq_ne (rr := false) h0 hm hlen hf (by decide) (by decide) (by decide))
+    (truthy_boolVal false) ?_
+  exact ExS.ite (bc := true) (vfree_evTypeEq_eq (rr := false) h0 hm hlen hf (by decide) (by decide) rfl)
+    (truthy_boolVal true) hs
+
+/-- Memory facts after a container loop followed by freeing the items block. -/
+theorem vfree_container_mem {m m1 : Mem} {ab : Nat} {ids : List Nat}
+    (habmeta : ab ≠ allocMetaBlockId)
+    (he : ∀ x ∈ ids, m1 x = none) (hk : ∀ x, x ≠ ab → x ∉ ids → m1 x = m x)
+    (hr : readAllocMeta m1 = readAllocMeta m) (hA : AllocInv m → AllocInv m1) :
+    (∀ x ∈ ab :: ids, m1.erase ab x = none) ∧
+    (∀ x, x ∉ ab :: ids → m1.erase ab x = m x) ∧
+    readAllocMeta (m1.erase ab) = readAllocMeta m ∧
+    (AllocInv m → AllocInv (m1.erase ab)) := by
+  refine ⟨?_, ?_, ?_, fun h => vfree_AllocInv_erase (hA h) habmeta⟩
+  · intro x hx
+    by_cases hxab : x = ab
+    · simp [Mem.erase, hxab]
+    · simp only [Mem.erase, if_neg hxab]
+      exact he x ((List.mem_cons.mp hx).resolve_left hxab)
+  · intro x hx
+    have h : x ≠ ab ∧ x ∉ ids :=
+      ⟨fun e => hx (by simp [e]), fun h => hx (List.mem_cons_of_mem _ h)⟩
+    simp only [Mem.erase, if_neg h.1]
+    exact hk x h.1 h.2
+  · rw [← hr]; simp [readAllocMeta, Mem.erase, Ne.symm habmeta]
+
+theorem vfree_body_aux (N : Nat) :
+    ∀ (lc : Locals) (m : Mem) (b o : Nat) (v : Value) (ids : List Nat),
+      lc 0 = some (.ptr b o) → b ≠ allocMetaBlockId → ValW m b o v ids →
+      ids.length ≤ N →
+      ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_value_free.body .normal
+        ⟨lc', m', false⟩ ∧ VFreePost m m' b o ids := by
+  induction N using Nat.strongRecOn with
+  | ind N ih =>
+    intro lc m b o v ids h0 hmeta hv hN
+    have leaf : ∀ {blk : Block} {t : Nat}, m b = some blk → o + 24 ≤ blk.length →
+        Fld32 blk o t → t ≠ 4 → t ≠ 5 → t ≠ 6 →
+        ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_value_free.body .normal
+          ⟨lc', m', false⟩ ∧ VFreePost m m' b o [] := by
+      intro blk t hm hlen hf h4 h5 h6
+      exact vfree_finish h0 hm hmeta hlen (by simp)
+        (vfree_dispatch_leaf h0 hm hlen hf h4 h5 h6) rfl (by simp) (fun _ _ => rfl) rfl id
+    have h0u : (lc.upd 1 (.int IntTy.u64 0)) 0 = some (.ptr b o) := by
+      simpa [Locals.upd] using h0
+    have h1u : (lc.upd 1 (.int IntTy.u64 0)) 1 = some (.int IntTy.u64 0) := by simp
+    cases hv with
+    | null hm _ hlen hf => exact leaf hm hlen hf (by decide) (by decide) (by decide)
+    | bool hm _ hlen hf _ => exact leaf hm hlen hf (by decide) (by decide) (by decide)
+    | int hm _ hlen hf _ => exact leaf hm hlen hf (by decide) (by decide) (by decide)
+    | real hm _ hlen hf _ => exact leaf hm hlen hf (by decide) (by decide) (by decide)
+    | @string _ _ blk ss p _ hm _ hlen hf hp hl hstr hnd hb =>
+      cases hstr with
+      | nil =>
+        have hs := ExS.freeAny_null (vfree_evItems_null (rr := false) h0 hm hlen hp) rfl
+        exact vfree_finish h0 hm hmeta hlen (by simp)
+          (vfree_dispatch_string h0 hm hlen hf hs) rfl (by simp) (fun _ _ => rfl) rfl id
+      | @some sb sblk _ hsb hsbm hmsb _ _ =>
+        have hs := ExS.freeAny (vfree_evItems (rr := false) h0 hm hlen hp hsb) rfl hsbm hmsb
+        obtain ⟨he, hk, hr, hA⟩ := vfree_container_mem (m := m) (m1 := m) (ids := []) hsbm
+          (by simp) (fun _ _ _ => rfl) rfl id
+        exact vfree_finish h0 hm hmeta hlen hb
+          (vfree_dispatch_string h0 hm hlen hf hs) rfl he hk hr hA
+    | @array_nil _ _ blk hm _ hlen hf hp hl =>
+      have hloop := vfree_loop_break (body := vfLoop0Body) h0u h1u hm hlen hl rfl
+      have hfr := ExS.freeAny_null (vfree_evItems_null (rr := false) h0u hm hlen hp) rfl
+      exact vfree_finish h0 hm hmeta hlen (by simp)
+        (vfree_dispatch_array h0 hm hlen hf (ExS.seq vfree_exsSetI0 (ExS.seq hloop hfr)))
+        (by simp [Locals.upd]) (by simp) (fun _ _ => rfl) rfl id
+    | @object_nil _ _ blk hm _ hlen hf hp hl =>
+      have hloop := vfree_loop_break (body := vfLoop1Body) h0u h1u hm hlen hl rfl
+      have hfr := ExS.freeAny_null (vfree_evItems_null (rr := false) h0u hm hlen hp) rfl
+      exact vfree_finish h0 hm hmeta hlen (by simp)
+        (vfree_dispatch_object h0 hm hlen hf (ExS.seq vfree_exsSetI0 (ExS.seq hloop hfr)))
+        (by simp [Locals.upd]) (by simp) (fun _ _ => rfl) rfl id
+    | @array_cons _ _ blk v1 vs ab vids hm _ hlen hf hab habne habmeta hablk hp hl hlist hnd hb =>
+      obtain ⟨hab_not, hndv⟩ := List.nodup_cons.mp hnd
+      have hbv : b ∉ vids := fun h => hb (List.mem_cons_of_mem _ h)
+      have hNv : vids.length < N := by simp at hN; omega
+      obtain ⟨ablk, hmab, _⟩ := hablk
+      obtain ⟨lc2, m2, hloop, hl20, he, hk, ⟨ablk2, hab2⟩, hr, hA⟩ :=
+        vfree_loop0_correct vids.length (ih vids.length hNv) (v1 :: vs).length _ m b o blk ab 0
+          (v1 :: vs) vids (v1 :: vs).length h0u h1u hm hmeta hlen hp hl (by simp) hab habne habmeta
+          ⟨ablk, hmab⟩ (by simpa using hlist) hndv hab_not hbv (Nat.le_refl _) (Nat.le_refl _)
+      have hm2 : m2 b = some blk := by rw [hk b (Ne.symm habne) hbv]; exact hm
+      have hfr := ExS.freeAny
+        (vfree_evItems (rr := false) (hl20.trans h0u) hm2 hlen hp hab) rfl habmeta hab2
+      obtain ⟨he', hk', hr', hA'⟩ := vfree_container_mem habmeta he hk hr hA
+      exact vfree_finish h0 hm hmeta hlen hb
+        (vfree_dispatch_array h0 hm hlen hf (ExS.seq vfree_exsSetI0 (ExS.seq hloop hfr)))
+        (hl20.trans (h0u.trans h0.symm)) he' hk' hr' hA'
+    | @object_cons _ _ blk k1 v1 es ab eids hm _ hlen hf hab habne habmeta hablk hp hl hlist hnd hb =>
+      obtain ⟨hab_not, hndv⟩ := List.nodup_cons.mp hnd
+      have hbv : b ∉ eids := fun h => hb (List.mem_cons_of_mem _ h)
+      have hNv : eids.length < N := by simp at hN; omega
+      obtain ⟨ablk, hmab, _⟩ := hablk
+      obtain ⟨lc2, m2, hloop, hl20, he, hk, ⟨ablk2, hab2⟩, hr, hA⟩ :=
+        vfree_loop1_correct eids.length (ih eids.length hNv) ((k1, v1) :: es).length _ m b o blk ab 0
+          ((k1, v1) :: es) eids ((k1, v1) :: es).length h0u h1u hm hmeta hlen hp hl (by simp)
+          hab habne habmeta
+          ⟨ablk, hmab⟩ (by simpa using hlist) hndv hab_not hbv (Nat.le_refl _) (Nat.le_refl _)
+      have hm2 : m2 b = some blk := by rw [hk b (Ne.symm habne) hbv]; exact hm
+      have hfr := ExS.freeAny
+        (vfree_evItems (rr := false) (hl20.trans h0u) hm2 hlen hp hab) rfl habmeta hab2
+      obtain ⟨he', hk', hr', hA'⟩ := vfree_container_mem habmeta he hk hr hA
+      exact vfree_finish h0 hm hmeta hlen hb
+        (vfree_dispatch_object h0 hm hlen hf (ExS.seq vfree_exsSetI0 (ExS.seq hloop hfr)))
+        (hl20.trans (h0u.trans h0.symm)) he' hk' hr' hA'
+
+/-- **`tg3json_value_free`**: for any stored value tree the call is UB-free and
+    terminates, frees exactly the blocks the value owns, resets the value cell
+    to null and leaves all other memory (and the allocator state) unchanged. -/
+theorem value_free_correct (lc : Locals) (m : Mem) (b o : Nat) (v : Value) (ids : List Nat)
+    (h0 : lc 0 = some (.ptr b o)) (hmeta : b ≠ allocMetaBlockId) (hv : ValAt m b o v ids) :
+    ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_value_free.body .normal
+      ⟨lc', m', false⟩ ∧ VFreePost m m' b o ids :=
+  vfree_body_aux ids.length lc m b o v ids h0 hmeta (vfree_ValAt_to_ValW' hv) (Nat.le_refl _)
+
+/-- Statement-level call form of `value_free_correct`. -/
+theorem value_free_call (lc : Locals) (m : Mem) (b o : Nat) (v : Value) (ids : List Nat)
+    (e : Expr) (he : EvE Gen.prog ⟨lc, m, false⟩ e (.ptr b o))
+    (hmeta : b ≠ allocMetaBlockId) (hv : ValAt m b o v ids) :
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 110 [e]) .normal ⟨lc, m', false⟩ ∧
+      VFreePost m m' b o ids := by
+  obtain ⟨lc', m', hbody, hpost⟩ :=
+    value_free_correct (frameLocals [0] [.ptr b o]) m b o v ids (by rfl) hmeta hv
+  have hcall := ExS.call (f := 110) (fn := Gen.tg3json_value_free)
+    (EvArgs.cons he EvArgs.nil) rfl rfl hbody (Or.inl rfl)
+  exact ⟨m', by simpa using hcall, hpost⟩
+
 end GlTF.C.Proofs
