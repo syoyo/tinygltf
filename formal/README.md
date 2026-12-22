@@ -53,8 +53,9 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     context, and nothing but the output or that flag is written.
   * These theorems need a non-empty key (an empty one would pass a null
     pointer to `memcmp`), a value tree as built by the T4 parser, and number
-    payloads that fit their C type (`NumFits`). That the T4 parser's trees
-    satisfy `NumFits` is not proved yet.
+    payloads that fit their C type (`NumFits`). `T5Fits` proves that every
+    number in a tree built by the T4 parser does (`parseDocument_fits`,
+    `DocPost.fits`).
   * The translator accepts `do { ... } while (0)` without `break`/`continue`.
     The two integer parsers assign the conversion result to a local first
     (behaviour unchanged). cdiff: new `num` and `field` cases.
