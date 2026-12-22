@@ -163,6 +163,9 @@ typedef struct tg3__parse_ctx {
     const uint8_t *bin_data;
     uint64_t bin_size;
     int32_t is_binary;
+    /* Set once an error is raised while building the model. Kept here, not read
+     * back from `errors`, so the result is the same without an error stack. */
+    int32_t has_error;
 } tg3__parse_ctx;
 
 struct tg3_writer {
@@ -311,10 +314,9 @@ static void tg3__arena_destroy(tg3_arena *arena) {
     arena->alloc.free(arena, sizeof(*arena), arena->alloc.user_data);
 }
 
-/* Message blocks owned by an error stack: keep formatted error strings alive
- * for stacks that have no arena behind them (tg3_validate() on a hand-built
- * model) and for the OOM case where the arena copy cannot be made. Blocks are
- * never moved, so the pointers stored in tg3_error_entry::message stay valid
+/* Message blocks owned by an error stack: every formatted message is copied
+ * here, so it outlives both the parse and tg3_model_free(). Blocks are never
+ * moved, so the pointers stored in tg3_error_entry::message stay valid
  * until tg3_error_stack_free(). */
 #define TG3__MSG_BLOCK_SIZE 4096u
 
@@ -392,17 +394,12 @@ static void tg3__error_pushf(tg3_error_stack *es, tg3_arena *arena,
     va_end(ap);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof(buf)) n = (int)(sizeof(buf) - 1u);
-    msg = NULL;
-    if (arena) {
-        char *dup = tg3__arena_strdup(arena, buf, (size_t)n);
-        if (dup) msg = dup;
-    }
-    if (!msg) {
-        /* No arena (or the arena copy failed): copy into the error stack's own
-         * message pool so the entry never points at this frame's stack buffer. */
-        char *stored = tg3__error_store_msg(es, buf, (size_t)n);
-        msg = stored ? stored : tg3__msg_unavailable;
-    }
+    /* Copy into the error stack's own message pool, never into the arena:
+     * diagnostics must not change the memory the model is built in (the formal
+     * model treats this function as having no effect on it). */
+    (void)arena;
+    msg = tg3__error_store_msg(es, buf, (size_t)n);
+    if (!msg) msg = tg3__msg_unavailable;
     tg3__error_push(es, sev, code, msg, json_path, -1);
 }
 
@@ -784,14 +781,27 @@ static const tg3json_value *tg3__json_get(const tg3json_value *o, const char *ke
     return tg3json_object_get(o, key);
 }
 
+/* Report an error found while building the model, and record it in the context. */
+#define TG3__CTX_ERROR(ctx, code, msg, json_path) \
+    do { \
+        (ctx)->has_error = 1; \
+        tg3__error_push((ctx)->errors, TG3_SEVERITY_ERROR, (code), (msg), (json_path), -1); \
+    } while (0)
+#define TG3__CTX_ERRORF(ctx, code, json_path, ...) \
+    do { \
+        (ctx)->has_error = 1; \
+        tg3__error_pushf((ctx)->errors, (ctx)->arena, TG3_SEVERITY_ERROR, (code), \
+                         (json_path), __VA_ARGS__); \
+    } while (0)
+
 /* Array element counts are stored in uint32_t fields and multiplied by the
  * element size before allocation: reject counts that cannot be represented or
  * whose byte size would overflow size_t. */
 static int tg3__array_count_ok(tg3__parse_ctx *ctx, size_t count, size_t elem_size,
                                const char *what) {
     if (count > (size_t)UINT32_MAX || (elem_size > 0u && count > SIZE_MAX / elem_size)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                         NULL, "'%s' array has too many elements", what);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_OUT_OF_MEMORY,
+                        NULL, "'%s' array has too many elements", what);
         return 0;
     }
     return 1;
@@ -802,8 +812,8 @@ static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const 
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         out->data = NULL;
@@ -811,8 +821,8 @@ static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const 
         return 1;
     }
     if (it->type != TG3JSON_STRING) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a string", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a string", key);
         return 0;
     }
     *out = tg3__arena_str(ctx->arena, it->u.string.ptr, (uint32_t)it->u.string.len);
@@ -824,20 +834,20 @@ static int tg3__parse_int(tg3__parse_ctx *ctx, const tg3json_value *o, const cha
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (!tg3__json_is_number(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a number", key);
         return 0;
     }
     if (!tg3__json_number_to_int32(it, out)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a finite int32-valued number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a finite int32-valued number", key);
         return 0;
     }
     return 1;
@@ -848,20 +858,20 @@ static int tg3__parse_uint64(tg3__parse_ctx *ctx, const tg3json_value *o, const 
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (!tg3__json_is_number(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a number", key);
         return 0;
     }
     if (!tg3__json_number_to_uint64(it, out)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a finite uint64-valued number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a finite uint64-valued number", key);
         return 0;
     }
     return 1;
@@ -872,15 +882,15 @@ static int tg3__parse_double(tg3__parse_ctx *ctx, const tg3json_value *o, const 
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (!tg3__json_is_number(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a number", key);
         return 0;
     }
     *out = tg3__json_number_to_double(it);
@@ -892,15 +902,15 @@ static int tg3__parse_bool(tg3__parse_ctx *ctx, const tg3json_value *o, const ch
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (it->type != TG3JSON_BOOL) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a boolean", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a boolean", key);
         return 0;
     }
     *out = it->u.boolean ? 1 : 0;
@@ -916,8 +926,8 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
     double *arr;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         *out = NULL;
@@ -925,8 +935,8 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
         return 1;
     }
     if (!tg3__json_is_array(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be an array", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be an array", key);
         return 0;
     }
     count = tg3json_array_size(it);
@@ -938,17 +948,16 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
     if (!tg3__array_count_ok(ctx, count, sizeof(double), key)) return 0;
     arr = (double *)tg3__arena_alloc(ctx->arena, count * sizeof(double));
     if (!arr) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                        "OOM allocating number array", parent, -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "OOM allocating number array", parent);
         return 0;
     }
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
         if (!tg3__json_is_number(item)) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                             TG3_ERR_JSON_TYPE_MISMATCH, parent,
-                             "Field '%s' element %u must be a number",
-                             key, (unsigned)i);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, parent,
+                            "Field '%s' element %u must be a number",
+                            key, (unsigned)i);
             return 0;
         }
         arr[i] = tg3__json_number_to_double(item);
@@ -967,8 +976,8 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
     int32_t *arr;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         *out = NULL;
@@ -976,8 +985,8 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
         return 1;
     }
     if (!tg3__json_is_array(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be an array", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be an array", key);
         return 0;
     }
     count = tg3json_array_size(it);
@@ -989,17 +998,16 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
     if (!tg3__array_count_ok(ctx, count, sizeof(int32_t), key)) return 0;
     arr = (int32_t *)tg3__arena_alloc(ctx->arena, count * sizeof(int32_t));
     if (!arr) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                        "OOM allocating int array", parent, -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "OOM allocating int array", parent);
         return 0;
     }
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
         if (!item || !tg3__json_number_to_int32(item, &arr[i])) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                             TG3_ERR_JSON_TYPE_MISMATCH, parent,
-                             "Field '%s' element %u must be a finite int32-valued number",
-                             key, (unsigned)i);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, parent,
+                            "Field '%s' element %u must be a finite int32-valued number",
+                            key, (unsigned)i);
             return 0;
         }
     }
@@ -1032,8 +1040,8 @@ static int tg3__parse_string_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
     tg3_str *arr;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         *out = NULL;
@@ -1211,8 +1219,7 @@ static int tg3__parse_asset(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_ass
     /* version validation */
     if (asset->version.data && asset->version.len > 0) {
         if (!tg3_gltf_version_supported(asset->version.data, asset->version.len)) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                            TG3_ERR_INVALID_VALUE, "/asset",
+            TG3__CTX_ERRORF(ctx, TG3_ERR_INVALID_VALUE, "/asset",
                             "Unsupported glTF version '%.*s' (expected 2.x)",
                             (int)asset->version.len, asset->version.data);
             return 0;
@@ -1363,14 +1370,14 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
     uint32_t path_len = 0;
     int32_t ok;
     if (!ctx->opts.fs.read_file) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_FS_NOT_AVAILABLE,
-                        "No filesystem callbacks available", NULL, -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_FS_NOT_AVAILABLE,
+                       "No filesystem callbacks available", NULL);
         return 0;
     }
     if (!tg3__uri_is_safe(uri, uri_len)) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_VALUE,
-                        "External URI rejected (absolute path, '..' segment, or NUL byte)",
-                        NULL, -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_INVALID_VALUE,
+                       "External URI rejected (absolute path, '..' segment, or NUL byte)",
+                       NULL);
         return 0;
     }
     /* Saturating bounds check: path_buf is fixed-size; subtract instead of add
@@ -1390,8 +1397,8 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
     path_buf[path_len] = '\0';
     ok = ctx->opts.fs.read_file(out_data, out_size, path_buf, path_len, ctx->opts.fs.user_data);
     if (!ok) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_FILE_READ,
-                         NULL, "Failed to read file: %s", path_buf);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_FILE_READ,
+                        NULL, "Failed to read file: %s", path_buf);
         return 0;
     }
     if (ctx->opts.max_external_file_size > 0 &&
@@ -1399,11 +1406,10 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
         if (ctx->opts.fs.free_file) {
             ctx->opts.fs.free_file(*out_data, *out_size, ctx->opts.fs.user_data);
         }
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                         TG3_ERR_FILE_TOO_LARGE, NULL,
-                         "External file %s exceeds max_external_file_size (%llu > %llu)",
-                         path_buf, (unsigned long long)*out_size,
-                         (unsigned long long)ctx->opts.max_external_file_size);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_FILE_TOO_LARGE, NULL,
+                        "External file %s exceeds max_external_file_size (%llu > %llu)",
+                        path_buf, (unsigned long long)*out_size,
+                        (unsigned long long)ctx->opts.max_external_file_size);
         *out_data = NULL;
         *out_size = 0;
         return 0;
@@ -1422,8 +1428,8 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
     if (ctx->is_binary && buf_idx == 0 && buf->uri.len == 0) {
         uint8_t *data;
         if (!ctx->bin_data || ctx->bin_size < byte_length) {
-            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_BUFFER_SIZE_MISMATCH,
-                            "GLB BIN chunk missing or smaller than buffer.byteLength", NULL, -1);
+            TG3__CTX_ERROR(ctx, TG3_ERR_BUFFER_SIZE_MISMATCH,
+                           "GLB BIN chunk missing or smaller than buffer.byteLength", NULL);
             return 0;
         }
         if (ctx->opts.borrow_input_buffers) {
@@ -1433,14 +1439,14 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
             return 1;
         }
         if (!tg3__u64_fits_size(byte_length)) {
-            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                            "buffer.byteLength exceeds addressable size", NULL, -1);
+            TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                           "buffer.byteLength exceeds addressable size", NULL);
             return 0;
         }
         data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)byte_length);
         if (!data && byte_length > 0) {
-            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                            "OOM for buffer data", NULL, -1);
+            TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                           "OOM for buffer data", NULL);
             return 0;
         }
         if (byte_length > 0) TINYGLTF3_MEMCPY(data, ctx->bin_data, (size_t)byte_length);
@@ -1454,8 +1460,8 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
             TINYGLTF3_MEMSET(mime, 0, sizeof(mime));
             decoded = tg3__decode_data_uri(ctx->arena, buf->uri.data, buf->uri.len, &decoded_len, mime, sizeof(mime));
             if (!decoded && byte_length > 0) {
-                tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_DATA_URI_DECODE,
-                                "Failed to decode buffer data URI", NULL, -1);
+                TG3__CTX_ERROR(ctx, TG3_ERR_DATA_URI_DECODE,
+                               "Failed to decode buffer data URI", NULL);
                 return 0;
             }
             buf->data.data = decoded;
@@ -1466,8 +1472,8 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
             if (tg3__load_external_file(ctx, &file_data, &file_size, buf->uri.data, buf->uri.len)) {
                 uint8_t *data = NULL;
                 if (!tg3__u64_fits_size(file_size)) {
-                    tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                                    "external buffer exceeds addressable size", NULL, -1);
+                    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                                   "external buffer exceeds addressable size", NULL);
                     if (ctx->opts.fs.free_file) ctx->opts.fs.free_file(file_data, file_size, ctx->opts.fs.user_data);
                     tg3__parse_extras_and_extensions(ctx, o, &buf->ext);
                     return 0;
@@ -1478,8 +1484,8 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
                     buf->data.data = data;
                     buf->data.count = file_size;
                 } else if (file_size > 0) {
-                    tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                                    "OOM for external buffer data", NULL, -1);
+                    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                                   "OOM for external buffer data", NULL);
                 }
                 if (ctx->opts.fs.free_file) ctx->opts.fs.free_file(file_data, file_size, ctx->opts.fs.user_data);
             }
@@ -1508,9 +1514,8 @@ static int tg3__parse_buffer_view(tg3__parse_ctx *ctx, const tg3json_value *o, t
      * `count * stride` cannot underallocate against a spec-non-conforming
      * stride. */
     if (stride != 0 && (stride < 4 || stride > 252)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                         TG3_ERR_INVALID_VALUE, "/bufferView",
-                         "byteStride %d must be 0 or in [4, 252]", stride);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_INVALID_VALUE, "/bufferView",
+                        "byteStride %d must be 0 or in [4, 252]", stride);
         return 0;
     }
     bv->byte_stride = (uint32_t)stride;
@@ -1616,10 +1621,9 @@ static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
                     const tg3json_object_entry *entry = tg3json_object_at(attr_it, i);
                     attrs[i].key = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
                     if (!tg3__json_number_to_int32(entry->value, &attrs[i].value)) {
-                        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                                         TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/attributes",
-                                         "Attribute '%s' must be a finite int32-valued number",
-                                         entry->key ? entry->key : "");
+                        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/attributes",
+                                        "Attribute '%s' must be a finite int32-valued number",
+                                        entry->key ? entry->key : "");
                         attrs[i].value = 0;
                     }
                 }
@@ -1659,10 +1663,9 @@ static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3
                             const tg3json_object_entry *entry = tg3json_object_at(target_obj, ai);
                             tattrs[ai].key = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
                             if (!tg3__json_number_to_int32(entry->value, &tattrs[ai].value)) {
-                                tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                                                 TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/targets",
-                                                 "Target attribute '%s' must be a finite int32-valued number",
-                                                 entry->key ? entry->key : "");
+                                TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/targets",
+                                                "Target attribute '%s' must be a finite int32-valued number",
+                                                entry->key ? entry->key : "");
                                 tattrs[ai].value = 0;
                             }
                         }
@@ -1928,11 +1931,14 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
             if (_count > 0 && tg3__array_count_ok((ctx), _count, sizeof(Type), (json_key))) { \
                 size_t _i, _n = 0; \
                 Type *_items = (Type *)tg3__arena_alloc((ctx)->arena, _count * sizeof(Type)); \
-                if (_items) { \
+                if (!_items) { \
+                    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY, "OOM allocating top-level array", (json_key)); \
+                    return TG3_ERR_OUT_OF_MEMORY; \
+                } else { \
                     for (_i = 0; _i < _count; ++_i) { \
                         const tg3json_value *_it = tg3json_array_get(_arr, _i); \
                         if (!tg3__json_is_object(_it)) { \
-                            tg3__error_pushf((ctx)->errors, (ctx)->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH, (json_key), "Element %u must be an object", (unsigned)_i); \
+                            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, (json_key), "Element %u must be an object", (unsigned)_i); \
                             continue; \
                         } \
                         /* keep only parsed elements: the model stays safe to read */ \
@@ -1954,11 +1960,14 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
             if (_count > 0 && tg3__array_count_ok((ctx), _count, sizeof(Type), (json_key))) { \
                 size_t _i, _n = 0; \
                 Type *_items = (Type *)tg3__arena_alloc((ctx)->arena, _count * sizeof(Type)); \
-                if (_items) { \
+                if (!_items) { \
+                    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY, "OOM allocating top-level array", (json_key)); \
+                    return TG3_ERR_OUT_OF_MEMORY; \
+                } else { \
                     for (_i = 0; _i < _count; ++_i) { \
                         const tg3json_value *_it = tg3json_array_get(_arr, _i); \
                         if (!tg3__json_is_object(_it)) { \
-                            tg3__error_pushf((ctx)->errors, (ctx)->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH, (json_key), "Element %u must be an object", (unsigned)_i); \
+                            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, (json_key), "Element %u must be an object", (unsigned)_i); \
                             continue; \
                         } \
                         /* keep only parsed elements: the model stays safe to read */ \
@@ -3069,14 +3078,11 @@ TINYGLTF3_API tg3_error_code tg3_validate(const tg3_model *model,
 static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_value *json_doc, tg3_model *model) {
     const tg3json_value *asset_it = tg3json_object_get(json_doc, "asset");
     const tg3json_value *ext_it;
-    /* Errors already on the caller's stack belong to an earlier call: only
-     * errors pushed by this parse may turn it into a failure. */
-    const uint32_t error_base = ctx->errors ? ctx->errors->error_count : 0u;
     if (tg3__json_is_object(asset_it)) {
         tg3__parse_asset(ctx, asset_it, &model->asset);
     } else if (ctx->opts.required_sections & TG3_REQUIRE_VERSION) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_MISSING_REQUIRED,
-                        "Missing required 'asset' property", "/", -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_MISSING_REQUIRED,
+                       "Missing required 'asset' property", "/");
         return TG3_ERR_MISSING_REQUIRED;
     }
     if (ctx->opts.stream && ctx->opts.stream->on_asset) {
@@ -3139,7 +3145,7 @@ static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_va
         tg3_error_code verr = tg3__validate_model(ctx, model);
         if (verr != TG3_OK) return verr;
     }
-    return (ctx->errors && ctx->errors->error_count != error_base) ? TG3_ERR_JSON_PARSE : TG3_OK;
+    return ctx->has_error ? TG3_ERR_JSON_PARSE : TG3_OK;
 }
 
 static void tg3__json_parse_options_from_tg3(const tg3_parse_options *options,
@@ -3403,8 +3409,7 @@ TINYGLTF3_API tg3_error_code tg3_parse(tg3_model *model, tg3_error_stack *errors
         tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, "Failed to parse JSON", NULL,
                         error_pos ? (int64_t)(error_pos - (const char *)json_data) : -1);
         if (parsed_ok) tg3json_value_free(&json_doc);
-        /* Keep arena alive so error messages (arena-allocated) stay valid for
-         * the caller; tg3_model_free is the sole arena owner on the error path. */
+        /* The arena stays with the model: tg3_model_free is its only owner. */
         return TG3_ERR_JSON_PARSE;
     }
     TINYGLTF3_MEMSET(&ctx, 0, sizeof(ctx));
@@ -3419,8 +3424,7 @@ TINYGLTF3_API tg3_error_code tg3_parse(tg3_model *model, tg3_error_stack *errors
     ret = tg3__parse_from_json(&ctx, &json_doc, model);
     tg3json_value_free(&json_doc);
     /* Arena stays attached to model->arena_ on both success and failure;
-     * tg3_model_free reclaims it. Destroying here would dangle arena-allocated
-     * error messages on the user-facing tg3_error_stack. */
+     * tg3_model_free reclaims it. */
     return ret;
 }
 
@@ -3467,7 +3471,7 @@ TINYGLTF3_API tg3_error_code tg3_parse_glb(tg3_model *model, tg3_error_stack *er
         tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, "Failed to parse GLB JSON chunk", NULL,
                         error_pos ? (int64_t)(error_pos - (const char *)json_chunk) : -1);
         if (parsed_ok) tg3json_value_free(&json_doc);
-        /* Keep arena alive so error messages stay valid; model_free owns it. */
+        /* The arena stays with the model: tg3_model_free is its only owner. */
         return TG3_ERR_JSON_PARSE;
     }
     TINYGLTF3_MEMSET(&ctx, 0, sizeof(ctx));

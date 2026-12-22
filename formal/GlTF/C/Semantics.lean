@@ -243,7 +243,7 @@ inductive Stmt where
   /-- External diagnostic sink (`tg3__error_push`/`tg3__error_pushf`).
       The arguments are evaluated (any UB in them is UB here), the call is
       only allowed in a writable context, and it has no effect on the
-      modelled state: its real effect (an error-stack entry and an arena
+      modelled state: its real effect (an error-stack entry and a pooled
       copy of the message) lives in memory disjoint from everything the
       verified core reads, and the message text is outside the proof. -/
   | sink (args : List Expr)

@@ -2153,6 +2153,83 @@ static int check_version_rejected(void) {
          !tg3_gltf_version_supported("2.", 2);
 }
 
+static void *big_failing_alloc(size_t size, void *ud) {
+  (void)ud;
+  return size > 300u * 1024u ? NULL : malloc(size);
+}
+static void *big_failing_realloc(void *ptr, size_t old_size, size_t new_size, void *ud) {
+  (void)old_size;
+  (void)ud;
+  return new_size > 300u * 1024u ? NULL : realloc(ptr, new_size);
+}
+static void big_failing_free(void *ptr, size_t size, void *ud) {
+  (void)size;
+  (void)ud;
+  free(ptr);
+}
+
+/* A top-level array that cannot be allocated must fail the parse; it used to
+ * be dropped, and the parse could still return TG3_OK. */
+static int check_top_level_array_oom_reported(void) {
+  const char *head = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[";
+  const size_t n = 4000;
+  char *json = (char *)malloc(strlen(head) + n * 3 + 8);
+  char *p = json;
+  size_t i;
+  int pass;
+  int ok = 1;
+  if (!json) return 0;
+  p += sprintf(p, "%s", head);
+  for (i = 0; i < n; ++i) p += sprintf(p, i ? ",{}" : "{}");
+  p += sprintf(p, "]}");
+  for (pass = 0; pass < 2; ++pass) { /* with and without an error stack */
+    tg3_parse_options opts;
+    tg3_model model;
+    tg3_error_stack errors;
+    tg3_error_code err;
+    tg3_parse_options_init(&opts);
+    opts.memory.allocator.alloc = big_failing_alloc;
+    opts.memory.allocator.realloc = big_failing_realloc;
+    opts.memory.allocator.free = big_failing_free;
+    tg3_error_stack_init(&errors);
+    err = tg3_parse(&model, pass ? NULL : &errors, (const uint8_t *)json,
+                    (uint64_t)(p - json), NULL, 0, &opts);
+    if (err != TG3_ERR_OUT_OF_MEMORY || (!pass && !tg3_errors_has_error(&errors))) {
+      fprintf(stderr, "top-level array OOM: expected OUT_OF_MEMORY, got %d\n", (int)err);
+      ok = 0;
+    }
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+  }
+  free(json);
+  return ok;
+}
+
+/* The result must not depend on whether an error stack is passed, and
+ * formatted messages must outlive the model. */
+static int check_errors_without_stack(void) {
+  const char *json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":\"zero\"}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_error_code with_stack;
+  tg3_error_code without_stack;
+  int ok;
+  tg3_error_stack_init(&errors);
+  with_stack = tg3_parse(&model, &errors, (const uint8_t *)json, strlen(json), NULL, 0, NULL);
+  tg3_model_free(&model);
+  ok = tg3_errors_count(&errors) == 1 &&
+       strstr(tg3_errors_get(&errors, 0)->message, "scene") != NULL;
+  tg3_error_stack_free(&errors);
+  without_stack = tg3_parse(&model, NULL, (const uint8_t *)json, strlen(json), NULL, 0, NULL);
+  tg3_model_free(&model);
+  if (!ok || with_stack != TG3_ERR_JSON_PARSE || without_stack != with_stack) {
+    fprintf(stderr, "error stack changes the result: %d with, %d without\n",
+            (int)with_stack, (int)without_stack);
+    return 0;
+  }
+  return 1;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1) {
     int i;
@@ -2249,6 +2326,12 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_error_messages_survive_parse_failure()) {
+    return 1;
+  }
+  if (!check_top_level_array_oom_reported()) {
+    return 1;
+  }
+  if (!check_errors_without_stack()) {
     return 1;
   }
   if (!check_error_stack_reuse()) {
