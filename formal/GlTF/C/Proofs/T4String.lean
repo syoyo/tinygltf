@@ -54,7 +54,7 @@ def OutWrites (m' : Mem) (ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block) (p len : Nat)
 /-- The call's postcondition (everything but the execution). -/
 def PPost (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o2 : Nat)
     (blk1 blk2 : Block) (r : Nat) (m' : Mem) (V' : PV) : Prop :=
-  LexCtx m' pp pb inp V' ∧ ErrOK V' ∧
+  LexCtx m' pp pb inp V' ∧ ErrOK pb V' ∧
       V'.sbuf = 0 ∧ V'.slen = 0 ∧ V'.scap = 0 ∧
       V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
       V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧
@@ -356,12 +356,12 @@ theorem psr_keep3 {m m' : Mem} {pp ob1 ob2 : Nat} (hK : Keep m m' [pp]) :
   intro x hx hxm hxs
   exact hK x (by simp at hx ⊢; exact hx.1) hxm hxs
 
-theorem psr_errOK_same {V Vi : PV} (hE : ErrOK V) (hS : PSame V Vi) : ErrOK Vi := by
+theorem psr_errOK_same {pb : Nat} {V Vi : PV} (hE : ErrOK pb V) (hS : PSame V Vi) : ErrOK pb Vi := by
   unfold ErrOK; rw [hS.1]; exact hE
 
 theorem psr_fail (lc : Locals) (m mi : Mem) (pp pb : Nat) (inp : Bytes) (V Vi : PV) (acc : Bytes)
     (k k0 e ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block)
-    (hI : PInv m pp pb inp V mi Vi acc) (hE : ErrOK V) (hcur : CurAt Vi pb k)
+    (hI : PInv m pp pb inp V mi Vi acc) (hE : ErrOK pb V) (hcur : CurAt Vi pb k)
     (hk : k ≤ inp.length) (h0 : lc 0 = some (.ptr pp 0))
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2)
     (hd1 : ob1 ≠ pp ∧ ob1 ≠ pb ∧ ob1 ≠ allocMetaBlockId)
@@ -381,7 +381,7 @@ theorem psr_fail (lc : Locals) (m mi : Mem) (pp pb : Nat) (inp : Bytes) (V Vi : 
   · unfold ErrOK; dsimp only
     by_cases h : Vi.err = 0
     · simp only [h, if_true]
-      exact Or.inr ⟨pb, k, hcur, hpbL, by omega⟩
+      exact Or.inr ⟨k, hcur, hpbL, by omega⟩
     · simp only [h, if_false]; unfold ErrOK at hEi; simpa [h] using hEi
   · dsimp only
     by_cases h : Vi.err = 0
@@ -448,7 +448,7 @@ theorem psr_WF_clear {V : PV} (hW : V.WF) :
 
 theorem psr_quote (lc : Locals) (m mi : Mem) (pp pb : Nat) (inp : Bytes) (V Vf : PV) (acc : Bytes)
     (k k0 e ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block)
-    (hI : PInv m pp pb inp V mi Vf acc) (hE : ErrOK V) (hcur : CurAt Vf pb (k + 1))
+    (hI : PInv m pp pb inp V mi Vf acc) (hE : ErrOK pb V) (hcur : CurAt Vf pb (k + 1))
     (hk : k < e) (he : e ≤ inp.length) (hmpp : (m pp).isSome)
     (hspec : parseStringRaw (List.drop k0 (List.take e inp)) =
       some (acc, List.drop (k + 1) (List.take e inp)))
@@ -595,7 +595,7 @@ theorem psr_quote (lc : Locals) (m mi : Mem) (pp pb : Nat) (inp : Bytes) (V Vf :
 /-- Facts fixed for the whole call. -/
 def PG (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (e ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block) :
     Prop :=
-  ErrOK V ∧ EndAt V pb e ∧ e ≤ inp.length ∧ (m pp).isSome ∧ m ob1 = some blk1 ∧
+  ErrOK pb V ∧ EndAt V pb e ∧ e ≤ inp.length ∧ (m pp).isSome ∧ m ob1 = some blk1 ∧
   m ob2 = some blk2 ∧ o1 + 8 ≤ blk1.length ∧ o2 + 8 ≤ blk2.length ∧
   (ob1 ≠ pp ∧ ob1 ≠ pb ∧ ob1 ≠ allocMetaBlockId) ∧ (ob2 ≠ pp ∧ ob2 ≠ pb ∧ ob2 ≠ allocMetaBlockId)
 
@@ -928,7 +928,7 @@ def psrSE (V : PV) (pb k0 : Nat) : PV :=
   { V with sbuf := 0, slen := 0, scap := 0, err := if V.err = 0 then ptrPack (.ptr pb k0) else V.err }
 
 theorem psr_set_error_post (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e ob1 o1 ob2 o2 : Nat)
-    (blk1 blk2 : Block) (hC : LexCtx m pp pb inp V) (hE : ErrOK V) (hk : k0 < 4294967296)
+    (blk1 blk2 : Block) (hC : LexCtx m pp pb inp V) (hE : ErrOK pb V) (hk : k0 < 4294967296)
     (hkl : k0 ≤ inp.length) (hcur : CurAt V pb k0)
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2)
     (hd1 : ob1 ≠ pp ∧ ob1 ≠ pb ∧ ob1 ≠ allocMetaBlockId)
@@ -936,10 +936,10 @@ theorem psr_set_error_post (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e 
     PPost m pp pb inp V k0 e ob1 o1 ob2 o2 blk1 blk2 0
       (m.upd pp (psrSE V pb k0).enc) (psrSE V pb k0) := by
   obtain ⟨c1, hW, c3, c4, c5, c6, c7, c8, c9⟩ := hC
-  have hErr : ErrOK (psrSE V pb k0) := by
+  have hErr : ErrOK pb (psrSE V pb k0) := by
     unfold ErrOK psrSE; dsimp only
     by_cases h : V.err = 0
-    · simp only [h, if_true]; exact Or.inr ⟨pb, k0, rfl, c7, hk⟩
+    · simp only [h, if_true]; exact Or.inr ⟨k0, rfl, c7, hk⟩
     · simp only [h, if_false]; unfold ErrOK at hE; simpa [h] using hE
   have hWe : W64 (if V.err = 0 then ptrPack (.ptr pb k0) else V.err) := by
     by_cases h : V.err = 0
@@ -971,7 +971,7 @@ theorem psr_set_error_post (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e 
 theorem psr_body (hApp : AppendSpecS) (hEsc : EscSpecS)
     (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e : Nat)
     (ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block)
-    (hC : LexCtx m pp pb inp V) (hE : ErrOK V)
+    (hC : LexCtx m pp pb inp V) (hE : ErrOK pb V)
     (hcur : CurAt V pb k0) (hend : EndAt V pb e) (hk : k0 ≤ e) (he : e ≤ inp.length)
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2) (ho1 : o1 + 8 ≤ blk1.length)
     (ho2 : o2 + 8 ≤ blk2.length)
@@ -1109,7 +1109,7 @@ theorem parse_string_raw_call_of (hApp : AppendSpecS) (hEsc : EscSpecS)
     (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e : Nat)
     (ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block)
-    (hC : LexCtx m pp pb inp V) (hE : ErrOK V)
+    (hC : LexCtx m pp pb inp V) (hE : ErrOK pb V)
     (hcur : CurAt V pb k0) (hend : EndAt V pb e) (hk : k0 ≤ e) (he : e ≤ inp.length)
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2) (ho1 : o1 + 8 ≤ blk1.length)
     (ho2 : o2 + 8 ≤ blk2.length)
@@ -1118,7 +1118,7 @@ theorem parse_string_raw_call_of (hApp : AppendSpecS) (hEsc : EscSpecS)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .ptr ob1 o1, .ptr ob2 o2]) :
     ∃ r m' V', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 81 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
-      LexCtx m' pp pb inp V' ∧ ErrOK V' ∧
+      LexCtx m' pp pb inp V' ∧ ErrOK pb V' ∧
       V'.sbuf = 0 ∧ V'.slen = 0 ∧ V'.scap = 0 ∧
       V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
       V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧
@@ -1139,7 +1139,7 @@ theorem parse_string_raw_call_of (hApp : AppendSpecS) (hEsc : EscSpecS)
 theorem parse_string_raw_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (pp pb : Nat) (inp : Bytes) (V : PV) (k0 e : Nat)
     (ob1 o1 ob2 o2 : Nat) (blk1 blk2 : Block)
-    (hC : LexCtx m pp pb inp V) (hE : ErrOK V)
+    (hC : LexCtx m pp pb inp V) (hE : ErrOK pb V)
     (hcur : CurAt V pb k0) (hend : EndAt V pb e) (hk : k0 ≤ e) (he : e ≤ inp.length)
     (h1 : m ob1 = some blk1) (h2 : m ob2 = some blk2) (ho1 : o1 + 8 ≤ blk1.length)
     (ho2 : o2 + 8 ≤ blk2.length)
@@ -1148,7 +1148,7 @@ theorem parse_string_raw_call (lc : Locals) (m : Mem) (d : Nat) (args : List Exp
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .ptr ob1 o1, .ptr ob2 o2]) :
     ∃ r m' V', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 81 args) .normal
         ⟨lc.upd d (.int IntTy.i32 r), m', false⟩ ∧
-      LexCtx m' pp pb inp V' ∧ ErrOK V' ∧
+      LexCtx m' pp pb inp V' ∧ ErrOK pb V' ∧
       V'.sbuf = 0 ∧ V'.slen = 0 ∧ V'.scap = 0 ∧
       V'.endp = V.endp ∧ V'.dl = V.dl ∧ V'.bud = V.bud ∧ V'.maxs = V.maxs ∧
       V'.maxstr = V.maxstr ∧ V'.pf = V.pf ∧

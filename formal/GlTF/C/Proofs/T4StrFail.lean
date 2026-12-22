@@ -12,7 +12,7 @@ theorem sf_upd_self {m : Mem} {b : Nat} {blk : Block} (h : m b = some blk) : m.u
   funext x; simp only [Mem.upd]; split <;> simp_all
 
 theorem set_error_call (lc : Locals) (m : Mem) (args : List Expr) (pp : Nat) (V : PV)
-    (pb k : Nat) (hpp : m pp = some V.enc) (hW : V.WF) (hE : ErrOK V)
+    (pb k : Nat) (hpp : m pp = some V.enc) (hW : V.WF) (hE : ErrOK pb V)
     (hpb : pb < 4294967295) (hk : k < 4294967296)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0, .ptr pb k]) :
     ExS Gen.prog ⟨lc, m, false⟩ (.call none 74 args) .normal
@@ -21,7 +21,7 @@ theorem set_error_call (lc : Locals) (m : Mem) (args : List Expr) (pp : Nat) (V 
   have h0 : frameLocals [0, 1] [Val.ptr pp 0, .ptr pb k] 0 = some (.ptr pp 0) := rfl
   have h1 : frameLocals [0, 1] [Val.ptr pp 0, .ptr pb k] 1 = some (.ptr pb k) := rfl
   have hfe := evField0 (rr := false) h0 hpp (o := 16) (by simp)
-  rcases hE with hz | ⟨b, o, he, hb, ho⟩
+  rcases hE with hz | ⟨o, he, hb, ho⟩
   · have hl := evLoadNullAt hfe hpp (by rw [← hz]; exact PV.fld_err hW)
     have body : ExS Gen.prog ⟨frameLocals [0, 1] [Val.ptr pp 0, .ptr pb k], m, false⟩
         Gen.tg3json__set_error.body .normal
@@ -38,7 +38,7 @@ theorem set_error_call (lc : Locals) (m : Mem) (args : List Expr) (pp : Nat) (V 
         ⟨frameLocals [0, 1] [Val.ptr pp 0, .ptr pb k], m, false⟩ :=
       ExS.ite (bc := false) (evLnotPtr hl) (by simp [truthy, boolVal]) ExS.skip
     have := ExS.call (f := 74) (fn := Gen.tg3json__set_error) hargs rfl rfl body (Or.inl rfl)
-    have hne : V.err ≠ 0 := by rw [he]; exact ptrPack_ne_zero b o
+    have hne : V.err ≠ 0 := by rw [he]; exact ptrPack_ne_zero pb o
     simp only [hne, if_false]
     rw [sf_upd_self hpp]
     exact this
@@ -96,7 +96,7 @@ theorem sf_tail {l : Locals} {m2 : Mem} {pp : Nat} {W : PV} (h0 : l 0 = some (.p
 
 theorem str_fail_call (lc : Locals) (m : Mem) (args : List Expr) (pp pb : Nat) (inp : Bytes)
     (V : PV) (acc : Bytes) (k : Nat)
-    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hE : ErrOK V)
+    (hC : LexCtx m pp pb inp V) (hB : BufAt m pp pb V acc) (hE : ErrOK pb V)
     (hcur : CurAt V pb k) (hk : k ≤ inp.length)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr pp 0]) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 80 args) .normal ⟨lc, m', false⟩ ∧

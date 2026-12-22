@@ -53,6 +53,7 @@ import GlTF.C.Proofs.T4Number
 import GlTF.C.Proofs.T4F32
 import GlTF.C.Proofs.T4ValueFree
 import GlTF.C.Proofs.T4TreeParse
+import GlTF.C.Proofs.T4ParseImpl
 import GlTF.C.Proofs.T2Ranges
 import GlTF.C.Proofs.T2Indices
 import GlTF.C.Frame

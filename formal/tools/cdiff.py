@@ -8,6 +8,7 @@ semantics) against the real compiler, and the spec against both.
 
 Usage: python3 formal/tools/cdiff.py [--n N] [--seed S]
 """
+import concurrent.futures
 import os
 import random
 import struct
@@ -387,6 +388,26 @@ def cases(rng, n):
     return out
 
 
+def run_sharded(cmd, lines):
+    """Run the line-in/line-out program `cmd` over `lines` in parallel shards;
+    every line is an independent case, and the output order is that of `lines`."""
+    k = max(1, min(8, (os.cpu_count() or 2) // 2, len(lines)))
+
+    def one(i):
+        inp = "\n".join(lines[i::k]) + "\n"
+        out = subprocess.run(cmd, input=inp.encode(), capture_output=True, check=True)
+        res = out.stdout.decode().splitlines()
+        if len(res) != len(lines[i::k]):
+            raise SystemExit(f"cdiff: {cmd[0]}: {len(res)} answers for {len(lines[i::k])} cases")
+        return res
+
+    merged = [None] * len(lines)
+    with concurrent.futures.ThreadPoolExecutor(k) as ex:
+        for i, res in enumerate(ex.map(one, range(k))):
+            merged[i::k] = res
+    return merged
+
+
 def main():
     n = 300
     seed = 1
@@ -397,16 +418,14 @@ def main():
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
     lines = cases(rng, n)
-    inp = "\n".join(lines) + "\n"
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
                                "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
-        c_out = subprocess.run([exe], input=inp.encode(), capture_output=True, check=True).stdout.decode().splitlines()
+        c_out = run_sharded([exe], lines)
     subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
-    lean_out = subprocess.run([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], input=inp.encode(),
-                              capture_output=True, check=True).stdout.decode().splitlines()
+    lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lines)
     bad = 0
     for line, c, l in zip(lines, c_out, lean_out):
         minic, spec = [x.strip() for x in l.split("|")]

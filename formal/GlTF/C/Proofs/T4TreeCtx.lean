@@ -103,7 +103,7 @@ def FreshIds (m : Mem) (ids : List Nat) : Prop :=
 /-- Input block plus parser output slot for a tree-parsing call. -/
 def TreeCtx (m : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V : PV)
     (k0 e oo : Nat) (f32 : Bool) : Prop :=
-  LexCtx m pp pb inp V ∧ ErrOK V ∧ ParserBufZero V ∧
+  LexCtx m pp pb inp V ∧ ErrOK pb V ∧ ParserBufZero V ∧
   V.pf = (if f32 then 1 else 0) ∧ CurAt V pb k0 ∧ EndAt V pb e ∧
   k0 ≤ e ∧ e ≤ inp.length ∧
   (∃ sblk : Block, m sp = some sblk ∧ sblk.length = 3064) ∧
@@ -132,7 +132,7 @@ def TreeFailFrame (m m' : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V V' : PV) : P
   LexCtx m' pp pb inp V' ∧ ParserFail V V' ∧ m' pb = m pb ∧ m' ob = m ob ∧
   (∃ sblk' : Block, m' sp = some sblk' ∧ sblk'.length = 3064) ∧
   Keep m m' [pp, pb, sp, ob] ∧ NoNew m m' [] ∧
-  m' 4096 = some Gen.literals ∧ ErrOK V' ∧ (∃ k, k ≤ inp.length ∧ CurAt V' pb k)
+  m' 4096 = some Gen.literals ∧ ErrOK pb V' ∧ (∃ k, k ≤ inp.length ∧ CurAt V' pb k)
 
 theorem TreeCtx.lex {m pp pb sp ob inp V k0 e oo f32}
     (h : TreeCtx m pp pb sp ob inp V k0 e oo f32) : LexCtx m pp pb inp V := h.1

@@ -20,7 +20,7 @@ set_option maxHeartbeats 16000000
 structure Stat (m : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V : PV) (k0 e oo : Nat)
     (f32 : Bool) : Prop where
   lex : LexCtx m pp pb inp V
-  eok : ErrOK V
+  eok : ErrOK pb V
   bz : ParserBufZero V
   pf : V.pf = if f32 then 1 else 0
   cur : CurAt V pb k0
@@ -61,7 +61,7 @@ theorem TreeCtx.stat {m pp pb sp ob inp V k0 e oo f32}
 structure RunAt (m0 m : Mem) (pp pb sp ob : Nat) (inp : Bytes) (V0 V : PV) (k : Nat)
     (own : List Nat) : Prop where
   lex : LexCtx m pp pb inp V
-  eok : ErrOK V
+  eok : ErrOK pb V
   fixed : ParserFixed V0 V
   bz : ParserBufZero V
   err : V0.err ≠ 0 → V.err = V0.err
@@ -127,7 +127,7 @@ theorem ParserFixed.trans {A B C : PV} (h1 : ParserFixed A B) (h2 : ParserFixed 
 /-- Generic step: everything live at the start except parser and scratch block
     is untouched, and the owned set is updated to `own1`. -/
 theorem RunAt.step (R : RunAt m0 m pp pb sp ob inp V0 V k own)
-    (hlex : LexCtx m1 pp pb inp V1) (heok : ErrOK V1) (hfix : ParserFixed V V1)
+    (hlex : LexCtx m1 pp pb inp V1) (heok : ErrOK pb V1) (hfix : ParserFixed V V1)
     (hbz : ParserBufZero V1) (herr : V.err ≠ 0 → V1.err = V.err) (hcur : CurAt V1 pb k1)
     (hk1 : k1 ≤ inp.length)
     (hsp : ∃ sblk : Block, m1 sp = some sblk ∧ sblk.length = 3064)
@@ -428,9 +428,9 @@ theorem RunAt.set_error {lc : Locals} (S : Stat m0 pp pb sp ob inp V0 k0 e oo f3
   · intro x hx hM _
     rw [Mem.upd_ne _ _ (S.dead_ne hx).1]; exact R.nn x hx hM (by simp)
   · rw [Mem.upd_ne _ _ S.l_pp]; exact R.lit S
-  · show (if V.err = 0 then ptrPack (.ptr pb k) else V.err) = 0 ∨ ∃ b o, (if V.err = 0 then ptrPack (.ptr pb k) else V.err) = ptrPack (.ptr b o) ∧ b < 4294967295 ∧ o < 4294967296
+  · show (if V.err = 0 then ptrPack (.ptr pb k) else V.err) = 0 ∨ ∃ o, (if V.err = 0 then ptrPack (.ptr pb k) else V.err) = ptrPack (.ptr pb o) ∧ pb < 4294967295 ∧ o < 4294967296
     by_cases h : V.err = 0
-    · exact Or.inr ⟨pb, k, by simp [h], S.hpb, hk4⟩
+    · exact Or.inr ⟨k, by simp [h], S.hpb, hk4⟩
     · simp only [h, if_false]
       have := R.eok; unfold ErrOK at this; simpa [h] using this
 

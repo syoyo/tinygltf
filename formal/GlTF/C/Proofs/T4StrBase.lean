@@ -206,9 +206,9 @@ def EndAt (V : PV) (pb e : Nat) : Prop := V.endp = ptrPack (.ptr pb e)
 /-- The parser's `cur` slot is `ptr pb k`. -/
 def CurAt (V : PV) (pb k : Nat) : Prop := V.cur = ptrPack (.ptr pb k)
 
-/-- `error` is null or a valid pointer (so `!parser->error` is defined). -/
-def ErrOK (V : PV) : Prop :=
-  V.err = 0 ∨ ∃ b o, V.err = ptrPack (.ptr b o) ∧ b < 4294967295 ∧ o < 4294967296
+/-- `error` is null or a pointer into the input block `pb` (so `!parser->error` is defined). -/
+def ErrOK (pb : Nat) (V : PV) : Prop :=
+  V.err = 0 ∨ ∃ o, V.err = ptrPack (.ptr pb o) ∧ pb < 4294967295 ∧ o < 4294967296
 
 /-! ### Frame relations of the lexer calls -/
 

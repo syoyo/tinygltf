@@ -730,7 +730,7 @@ private def npErrV (V : PV) (pb k0 : Nat) : PV :=
 
 private theorem np_error_exs {lc : Locals} {m : Mem} {pp pb k0 : Nat} {V : PV}
     (h0 : lc 0 = some (.ptr pp 0)) (hmP : m pp = some V.enc) (hW : V.WF)
-    (hE : ErrOK V) (hCur : CurAt V pb k0) (hpb : pb < 4294967295)
+    (hE : ErrOK pb V) (hCur : CurAt V pb k0) (hpb : pb < 4294967295)
     (hk0 : k0 < 4294967296) :
     ExS Gen.prog ⟨lc, m, false⟩ npErrStmt (.ret (some (.int IntTy.i32 0)))
       ⟨lc, m.upd pp (npErrV V pb k0).enc, false⟩ := by
@@ -769,7 +769,7 @@ private theorem np_evLnotFalse1 {lc : Locals} {m : Mem} {e : Expr}
 private theorem np_exp_bad_exs
     {lc : Locals} {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {e k0 p1 : Nat}
     (h0 : lc 0 = some (.ptr pp 0)) (hmP : m pp = some V.enc) (hW : V.WF)
-    (hE : ErrOK V) (hCur : CurAt V pb k0)
+    (hE : ErrOK pb V) (hCur : CurAt V pb k0)
     (hEnd : EndAt V pb e) (hpb : pb < 4294967295) (he32 : e < 4294967296)
     (hmI : m pb = some inp) (he : e ≤ inp.length)
     (h4 : lc 4 = some (.ptr pb p1)) (h4lt : p1 < 4294967296) (hp1 : p1 ≤ e)
@@ -838,7 +838,7 @@ private theorem np_exp_bad_exs
 private theorem np_exp_loop_exs
     {lc : Locals} {m : Mem} {pp pb : Nat} {inp : Bytes} {V : PV} {e k0 p1 : Nat}
     (h0 : lc 0 = some (.ptr pp 0)) (hmP : m pp = some V.enc) (hW : V.WF)
-    (hE : ErrOK V) (hCur : CurAt V pb k0)
+    (hE : ErrOK pb V) (hCur : CurAt V pb k0)
     (hEnd : EndAt V pb e) (hpb : pb < 4294967295) (he32 : e < 4294967296)
     (hmI : m pb = some inp) (he : e ≤ inp.length)
     (h4 : lc 4 = some (.ptr pb p1)) (h4lt : p1 < 4294967296) (hp1 : p1 ≤ e)
@@ -900,7 +900,7 @@ private theorem np_exp_sign_tail_exs
     {e k0 p1 : Nat} {cs : Bytes} {c : UInt8}
     (hc : c = 0x65 ∨ c = 0x45)
     (h0 : lc 0 = some (.ptr pp 0)) (hmP : m pp = some V.enc) (hW : V.WF)
-    (hE : ErrOK V) (hCur : CurAt V pb k0)
+    (hE : ErrOK pb V) (hCur : CurAt V pb k0)
     (hEnd : EndAt V pb e) (hpb : pb < 4294967295) (he32 : e < 4294967296)
     (hk0 : k0 < 4294967296)
     (hmI : m pb = some inp) (he : e ≤ inp.length)
@@ -1132,7 +1132,7 @@ private structure NpC (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : P
   h0 : lc 0 = some (.ptr pp 0)
   hmP : m pp = some V.enc
   hW : V.WF
-  hE : ErrOK V
+  hE : ErrOK pb V
   hCur : CurAt V pb k0
   hEnd : EndAt V pb e
   hpb : pb < 4294967295
@@ -1576,7 +1576,7 @@ private theorem np_fail_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V 
     simp [Mem.upd, h1, h2, hx]
   · unfold ErrOK npErrV
     by_cases h : V.err = 0
-    · right; exact ⟨pb, k0, by simp [h], hpb, hk0⟩
+    · right; exact ⟨k0, by simp [h], hpb, hk0⟩
     · simp only [h, if_false]; unfold ErrOK at hE; simpa [h] using hE
 
 private theorem np_ok_frame {m m1 : Mem} {pp pb sp ob : Nat} {inp : Bytes} {V : PV}
