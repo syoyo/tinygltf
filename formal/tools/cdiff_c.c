@@ -12,6 +12,121 @@ static int hexval(int c) {
     return c - 'A' + 10;
 }
 
+/* Counting user allocator for the arena cases: ids 100, 101, ... and a
+ * byte budget, mirroring MiniC's allocStep. */
+#define CD_MAXBLK 4096
+static void *cd_raw[CD_MAXBLK];
+static size_t cd_size[CD_MAXBLK];
+static int cd_live[CD_MAXBLK];
+static unsigned cd_n;
+static unsigned long long cd_rem;
+static int cd_bad, cd_frees;
+static tg3_arena cd_arena;
+
+static void *cd_alloc(size_t size, void *ud) {
+    (void)ud;
+    if (size > cd_rem || cd_n >= CD_MAXBLK) return NULL;
+    cd_rem -= size;
+    cd_raw[cd_n] = malloc(size ? size : 1);
+    cd_size[cd_n] = size;
+    cd_live[cd_n] = 1;
+    return cd_raw[cd_n++];
+}
+
+static void cd_free(void *p, size_t size, void *ud) {
+    unsigned i;
+    (void)ud;
+    if (p == (void *)&cd_arena) {
+        if (size != sizeof(tg3_arena)) cd_bad = 1;
+        cd_frees++;
+        return;
+    }
+    for (i = 0; i < cd_n; ++i) {
+        if (cd_raw[i] == p && cd_live[i]) {
+            if (cd_size[i] != size) cd_bad = 1;
+            cd_live[i] = 0;
+            free(p);
+            cd_frees++;
+            return;
+        }
+    }
+    cd_bad = 1;
+}
+
+static void cd_print_ptr(const void *p) {
+    unsigned i;
+    if (!p) { printf(" N"); return; }
+    for (i = 0; i < cd_n; ++i) {
+        const uint8_t *r = (const uint8_t *)cd_raw[i];
+        if (cd_live[i] && (const uint8_t *)p >= r && (const uint8_t *)p < r + cd_size[i]) {
+            printf(" %u:%lu", 100 + i, (unsigned long)((const uint8_t *)p - r));
+            return;
+        }
+    }
+    printf(" ?");
+}
+
+/* Canonical JSON document format (must match formal/CDiff.lean):
+ *   N                     null
+ *   B0 / B1               false / true
+ *   I<decimal>            int64 (signed decimal)
+ *   R<16 lowercase hex>   real, numeric IEEE binary64 bit pattern
+ *   S<hexbytes> / S-      string bytes (empty is "-")
+ *   A[<elem>,...]         array (empty: A[])
+ *   O{<keyhex>:<value>,...} object, insertion order (empty: O{})
+ * Empty object keys print as "-". */
+static void cd_doc_value(const tg3json_value *v) {
+    size_t i, j;
+    if (!v) { printf("N"); return; }
+    switch (v->type) {
+    case TG3JSON_NULL:
+        printf("N");
+        break;
+    case TG3JSON_BOOL:
+        printf(v->u.boolean ? "B1" : "B0");
+        break;
+    case TG3JSON_INT:
+        printf("I%lld", (long long)v->u.integer);
+        break;
+    case TG3JSON_REAL: {
+        uint64_t bits;
+        memcpy(&bits, &v->u.real, sizeof(bits));
+        printf("R%016llx", (unsigned long long)bits);
+        break;
+    }
+    case TG3JSON_STRING:
+        printf("S");
+        if (v->u.string.len == 0) printf("-");
+        else for (i = 0; i < v->u.string.len; ++i)
+            printf("%02x", (unsigned)(unsigned char)v->u.string.ptr[i]);
+        break;
+    case TG3JSON_ARRAY:
+        printf("A[");
+        for (i = 0; i < v->u.array.count; ++i) {
+            if (i) printf(",");
+            cd_doc_value(&v->u.array.items[i]);
+        }
+        printf("]");
+        break;
+    case TG3JSON_OBJECT:
+        printf("O{");
+        for (i = 0; i < v->u.object.count; ++i) {
+            const tg3json_object_entry *e = &v->u.object.items[i];
+            if (i) printf(",");
+            if (e->key_len == 0) printf("-");
+            else for (j = 0; j < e->key_len; ++j)
+                printf("%02x", (unsigned)(unsigned char)e->key[j]);
+            printf(":");
+            cd_doc_value(e->value);
+        }
+        printf("}");
+        break;
+    default:
+        printf("?");
+        break;
+    }
+}
+
 int main(void) {
     static char line[1 << 20];
     while (fgets(line, sizeof(line), stdin)) {
@@ -50,6 +165,311 @@ int main(void) {
             } else {
                 printf("0\n");
             }
+        } else if (strncmp(line, "comp ", 5) == 0) {
+            int32_t v = (int32_t)strtol(line + 5, NULL, 10);
+            printf("%u\n", (unsigned)(uint32_t)tg3_component_size(v));
+        } else if (strncmp(line, "ncomp ", 6) == 0) {
+            int32_t v = (int32_t)strtol(line + 6, NULL, 10);
+            printf("%u\n", (unsigned)(uint32_t)tg3_num_components(v));
+        } else if (strncmp(line, "b64len ", 7) == 0) {
+            unsigned long long n = strtoull(line + 7, NULL, 10);
+            printf("%llu\n", (unsigned long long)tg3__b64_decoded_len((size_t)n));
+        } else if (strncmp(line, "b64char ", 8) == 0) {
+            unsigned long c = strtoul(line + 8, NULL, 10);
+            printf("%u\n", (unsigned)(uint32_t)tg3__b64_decode_char((unsigned char)c));
+        } else if (strncmp(line, "dur ", 4) == 0) {
+            const char *hex = line + 4;
+            size_t len = strlen(hex) / 2, i;
+            char *d = (char *)malloc(len ? len : 1);
+            for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            printf("%d\n", tg3_is_data_uri(d, (uint32_t)len));
+            free(d);
+        } else if (strncmp(line, "b64trim ", 8) == 0) {
+            const char *hex = line + 8;
+            size_t len = strcmp(hex, ".") == 0 ? 0 : strlen(hex) / 2, i;
+            char *d = (char *)malloc(len ? len : 1);
+            for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            printf("%llu\n", (unsigned long long)tg3__b64_trim_len(d, len));
+            free(d);
+        } else if (strncmp(line, "idx ", 4) == 0) {
+            long long i;
+            unsigned long long n;
+            if (sscanf(line + 4, "%lld %llu", &i, &n) != 2) { puts("BADLINE"); continue; }
+            printf("%d\n", tg3__idx_ok((int32_t)i, (uint32_t)n));
+        } else if (strncmp(line, "optidx ", 7) == 0) {
+            long long i;
+            unsigned long long n;
+            if (sscanf(line + 7, "%lld %llu", &i, &n) != 2) { puts("BADLINE"); continue; }
+            printf("%d\n", tg3__opt_idx_ok((int32_t)i, (uint32_t)n));
+        } else if (strncmp(line, "fits ", 5) == 0) {
+            unsigned long long o, l, c;
+            if (sscanf(line + 5, "%llu %llu %llu", &o, &l, &c) != 3) { puts("BADLINE"); continue; }
+            printf("%d\n", tg3__range_fits((uint64_t)o, (uint64_t)l, (uint64_t)c));
+        } else if (strncmp(line, "ct ", 3) == 0) {
+            int32_t v = (int32_t)strtol(line + 3, NULL, 10);
+            printf("%d\n", tg3__ct_ok_for_accessor(v));
+        } else if (strncmp(line, "sct ", 4) == 0) {
+            int32_t v = (int32_t)strtol(line + 4, NULL, 10);
+            printf("%d\n", tg3__ct_ok_for_sparse_index(v));
+        } else if (strncmp(line, "streqcnull ", 11) == 0) {
+            const char *hex = line + 11;
+            size_t la = strcmp(hex, ".") == 0 ? 0 : strlen(hex) / 2, i;
+            char ba[256];
+            tg3_str sa;
+            if (la > sizeof(ba)) { puts("TOOBIG"); continue; }
+            for (i = 0; i < la; ++i) ba[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            sa.data = ba; sa.len = (uint32_t)la;
+            printf("%d\n", tg3__str_eq_cstr(&sa, NULL));
+        } else if (strncmp(line, "streqc ", 7) == 0) {
+            char hexa[600], hexc[600];
+            size_t la, lc, i;
+            char ba[256], bc[256];
+            tg3_str sa;
+            if (sscanf(line + 7, "%599s %599s", hexa, hexc) != 2) { puts("BADLINE"); continue; }
+            la = strcmp(hexa, ".") == 0 ? 0 : strlen(hexa) / 2;
+            lc = strcmp(hexc, ".") == 0 ? 0 : strlen(hexc) / 2;
+            if (la > sizeof(ba) || lc >= sizeof(bc)) { puts("TOOBIG"); continue; }
+            for (i = 0; i < la; ++i) ba[i] = (char)(hexval(hexa[2 * i]) * 16 + hexval(hexa[2 * i + 1]));
+            for (i = 0; i < lc; ++i) bc[i] = (char)(hexval(hexc[2 * i]) * 16 + hexval(hexc[2 * i + 1]));
+            bc[lc] = 0;
+            sa.data = ba; sa.len = (uint32_t)la;
+            printf("%d\n", tg3__str_eq_cstr(&sa, bc));
+        } else if (strncmp(line, "streq ", 6) == 0) {
+            char hexa[600], hexb[600];
+            size_t la, lb, i;
+            char ba[256], bb[256];
+            tg3_str sa, sb;
+            if (sscanf(line + 6, "%599s %599s", hexa, hexb) != 2) { puts("BADLINE"); continue; }
+            la = strcmp(hexa, ".") == 0 ? 0 : strlen(hexa) / 2;
+            lb = strcmp(hexb, ".") == 0 ? 0 : strlen(hexb) / 2;
+            if (la > sizeof(ba) || lb > sizeof(bb)) { puts("TOOBIG"); continue; }
+            for (i = 0; i < la; ++i) ba[i] = (char)(hexval(hexa[2 * i]) * 16 + hexval(hexa[2 * i + 1]));
+            for (i = 0; i < lb; ++i) bb[i] = (char)(hexval(hexb[2 * i]) * 16 + hexval(hexb[2 * i + 1]));
+            sa.data = ba; sa.len = (uint32_t)la;
+            sb.data = bb; sb.len = (uint32_t)lb;
+            printf("%d\n", tg3__str_eq(&sa, &sb));
+        } else if (strncmp(line, "i64span ", 8) == 0) {
+            /* i64span HEX ("." = empty): tg3json__parse_int64_span over the bytes. */
+            static char d[4096];
+            const char *hex = line + 8;
+            size_t len = 0, i;
+            int64_t v = 0;
+            int r;
+            if (strcmp(hex, ".") != 0) {
+                len = strlen(hex) / 2;
+                for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            }
+            r = tg3json__parse_int64_span(d, d + len, &v);
+            if (r) printf("1 %lld\n", (long long)v);
+            else printf(v == 0 ? "0\n" : "0 WROTE\n");
+        } else if (strncmp(line, "doc ", 4) == 0) {
+            /* doc F32 HEX ("." = empty): complete document parse with
+             * depth_limit=100000 and parse_float32=F32, then canonical tree. */
+            unsigned f32 = 0;
+            int off = 0;
+            const char *hex;
+            static char d[1 << 16];
+            size_t len = 0, i;
+            tg3json_value value;
+            tg3json_parse_options opt;
+            const char *errpos = NULL;
+            int r;
+            if (sscanf(line + 4, "%u %n", &f32, &off) != 1) { puts("BADLINE"); continue; }
+            hex = line + 4 + off;
+            if (strcmp(hex, ".") != 0) {
+                len = strlen(hex) / 2;
+                if (len > sizeof(d)) { puts("TOOBIG"); continue; }
+                for (i = 0; i < len; ++i)
+                    d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            }
+            memset(&value, 0, sizeof(value));
+            memset(&opt, 0, sizeof(opt));
+            opt.depth_limit = 100000;
+            opt.memory_budget = 0;
+            opt.max_single_alloc = 0;
+            opt.max_string_length = 0;
+            opt.parse_float32 = (int)f32;
+            r = tg3json_parse_n_opts(d, len, &opt, &value, &errpos);
+            if (!r) {
+                tg3json_value_free(&value);
+                printf("0\n");
+            } else {
+                cd_doc_value(&value);
+                printf("\n");
+                tg3json_value_free(&value);
+            }
+        } else if (strncmp(line, "jstr ", 5) == 0) {
+            /* jstr HEX ("." = empty): tg3json__parse_string_raw, no limits. */
+            static char d[1 << 15];
+            const char *hex = line + 5;
+            size_t len = 0, i, olen = 0;
+            char *out = NULL;
+            tg3json__parser ps;
+            int r;
+            if (strcmp(hex, ".") != 0) {
+                len = strlen(hex) / 2;
+                for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            }
+            memset(&ps, 0, sizeof(ps));
+            ps.cur = d;
+            ps.end = d + len;
+            r = tg3json__parse_string_raw(&ps, &out, &olen);
+            if (r) {
+                printf("1 ");
+                if (olen == 0) printf("-");
+                for (i = 0; i < olen; ++i) printf("%02x", (unsigned char)out[i]);
+                printf(" %ld\n", (long)(ps.cur - d));
+                if (out) free(out);
+            } else {
+                printf("0 @%ld%s\n", ps.error ? (long)(ps.error - d) : -1L, ps.sbuf ? " LEAK" : "");
+            }
+        } else if (strncmp(line, "f64 ", 4) == 0) {
+            /* f64 HEX ("." = empty): tg3json__parse_f64_c with local scratch. */
+            static char d[1 << 15];
+            const char *hex = line + 4;
+            size_t len = 0, i;
+            tg3json__f64_scratch sc;
+            double out;
+            uint64_t sentinel = 0x1122334455667788ULL;
+            uint64_t obits = 0;
+            int r;
+            if (strcmp(hex, ".") != 0) {
+                len = strlen(hex) / 2;
+                if (len > sizeof(d)) { puts("TOOBIG"); continue; }
+                for (i = 0; i < len; ++i) d[i] = (char)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+            }
+            memcpy(&out, &sentinel, sizeof(out));
+            r = tg3json__parse_f64_c(d, d + len, &out, &sc);
+            memcpy(&obits, &out, sizeof(obits));
+            if (r) printf("R %016llx\n", (unsigned long long)obits);
+            else printf("%s\n", obits == sentinel ? "0" : "0 MODIFIED");
+        } else if (strncmp(line, "unit ", 5) == 0) {
+            unsigned long long bits = strtoull(line + 5, NULL, 16);
+            double v;
+            memcpy(&v, &bits, sizeof(v));
+            printf("%d\n", tg3__unit_interval(v));
+        } else if (strncmp(line, "specrep ", 8) == 0) {
+            /* tg3__spec_report with a real error stack: the returned
+             * counter must equal what MiniC computes, and the number of
+             * entries actually pushed must equal the counter increase
+             * (the `.sink` pushes exactly once per executed call). */
+            unsigned long r, mk, k;
+            tg3__parse_ctx ctx;
+            tg3_error_stack es;
+            uint32_t ret;
+            if (sscanf(line + 8, "%lu %lu %lu", &r, &mk, &k) != 3) { puts("BADLINE"); continue; }
+            memset(&ctx, 0, sizeof(ctx));
+            tg3_error_stack_init(&es);
+            ctx.errors = &es;
+            ret = tg3__spec_report(&ctx, (int32_t)TG3_SEVERITY_WARNING, (uint32_t)r,
+                                   (uint32_t)mk, (uint32_t)k, "/x", "x", 7u);
+            if (es.count != ret - (uint32_t)r) printf("PUSHMISMATCH %u %u\n", es.count, ret);
+            else printf("%u\n", ret);
+            tg3_error_stack_free(&es);
+        } else if (strncmp(line, "arena ", 6) == 0) {
+            /* arena BUDGET MAXSINGLE BLOCKSIZE ALLOCBUDGET n1 n2 ... :
+             * tg3__arena_init, the allocations, then tg3__arena_destroy. */
+            unsigned long long bud, maxs, rem, sz;
+            unsigned bsz;
+            int off = 0, used;
+            const char *q;
+            if (sscanf(line + 6, "%llu %llu %u %llu%n", &bud, &maxs, &bsz, &rem, &off) != 4) {
+                puts("BADLINE");
+                continue;
+            }
+            cd_n = 0;
+            cd_rem = rem;
+            cd_bad = 0;
+            cd_frees = 0;
+            memset(&cd_arena, 0, sizeof(cd_arena));
+            cd_arena.alloc.alloc = cd_alloc;
+            cd_arena.alloc.free = cd_free;
+            tg3__arena_init(&cd_arena, bud, maxs, bsz);
+            q = line + 6 + off;
+            printf("A");
+            while (sscanf(q, "%llu%n", &sz, &used) == 1) {
+                cd_print_ptr(tg3__arena_alloc(&cd_arena, (size_t)sz));
+                q += used;
+            }
+            tg3__arena_destroy(&cd_arena);
+            printf(" D%d%s\n", cd_frees, cd_bad ? " FREEBAD" : "");
+        } else if (strncmp(line, "astr ", 5) == 0) {
+            /* astr BUDGET MAXSINGLE BLOCKSIZE ALLOCBUDGET hex1 hex2 ... ("-" = empty):
+             * tg3__arena_strdup of each string, read every copy back, destroy. */
+            unsigned long long bud, maxs, rem;
+            unsigned bsz;
+            int off = 0, used;
+            const char *q;
+            static char tok[1 << 16];
+            static char *res[256];
+            static size_t lens[256];
+            unsigned k = 0, j;
+            if (sscanf(line + 5, "%llu %llu %u %llu%n", &bud, &maxs, &bsz, &rem, &off) != 4) {
+                puts("BADLINE");
+                continue;
+            }
+            cd_n = 0;
+            cd_rem = rem;
+            cd_bad = 0;
+            cd_frees = 0;
+            memset(&cd_arena, 0, sizeof(cd_arena));
+            cd_arena.alloc.alloc = cd_alloc;
+            cd_arena.alloc.free = cd_free;
+            tg3__arena_init(&cd_arena, bud, maxs, bsz);
+            q = line + 5 + off;
+            printf("S");
+            while (k < 256 && sscanf(q, "%65535s%n", tok, &used) == 1) {
+                static uint8_t src[1 << 15];
+                size_t sl = 0;
+                if (strcmp(tok, "-") != 0) {
+                    for (sl = 0; tok[2 * sl] && tok[2 * sl + 1]; ++sl)
+                        src[sl] = (uint8_t)(hexval(tok[2 * sl]) * 16 + hexval(tok[2 * sl + 1]));
+                }
+                res[k] = tg3__arena_strdup(&cd_arena, (const char *)src, sl);
+                lens[k] = sl;
+                cd_print_ptr(res[k]);
+                ++k;
+                q += used;
+            }
+            printf(" :");
+            for (j = 0; j < k; ++j) {
+                size_t i2;
+                if (!res[j]) { printf(" -"); continue; }
+                printf(" ");
+                for (i2 = 0; i2 <= lens[j]; ++i2) printf("%02x", (unsigned)(uint8_t)res[j][i2]);
+            }
+            tg3__arena_destroy(&cd_arena);
+            printf(" D%d%s\n", cd_frees, cd_bad ? " FREEBAD" : "");
+        } else if (strncmp(line, "reprange ", 9) == 0) {
+            /* tg3__rep_range: returns the range_fits verdict and pushes
+             * exactly one entry when it fails. */
+            unsigned long long o, l, c;
+            tg3__parse_ctx ctx;
+            tg3_error_stack es;
+            int32_t ret;
+            if (sscanf(line + 9, "%llu %llu %llu", &o, &l, &c) != 3) { puts("BADLINE"); continue; }
+            memset(&ctx, 0, sizeof(ctx));
+            tg3_error_stack_init(&es);
+            ctx.errors = &es;
+            ret = tg3__rep_range(&ctx, (uint64_t)o, (uint64_t)l, (uint64_t)c, "x");
+            if (es.count != (ret ? 0u : 1u)) printf("PUSHMISMATCH %u %d\n", es.count, ret);
+            else printf("%d\n", ret);
+            tg3_error_stack_free(&es);
+        } else if (strncmp(line, "idxrep ", 7) == 0) {
+            /* tg3__idx_rep0: the returned counter, and one push per
+             * counted error. */
+            int e, ok;
+            tg3__parse_ctx ctx;
+            tg3_error_stack es;
+            int32_t ret;
+            if (sscanf(line + 7, "%d %d", &e, &ok) != 2) { puts("BADLINE"); continue; }
+            memset(&ctx, 0, sizeof(ctx));
+            tg3_error_stack_init(&es);
+            ctx.errors = &es;
+            ret = tg3__idx_rep0(&ctx, (int32_t)e, (int32_t)ok, "/x", "%d %u", 1, 2u);
+            if ((int32_t)es.count != ret - (int32_t)e) printf("PUSHMISMATCH %u %d\n", es.count, ret);
+            else printf("%d\n", ret);
+            tg3_error_stack_free(&es);
         } else {
             puts("BADLINE");
         }

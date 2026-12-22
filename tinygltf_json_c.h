@@ -126,6 +126,10 @@ char *tg3json_stringify_pretty(const tg3json_value *value, int indent, size_t *o
 
 #ifdef TINYGLTF_JSON_C_IMPLEMENTATION
 
+/* TG3JSON_USE_STDLIB_FPCONV only selects how the *writer* produces the
+ * digits of a double (snprintf("%.17g") vs. the built-in digit loop).  The
+ * reader always uses the exact converter below, so parsing is correctly
+ * rounded and locale independent on every platform. */
 #ifndef TINYGLTF_JSON_NO_STDLIB
   #include <stdlib.h>
   #include <string.h>
@@ -285,156 +289,607 @@ static int tg3json__is_inf_bits(uint64_t bits) {
     return (bits & 0x7fffffffffffffffULL) == 0x7ff0000000000000ULL;
 }
 
-#if !TG3JSON_USE_STDLIB_FPCONV
+
+/* ---- Exact decimal -> binary64 conversion --------------------------------
+ *
+ * Correctly rounded (round to nearest, ties to even), locale independent and
+ * free of libc: the JSON parser must produce identical bits on every platform.
+ *
+ * A token is read as  v = D * 10^e10  where D is the integer formed by the
+ * first TG3JSON_F64_MAX_DIGITS significant decimal digits; any further
+ * nonzero digit sets `sticky`.  A midpoint between two adjacent binary64
+ * values is a dyadic rational with at most 767 significant decimal digits, so
+ * with 800 digits kept no midpoint can lie strictly inside the half-open
+ * interval [D*10^e10, (D+1)*10^e10).  The only undecided case is
+ * D*10^e10 == midpoint, which `sticky` resolves.
+ *
+ * The value is evaluated exactly as (D * 5^e10) / 5^(-e10) * 2^e10 in fixed
+ * width big integers, then divided once with the remainder deciding the
+ * rounding direction.
+ */
+
+#define TG3JSON_F64_MAX_DIGITS 800
+/* 5888 bits.  Worst intermediate: 800-digit D * 5^309 shifted left by 1383
+ * (~4760 bits); the denominator side peaks at ~4790 bits. */
+#define TG3JSON_F64_LIMBS 184
+#define TG3JSON_F64_OVERFLOW_DECEXP 309
+#define TG3JSON_F64_UNDERFLOW_DECEXP (-350)
+/* INT64_MAX + 1001: a saturated exponent magnitude can never be cancelled
+ * by an integer-part length of at most INT64_MAX to reach |dec_exp| <= 1000. */
+#define TG3JSON_F64_EXP_SAT 9223372036854776808ULL
+#define TG3JSON_F64_EXP_CLAMP 1000
+
 static double tg3json__double_from_bits(uint64_t bits) {
     double v = 0.0;
     TINYGLTF_JSON_MEMCPY(&v, &bits, sizeof(v));
     return v;
 }
 
-static long double tg3json__pow10_ld(int exp10) {
-    long double v = 1.0L;
-    if (exp10 < 0) {
-        exp10 = -exp10;
-        while (exp10 >= 16) {
-            v *= 1.0e-16L;
-            exp10 -= 16;
+/* Round a finite binary64 bit pattern through binary32 (nearest, ties even)
+ * and return the widened binary64 bit pattern.  Pure integer arithmetic so
+ * the conversion is identical everywhere and mechanically translatable. */
+static uint64_t tg3json__f64_to_f32_widen_bits(uint64_t bits) {
+    uint64_t sign = bits >> 63;
+    uint64_t exp = (bits >> 52) & 0x7FFULL;
+    uint64_t mant = bits & 0xFFFFFFFFFFFFFULL;
+    uint64_t M, q, rem, half, m32, fbits;
+    int e, s;
+    if (exp == 0x7FFULL) return bits;
+    if (exp == 0) return sign << 63;
+    e = (int)exp - 1023;
+    M = 0x10000000000000ULL | mant;
+    if (e < -150) return sign << 63;
+    if (e < -126) {
+        s = -(e + 97);
+        q = M >> s;
+        rem = M & ((1ULL << s) - 1ULL);
+        half = 1ULL << (s - 1);
+        if (rem > half || (rem == half && (q & 1ULL) != 0)) q += 1;
+        if (q >= 0x800000ULL) return (sign << 63) | (0x381ULL << 52);
+        if (q == 0) return sign << 63;
+        m32 = q;
+        e = 897;
+        while ((m32 & 0x800000ULL) == 0) {
+            m32 <<= 1;
+            e -= 1;
         }
-        while (exp10-- > 0) v *= 0.1L;
-    } else {
-        while (exp10 >= 16) {
-            v *= 1.0e16L;
-            exp10 -= 16;
-        }
-        while (exp10-- > 0) v *= 10.0L;
+        return (sign << 63) | ((uint64_t)e << 52) | ((m32 & 0x7FFFFFULL) << 29);
     }
+    q = M >> 29;
+    rem = M & 0x1FFFFFFFULL;
+    half = 0x10000000ULL;
+    if (rem > half || (rem == half && (q & 1ULL) != 0)) q += 1;
+    if (q == 0x1000000ULL) {
+        q = 0x800000ULL;
+        e += 1;
+    }
+    if (e > 127) return (sign << 63) | 0x7FF0000000000000ULL;
+    fbits = (uint64_t)(e + 127);
+    return (sign << 63) | ((fbits + 896ULL) << 52) | ((q & 0x7FFFFFULL) << 29);
+}
+
+typedef struct {
+    uint32_t w[TG3JSON_F64_LIMBS];
+    int      len; /* significant limbs; w[len..] are never read */
+} tg3json__bn;
+
+typedef struct {
+    char        digs[TG3JSON_F64_MAX_DIGITS];
+    tg3json__bn num;
+    tg3json__bn den;
+    tg3json__bn tmp;
+    int         neg;
+    int         ndig;
+    int         sticky;
+    int         seen_nz;
+    int         exp_sign;
+    int64_t     int_count;
+    int64_t     lead_zeros;
+    uint64_t    exp_mag;
+} tg3json__f64_scratch;
+
+static void tg3json__bn_zero(tg3json__bn *a) { a->len = 0; }
+
+static void tg3json__bn_norm(tg3json__bn *a) {
+    while (a->len > 0 && a->w[a->len - 1] == 0u) a->len -= 1;
+}
+
+static void tg3json__bn_copy(tg3json__bn *dst, const tg3json__bn *src) {
+    int i;
+    for (i = 0; i < src->len; ++i) dst->w[i] = src->w[i];
+    dst->len = src->len;
+}
+
+static int tg3json__bn_mul_small(tg3json__bn *a, uint32_t m) {
+    uint64_t carry = 0;
+    int i;
+    for (i = 0; i < a->len; ++i) {
+        uint64_t cur = (uint64_t)a->w[i] * (uint64_t)m + carry;
+        a->w[i] = (uint32_t)cur;
+        carry = cur >> 32;
+    }
+    if (carry != 0) {
+        if (a->len >= TG3JSON_F64_LIMBS) return 0;
+        a->w[a->len] = (uint32_t)carry;
+        ++a->len;
+    }
+    return 1;
+}
+
+static int tg3json__bn_add_small(tg3json__bn *a, uint32_t v) {
+    uint64_t carry = v;
+    int i;
+    for (i = 0; i < a->len && carry != 0; ++i) {
+        uint64_t cur = (uint64_t)a->w[i] + carry;
+        a->w[i] = (uint32_t)cur;
+        carry = cur >> 32;
+    }
+    if (carry != 0) {
+        if (a->len >= TG3JSON_F64_LIMBS) return 0;
+        a->w[a->len] = (uint32_t)carry;
+        ++a->len;
+    }
+    if (a->len == 0 && v != 0) {
+        a->w[0] = v;
+        a->len = 1;
+    }
+    return 1;
+}
+
+/* floor(log2(a)) + 1, or 0 for zero. */
+static int tg3json__bn_bitlen(const tg3json__bn *a) {
+    uint32_t x;
+    int b = 0;
+    if (a->len == 0) return 0;
+    x = a->w[a->len - 1];
+    while (x != 0u) { x >>= 1; ++b; }
+    return (a->len - 1) * 32 + b;
+}
+
+static int tg3json__bn_cmp(const tg3json__bn *a, const tg3json__bn *b) {
+    int i;
+    if (a->len != b->len) return a->len > b->len ? 1 : -1;
+    for (i = a->len - 1; i >= 0; --i) {
+        if (a->w[i] != b->w[i]) return a->w[i] > b->w[i] ? 1 : -1;
+    }
+    return 0;
+}
+
+/* a <<= k.  Returns 0 (leaving a unmodified) if the result does not fit. */
+static int tg3json__bn_shl(tg3json__bn *a, int k) {
+    int words, bits, i;
+    uint32_t carry;
+    if (k <= 0 || a->len == 0) return 1;
+    if (tg3json__bn_bitlen(a) + k > (int)(TG3JSON_F64_LIMBS * 32)) return 0;
+    words = k / 32;
+    bits = k % 32;
+    if (a->len + words + (bits != 0 ? 1 : 0) > TG3JSON_F64_LIMBS) return 0;
+    if (words > 0) {
+        for (i = a->len - 1; i >= 0; --i) a->w[i + words] = a->w[i];
+        for (i = 0; i < words; ++i) a->w[i] = 0u;
+        a->len += words;
+    }
+    if (bits > 0) {
+        carry = 0u;
+        for (i = words; i < a->len; ++i) {
+            uint32_t cur = a->w[i];
+            a->w[i] = (cur << bits) | carry;
+            carry = cur >> (32 - bits);
+        }
+        if (carry != 0u) {
+            a->w[a->len] = carry;
+            ++a->len;
+        }
+    }
+    tg3json__bn_norm(a);
+    return 1;
+}
+
+/* Compare `a` with (b << k), where k >= 0. */
+static int tg3json__bn_cmp_shl(const tg3json__bn *a, const tg3json__bn *b, int k) {
+    int words = k / 32;
+    int bits = k % 32;
+    int blen = b->len + words + (bits != 0 ? 1 : 0);
+    int i;
+    if (b->len == 0) return a->len == 0 ? 0 : 1;
+    if (bits != 0 && (b->w[b->len - 1] >> (32 - bits)) == 0u) blen -= 1;
+    if (a->len != blen) return a->len > blen ? 1 : -1;
+    for (i = blen - 1; i >= 0; --i) {
+        int idx = i - words;
+        uint32_t v = 0u;
+        if (idx >= 0 && idx < b->len) {
+            v = bits ? (b->w[idx] << bits) : b->w[idx];
+            if (bits != 0 && idx - 1 >= 0) v |= b->w[idx - 1] >> (32 - bits);
+        } else if (bits != 0 && idx == b->len) {
+            v = b->w[b->len - 1] >> (32 - bits);
+        }
+        if (a->w[i] != v) return a->w[i] > v ? 1 : -1;
+    }
+    return 0;
+}
+
+/* a -= (b << k), requires a >= (b << k). */
+static void tg3json__bn_sub_shl(tg3json__bn *a, const tg3json__bn *b, int k) {
+    int words = k / 32;
+    int bits = k % 32;
+    int n = a->len;
+    int64_t borrow = 0;
+    int i;
+    for (i = 0; i < n; ++i) {
+        int idx = i - words;
+        uint32_t v = 0u;
+        int64_t cur;
+        if (idx >= 0 && idx < b->len) {
+            v = bits ? (b->w[idx] << bits) : b->w[idx];
+            if (bits != 0 && idx - 1 >= 0) v |= b->w[idx - 1] >> (32 - bits);
+        } else if (bits != 0 && idx == b->len) {
+            v = b->w[b->len - 1] >> (32 - bits);
+        }
+        cur = (int64_t)a->w[i] - (int64_t)v - borrow;
+        if (cur < 0) {
+            cur += (int64_t)1 << 32;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        a->w[i] = (uint32_t)cur;
+    }
+    tg3json__bn_norm(a);
+}
+
+static inline int tg3json__bn_bitlen_u64(uint64_t v) {
+    int b = 0;
+    while (v != 0) { v >>= 1; ++b; }
+    return b;
+}
+
+/* Bits [lo, lo+count) of `a`, count <= 32. */
+static inline uint64_t tg3json__bn_bits(const tg3json__bn *a, int lo, int count) {
+    int limb = lo / 32;
+    int off = lo % 32;
+    uint64_t v = (limb < a->len) ? (uint64_t)a->w[limb] : 0u;
+    if (off + count > 32 && limb + 1 < a->len) v |= (uint64_t)a->w[limb + 1] << 32;
+    v >>= off;
+    if (count < 64) v &= (((uint64_t)1 << count) - 1u);
     return v;
 }
-#endif
 
-static int tg3json__parse_f64_c(const char *start, const char *end, double *out) {
-#if TG3JSON_USE_STDLIB_FPCONV
-    size_t len = (size_t)(end - start);
-    char stack_buf[128];
-    char *buf = stack_buf;
-    char *parse_end = NULL;
-    double v;
-    if (len + 1 > sizeof(stack_buf)) {
-        buf = (char *)TINYGLTF_JSON_MALLOC(len + 1);
-        if (!buf) return 0;
+/* q = floor(num / den) with den < 2^64, `num` becomes the remainder.
+ * Chunked long division: `step` bits are shifted in at a time such that the
+ * running remainder always fits in 64 bits, so every chunk costs one hardware
+ * division.  Requires num/den < 2^54. */
+static uint64_t tg3json__bn_div_rem64(tg3json__bn *num, uint64_t d) {
+    uint64_t q = 0, rem = 0;
+    int step = 64 - tg3json__bn_bitlen_u64(d);
+    int nbits = tg3json__bn_bitlen(num);
+    int pos;
+    if (step > 32) step = 32;
+    if (step < 1) step = 1;
+    for (pos = nbits; pos > 0; pos -= step) {
+        int start = pos > step ? pos - step : 0;
+        int cbits = pos - start;
+        uint64_t chunk = tg3json__bn_bits(num, start, cbits);
+        rem = (rem << cbits) | chunk;
+        q = (q << cbits) | (rem / d);
+        rem = rem % d;
     }
-    if (len > 0) TINYGLTF_JSON_MEMCPY(buf, start, len);
-    buf[len] = '\0';
-    v = strtod(buf, &parse_end);
-    if (parse_end != buf + len || tg3json__is_inf_bits(tg3json__double_bits(v))) {
-        if (buf != stack_buf) TINYGLTF_JSON_FREE(buf);
-        return 0;
+    num->w[0] = (uint32_t)rem;
+    if (d >> 32) num->w[1] = (uint32_t)(rem >> 32);  /* keep w[1] only if reachable */
+    num->len = rem == 0 ? 0 : ((rem >> 32) != 0 ? 2 : 1);
+    return q;
+}
+
+/* q = floor(num / den); `num` becomes the remainder.  Requires num/den < 2^54. */
+static uint64_t tg3json__bn_div_rem(tg3json__bn *num, const tg3json__bn *den) {
+    uint64_t q = 0;
+    uint64_t d;
+    int i;
+    if (den->len == 0) return 0;
+    if (num->len > den->len + 2) return 0; /* caller guarantees this cannot happen */
+    if (den->len <= 2) {
+        d = den->len == 1 ? (uint64_t)den->w[0]
+                          : ((uint64_t)den->w[1] << 32) | (uint64_t)den->w[0];
+        /* The chunked loop needs at least one bit of headroom, i.e. d < 2^63. */
+        if (tg3json__bn_bitlen_u64(d) <= 63) {
+            q = tg3json__bn_div_rem64(num, d);
+            return q;
+        }
     }
-    if (buf != stack_buf) TINYGLTF_JSON_FREE(buf);
-    *out = v;
-    return 1;
-#else
+    for (i = 53; i >= 0; --i) {
+        if (tg3json__bn_cmp_shl(num, den, i) >= 0) {
+            tg3json__bn_sub_shl(num, den, i);
+            q |= (uint64_t)1 << i;
+        }
+    }
+    return q;
+}
+
+/* Round the quotient just computed: `rem` is the exact remainder of
+ * num/den, `sticky` marks a nonzero tail below the kept digits. */
+static uint64_t tg3json__bn_round(tg3json__bn *rem, const tg3json__bn *den,
+                                  uint64_t q, int sticky,
+                                  tg3json__bn *twice) {
+    int c;
+    int ok;
+    tg3json__bn_copy(twice, rem);
+    ok = tg3json__bn_shl(twice, 1);
+    if (!ok) return q;
+    c = tg3json__bn_cmp(twice, den);
+    if (c > 0) return q + 1u;
+    if (c < 0) return q;
+    /* exact tie on the truncated value: a nonzero tail lies above the
+     * midpoint, otherwise round half to even. */
+    if (sticky || (q & 1u)) return q + 1u;
+    return q;
+}
+
+static int tg3json__f64_scan(const char *start, const char *end,
+                             tg3json__f64_scratch *s) {
     const char *p = start;
-    int neg = 0;
-    int saw_digit = 0;
-    int nonzero_seen = 0;
-    int exp10 = 0;
-    uint64_t sig = 0;
-    int sig_digits = 0;
-    long double extra = 0.0L;
-    int extra_digits = 0;
-    int exp_sign = 1;
-    int exp_lit = 0;
-    long double v;
+    uint64_t d;
+    s->neg = 0;
+    s->ndig = 0;
+    s->sticky = 0;
+    s->seen_nz = 0;
+    s->exp_sign = 1;
+    s->int_count = 0;
+    s->lead_zeros = 0;
+    s->exp_mag = 0;
+    s->num.len = 0;
+    s->den.len = 0;
+    s->tmp.len = 0;
 
-    if (p < end && *p == '-') {
-        neg = 1;
-        ++p;
-    }
+    if (p < end && *p == '-') { s->neg = 1; ++p; }
     if (p >= end) return 0;
+
+    /* integer part */
     if (*p == '0') {
-        saw_digit = 1;
+        s->int_count = 1;
+        s->lead_zeros = 1;
         ++p;
     } else if (*p >= '1' && *p <= '9') {
-        do {
-            int d = *p - '0';
-            saw_digit = 1;
-            nonzero_seen = 1;
-            if (sig_digits < 19) {
-                sig = sig * 10u + (uint64_t)d;
-                ++sig_digits;
-            } else if (extra_digits < 64) {
-                extra = extra * 10.0L + (long double)d;
-                ++extra_digits;
-            } else {
-                ++exp10;
+        while (p < end && *p >= '0' && *p <= '9') {
+            s->int_count += 1;
+            if (!s->seen_nz) {
+                s->seen_nz = 1;
+                s->digs[s->ndig] = *p;
+                ++s->ndig;
+            } else if (s->ndig < TG3JSON_F64_MAX_DIGITS) {
+                s->digs[s->ndig] = *p;
+                ++s->ndig;
+            } else if (*p != '0') {
+                s->sticky = 1;
             }
             ++p;
-        } while (p < end && *p >= '0' && *p <= '9');
+        }
     } else {
         return 0;
     }
+
+    /* fraction part */
     if (p < end && *p == '.') {
         ++p;
         if (p >= end || *p < '0' || *p > '9') return 0;
-        do {
-            int d = *p - '0';
-            saw_digit = 1;
-            if (d != 0 || nonzero_seen) {
-                nonzero_seen = nonzero_seen || (d != 0);
-                if (sig_digits < 19) {
-                    sig = sig * 10u + (uint64_t)d;
-                    ++sig_digits;
-                    --exp10;
-                } else if (extra_digits < 64) {
-                    extra = extra * 10.0L + (long double)d;
-                    ++extra_digits;
-                    --exp10;
+        while (p < end && *p >= '0' && *p <= '9') {
+            if (!s->seen_nz) {
+                if (*p == '0') {
+                    s->lead_zeros += 1;
                 } else {
-                    --exp10;
+                    s->seen_nz = 1;
+                    s->digs[s->ndig] = *p;
+                    ++s->ndig;
                 }
-            } else {
-                --exp10;
+            } else if (s->ndig < TG3JSON_F64_MAX_DIGITS) {
+                s->digs[s->ndig] = *p;
+                ++s->ndig;
+            } else if (*p != '0') {
+                s->sticky = 1;
             }
             ++p;
-        } while (p < end && *p >= '0' && *p <= '9');
+        }
     }
-    if (!saw_digit) return 0;
+
+    /* exponent */
     if (p < end && (*p == 'e' || *p == 'E')) {
         ++p;
         if (p < end && (*p == '+' || *p == '-')) {
-            exp_sign = (*p == '-') ? -1 : 1;
+            s->exp_sign = (*p == '-') ? -1 : 1;
             ++p;
         }
         if (p >= end || *p < '0' || *p > '9') return 0;
         while (p < end && *p >= '0' && *p <= '9') {
-            if (exp_lit < 10000) exp_lit = exp_lit * 10 + (*p - '0');
+            d = (uint64_t)(unsigned)(*p - '0');
+            if (s->exp_mag < TG3JSON_F64_EXP_SAT) {
+                if (s->exp_mag > (TG3JSON_F64_EXP_SAT - d) / 10u) {
+                    s->exp_mag = TG3JSON_F64_EXP_SAT;
+                } else {
+                    s->exp_mag = s->exp_mag * 10u + d;
+                }
+            }
             ++p;
         }
-        exp10 += exp_sign * exp_lit;
     }
     if (p != end) return 0;
-    if (!nonzero_seen || sig_digits == 0) {
-        *out = neg ? tg3json__double_from_bits(0x8000000000000000ULL) : 0.0;
-        return 1;
-    }
-    if (exp10 > 309) return 0;
-    if (exp10 < -4000) {
-        *out = neg ? tg3json__double_from_bits(0x8000000000000000ULL) : 0.0;
-        return 1;
-    }
-    v = (long double)sig;
-    if (extra_digits > 0) {
-        v = v * tg3json__pow10_ld(extra_digits) + extra;
-    }
-    if (exp10 != 0) v *= tg3json__pow10_ld(exp10);
-    if (neg) v = -v;
-    *out = (double)v;
-    if (tg3json__is_inf_bits(tg3json__double_bits(*out))) return 0;
     return 1;
-#endif
 }
 
+/* Leading decimal exponent (int_count - 1 - lead_zeros) + signed(exp_mag),
+ * clamped to [-TG3JSON_F64_EXP_CLAMP, TG3JSON_F64_EXP_CLAMP]. */
+static int tg3json__f64_dec_exp(const tg3json__f64_scratch *s) {
+    int64_t base;
+    uint64_t bmag;
+    uint64_t emag = s->exp_mag;
+    uint64_t diff;
+    int64_t sum;
+
+    base = s->int_count - 1 - s->lead_zeros;
+    if (base == 0) {
+        if (emag > TG3JSON_F64_EXP_CLAMP) return s->exp_sign > 0 ? TG3JSON_F64_EXP_CLAMP : -TG3JSON_F64_EXP_CLAMP;
+        return s->exp_sign > 0 ? (int)emag : -(int)emag;
+    }
+    if (base > 0) {
+        bmag = (uint64_t)base;
+        if (s->exp_sign > 0) {
+            if (bmag > (uint64_t)TG3JSON_F64_EXP_CLAMP) return TG3JSON_F64_EXP_CLAMP;
+            if (emag > (uint64_t)TG3JSON_F64_EXP_CLAMP) return TG3JSON_F64_EXP_CLAMP;
+            if (bmag > (uint64_t)TG3JSON_F64_EXP_CLAMP - emag) return TG3JSON_F64_EXP_CLAMP;
+            return (int)(bmag + emag);
+        }
+        if (emag >= bmag) {
+            diff = emag - bmag;
+            if (diff > (uint64_t)TG3JSON_F64_EXP_CLAMP) return -TG3JSON_F64_EXP_CLAMP;
+            return -(int)diff;
+        }
+        diff = bmag - emag;
+        if (diff > (uint64_t)TG3JSON_F64_EXP_CLAMP) return TG3JSON_F64_EXP_CLAMP;
+        return (int)diff;
+    }
+    bmag = (uint64_t)(-base);
+    if (s->exp_sign < 0) {
+        if (bmag > (uint64_t)TG3JSON_F64_EXP_CLAMP) return -TG3JSON_F64_EXP_CLAMP;
+        if (emag > (uint64_t)TG3JSON_F64_EXP_CLAMP) return -TG3JSON_F64_EXP_CLAMP;
+        if (bmag > (uint64_t)TG3JSON_F64_EXP_CLAMP - emag) return -TG3JSON_F64_EXP_CLAMP;
+        sum = (int64_t)(bmag + emag);
+        return -(int)sum;
+    }
+    if (emag >= bmag) {
+        diff = emag - bmag;
+        if (diff > (uint64_t)TG3JSON_F64_EXP_CLAMP) return TG3JSON_F64_EXP_CLAMP;
+        return (int)diff;
+    }
+    diff = bmag - emag;
+    if (diff > (uint64_t)TG3JSON_F64_EXP_CLAMP) return -TG3JSON_F64_EXP_CLAMP;
+    return -(int)diff;
+}
+
+static int tg3json__f64_round(tg3json__f64_scratch *s, uint64_t *bits_out) {
+    int dec_exp;
+    int e10;
+    int E;
+    int shift;
+    int la;
+    int lb;
+    int d;
+    int i;
+    int ok;
+    uint64_t q;
+    uint64_t bits;
+
+    if (!s->seen_nz) {
+        bits = s->neg ? ((uint64_t)1 << 63) : 0u;
+        *bits_out = bits;
+        return 1;
+    }
+
+    dec_exp = tg3json__f64_dec_exp(s);
+    if (dec_exp > TG3JSON_F64_OVERFLOW_DECEXP) return 0;
+    if (dec_exp < TG3JSON_F64_UNDERFLOW_DECEXP) {
+        bits = s->neg ? ((uint64_t)1 << 63) : 0u;
+        *bits_out = bits;
+        return 1;
+    }
+
+    e10 = dec_exp - (s->ndig - 1);
+
+    tg3json__bn_zero(&s->num);
+    tg3json__bn_zero(&s->den);
+    s->den.w[0] = 1u;
+    s->den.len = 1;
+    for (i = 0; i < s->ndig; ) {
+        uint32_t chunk = 0;
+        uint32_t scale = 1;
+        int k = 0;
+        while (k < 9 && i + k < s->ndig) {
+            chunk = chunk * 10u + (uint32_t)(s->digs[i + k] - '0');
+            scale *= 10u;
+            ++k;
+        }
+        ok = tg3json__bn_mul_small(&s->num, scale);
+        if (!ok) return 0;
+        ok = tg3json__bn_add_small(&s->num, chunk);
+        if (!ok) return 0;
+        i += k;
+    }
+    if (e10 >= 0) {
+        for (i = 0; i < e10; ++i) {
+            ok = tg3json__bn_mul_small(&s->num, 5u);
+            if (!ok) return 0;
+        }
+    } else {
+        for (i = 0; i < -e10; ++i) {
+            ok = tg3json__bn_mul_small(&s->den, 5u);
+            if (!ok) return 0;
+        }
+    }
+
+    la = tg3json__bn_bitlen(&s->num);
+    lb = tg3json__bn_bitlen(&s->den);
+    d = la - lb;
+    if (d >= 0) {
+        tg3json__bn_copy(&s->tmp, &s->den);
+        ok = tg3json__bn_shl(&s->tmp, d);
+        if (!ok) E = d - 1;
+        else E = tg3json__bn_cmp(&s->num, &s->tmp) < 0 ? d - 1 : d;
+    } else {
+        tg3json__bn_copy(&s->tmp, &s->num);
+        ok = tg3json__bn_shl(&s->tmp, -d);
+        if (!ok) E = d;
+        else E = tg3json__bn_cmp(&s->tmp, &s->den) < 0 ? d - 1 : d;
+    }
+    E += e10;
+    if (E > 1023) return 0;
+
+    if (E >= -1022) {
+        shift = e10 - (E - 52);
+        if (shift > 0) {
+            ok = tg3json__bn_shl(&s->num, shift);
+            if (!ok) return 0;
+        } else if (shift < 0) {
+            ok = tg3json__bn_shl(&s->den, -shift);
+            if (!ok) return 0;
+        }
+        q = tg3json__bn_div_rem(&s->num, &s->den);
+        q = tg3json__bn_round(&s->num, &s->den, q, s->sticky, &s->tmp);
+        if (q == ((uint64_t)1 << 53)) {
+            q >>= 1;
+            E += 1;
+            if (E > 1023) return 0;
+        }
+        bits = ((uint64_t)(uint32_t)(E + 1023) << 52) | (q & 0xfffffffffffffULL);
+    } else {
+        shift = e10 + 1074;
+        if (shift > 0) {
+            ok = tg3json__bn_shl(&s->num, shift);
+            if (!ok) return 0;
+        } else if (shift < 0) {
+            ok = tg3json__bn_shl(&s->den, -shift);
+            if (!ok) return 0;
+        }
+        q = tg3json__bn_div_rem(&s->num, &s->den);
+        q = tg3json__bn_round(&s->num, &s->den, q, s->sticky, &s->tmp);
+        if (q == 0) {
+            bits = s->neg ? ((uint64_t)1 << 63) : 0u;
+            *bits_out = bits;
+            return 1;
+        }
+        if (q >= ((uint64_t)1 << 52)) bits = (uint64_t)1 << 52;
+        else bits = q;
+    }
+    if (s->neg) bits |= (uint64_t)1 << 63;
+    *bits_out = bits;
+    return 1;
+}
+
+static int tg3json__parse_f64_c(const char *start, const char *end,
+                                double *out, tg3json__f64_scratch *s) {
+    int ok;
+    ok = tg3json__f64_scan(start, end, s);
+    if (!ok) return 0;
+    ok = tg3json__f64_round(s, &s->exp_mag);
+    if (!ok) return 0;
+    *out = tg3json__double_from_bits(s->exp_mag);
+    return 1;
+}
 #if !TG3JSON_USE_STDLIB_FPCONV
 static char *tg3json__write_exp(char *p, int exp10) {
     char tmp[16];
@@ -489,6 +944,19 @@ static int tg3json__same_f64(double a, double b) {
 }
 
 #if TG3JSON_USE_STDLIB_FPCONV
+/* Replace a locale-specific decimal separator (e.g. ',') with the JSON '.'. */
+static void tg3json__normalize_decimal_point(char *s) {
+    char *p = s;
+    while (*p) {
+        if (*p == ',') { *p = '.'; return; }
+        if (*p == '.' || *p == 'e' || *p == 'E' || *p == 'n' || *p == 'N' ||
+            *p == 'i' || *p == 'I') {
+            return;
+        }
+        ++p;
+    }
+}
+
 static void tg3json__normalize_exponent(char *s) {
     char *e = s;
     char *dst;
@@ -580,6 +1048,7 @@ static void tg3json__expand_short_plain_decimal(char *s) {
 #endif
 
 static char *tg3json__dtoa_c(double value, char *buf) {
+    tg3json__f64_scratch scratch;
     uint64_t bits = tg3json__double_bits(value);
     int negative = (int)(bits >> 63);
     uint64_t abits = bits & 0x7fffffffffffffffULL;
@@ -606,6 +1075,12 @@ static char *tg3json__dtoa_c(double value, char *buf) {
         return buf + 3;
     }
     if (abits == 0) {
+        /* Preserve the sign of negative zero ("-0.0" keeps it a JSON real so
+         * that a write/read cycle returns the same bits). */
+        if (negative) {
+            TINYGLTF_JSON_MEMCPY(buf, "-0.0", 4);
+            return buf + 4;
+        }
         *buf++ = '0';
         return buf;
     }
@@ -633,9 +1108,10 @@ static char *tg3json__dtoa_c(double value, char *buf) {
             if (n <= 0 || n >= (int)sizeof(fmt)) continue;
             n = snprintf(candidate, sizeof(candidate), fmt, value);
             if (n <= 0 || n >= (int)sizeof(candidate)) continue;
+            tg3json__normalize_decimal_point(candidate);
             tg3json__normalize_exponent(candidate);
             tg3json__expand_short_plain_decimal(candidate);
-            if (tg3json__parse_f64_c(candidate, candidate + TINYGLTF_JSON_STRLEN(candidate), &parsed) &&
+            if (tg3json__parse_f64_c(candidate, candidate + TINYGLTF_JSON_STRLEN(candidate), &parsed, &scratch) &&
                 tg3json__same_f64(parsed, value)) {
                 TINYGLTF_JSON_MEMCPY(shortest, candidate, TINYGLTF_JSON_STRLEN(candidate) + 1);
                 break;
@@ -644,6 +1120,7 @@ static char *tg3json__dtoa_c(double value, char *buf) {
         if (!shortest[0]) {
             int n = snprintf(shortest, sizeof(shortest), "%.17g", value);
             if (n <= 0 || n >= (int)sizeof(shortest)) return buf;
+            tg3json__normalize_decimal_point(shortest);
             tg3json__normalize_exponent(shortest);
             tg3json__expand_short_plain_decimal(shortest);
         }
@@ -697,6 +1174,20 @@ static char *tg3json__dtoa_c(double value, char *buf) {
         *end = '\0';
         best_len = (size_t)(end - best);
     }
+    /* Long double arithmetic is not exact on every target: verify that the
+     * 17-digit estimate really round-trips and fall back to the 18-digit form
+     * if it does not (18 digits identify a double even with a 1-unit error). */
+    {
+        double parsed = 0.0;
+        if (!(tg3json__parse_f64_c(best, best + best_len, &parsed, &scratch) &&
+              tg3json__same_f64(parsed, value))) {
+            char *end = tg3json__format_decimal_digits(best, digits, 18,
+                                                       dec_e - 18 + 1, negative);
+            *end = '\0';
+            best_len = (size_t)(end - best);
+            ndigits = 18;
+        }
+    }
     for (i = ndigits - 1; i >= 1; --i) {
         char candidate[80];
         char *end;
@@ -704,7 +1195,7 @@ static char *tg3json__dtoa_c(double value, char *buf) {
         end = tg3json__format_decimal_digits(candidate, digits, i,
                                              dec_e - i + 1, negative);
         *end = '\0';
-        if (tg3json__parse_f64_c(candidate, end, &parsed) &&
+        if (tg3json__parse_f64_c(candidate, end, &parsed, &scratch) &&
             tg3json__same_f64(parsed, value)) {
             TINYGLTF_JSON_MEMCPY(best, candidate, (size_t)(end - candidate) + 1);
             best_len = (size_t)(end - candidate);
@@ -727,6 +1218,13 @@ typedef struct tg3json__parser {
     size_t max_string_length;
     size_t allocated;
     int parse_float32;
+    /* String-literal scratch buffer (owned by tg3json__parse_string_raw
+     * while it runs; handed to the caller on success). */
+    char *sbuf;
+    size_t slen;
+    size_t scap;
+    /* Scratch for tg3json__hex4 results while decoding \u escapes. */
+    uint32_t ucp;
 } tg3json__parser;
 
 typedef struct tg3json__buffer {
@@ -738,8 +1236,9 @@ typedef struct tg3json__buffer {
 
 static void tg3json__init_value(tg3json_value *value) {
     if (!value) return;
-    TINYGLTF_JSON_MEMSET(value, 0, sizeof(*value));
     value->type = TG3JSON_NULL;
+    value->u.string.ptr = NULL;
+    value->u.string.len = 0;
 }
 
 static char *tg3json__strndup_local(const char *src, size_t len) {
@@ -750,18 +1249,68 @@ static char *tg3json__strndup_local(const char *src, size_t len) {
     return dst;
 }
 
+/* The string lexer's allocator boundary. The formal model (formal/) treats
+ * these two as its alloc/free primitives; free is told the block's size. */
+static void *tg3json__mem_alloc(size_t size) {
+    return TINYGLTF_JSON_MALLOC(size);
+}
+
+static void tg3json__mem_free(void *ptr, size_t size) {
+    (void)size;
+    TINYGLTF_JSON_FREE(ptr);
+}
+
+static void tg3json__mem_free_any(void *ptr) {
+    if (!ptr) return;
+    TINYGLTF_JSON_FREE(ptr);
+}
+
 static void *tg3json__parser_alloc(tg3json__parser *parser, size_t size) {
     void *ptr;
-    if (!parser) return TINYGLTF_JSON_MALLOC(size);
+    if (!parser) return NULL;
     if (parser->max_single_alloc && size > parser->max_single_alloc) return NULL;
     if (parser->memory_budget &&
         (size > parser->memory_budget || parser->allocated > parser->memory_budget - size)) {
         return NULL;
     }
-    ptr = TINYGLTF_JSON_MALLOC(size);
+    ptr = tg3json__mem_alloc(size);
     if (!ptr) return NULL;
     parser->allocated += size;
     return ptr;
+}
+
+static size_t tg3json__grow_cap(size_t cap, size_t needed) {
+    size_t new_cap;
+    new_cap = (cap > 0) ? cap : 8;
+    while (new_cap < needed) {
+        if (new_cap > ((size_t)-1) / 2) {
+            new_cap = needed;
+            break;
+        }
+        new_cap *= 2;
+    }
+    return new_cap;
+}
+
+static void *tg3json__grow_parser(tg3json__parser *parser, void *old_ptr,
+                                  size_t old_bytes, size_t new_bytes) {
+    void *new_ptr;
+    size_t delta;
+    delta = (new_bytes > old_bytes) ? (new_bytes - old_bytes) : 0;
+    if (parser) {
+        if (parser->max_single_alloc && new_bytes > parser->max_single_alloc) return NULL;
+        if (parser->memory_budget && delta > 0 &&
+            (delta > parser->memory_budget ||
+             parser->allocated > parser->memory_budget - delta)) {
+            return NULL;
+        }
+    }
+    new_ptr = tg3json__mem_alloc(new_bytes);
+    if (!new_ptr) return NULL;
+    if (old_ptr && old_bytes > 0) TINYGLTF_JSON_MEMCPY(new_ptr, old_ptr, old_bytes);
+    if (old_ptr) tg3json__mem_free(old_ptr, old_bytes);
+    if (parser && delta > 0) parser->allocated += delta;
+    return new_ptr;
 }
 
 static int tg3json__reserve_bytes(void **ptr, size_t elem_size,
@@ -875,112 +1424,200 @@ static int tg3json__hex4(const char *p, uint32_t *out) {
     return 1;
 }
 
-static int tg3json__append_utf8(tg3json__buffer *buf, uint32_t cp) {
-    char tmp[4];
-    size_t len = 0;
-    if (cp <= 0x7Fu) {
-        tmp[len++] = (char)cp;
-    } else if (cp <= 0x7FFu) {
-        tmp[len++] = (char)(0xC0u | ((cp >> 6) & 0x1Fu));
-        tmp[len++] = (char)(0x80u | (cp & 0x3Fu));
-    } else if (cp <= 0xFFFFu) {
-        tmp[len++] = (char)(0xE0u | ((cp >> 12) & 0x0Fu));
-        tmp[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-        tmp[len++] = (char)(0x80u | (cp & 0x3Fu));
-    } else if (cp <= 0x10FFFFu) {
-        tmp[len++] = (char)(0xF0u | ((cp >> 18) & 0x07u));
-        tmp[len++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
-        tmp[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-        tmp[len++] = (char)(0x80u | (cp & 0x3Fu));
-    } else {
+/* Grow the string scratch buffer to at least `needed` bytes. Same capacity
+ * policy and budget accounting as tg3json__reserve_bytes_parser. */
+static int tg3json__sbuf_reserve(tg3json__parser *parser, size_t needed) {
+    char *data;
+    size_t new_cap;
+    size_t delta;
+    if (needed <= parser->scap) return 1;
+    new_cap = (parser->scap > 0) ? parser->scap : 8;
+    while (new_cap < needed) {
+        if (new_cap > ((size_t)-1) / 2) {
+            new_cap = needed;
+            break;
+        }
+        new_cap *= 2;
+    }
+    delta = new_cap - parser->scap;
+    if (parser->max_single_alloc && new_cap > parser->max_single_alloc) return 0;
+    if (parser->memory_budget &&
+        (delta > parser->memory_budget ||
+         parser->allocated > parser->memory_budget - delta)) {
         return 0;
     }
-    return tg3json__buf_append(buf, tmp, len);
+    data = (char *)tg3json__mem_alloc(new_cap);
+    if (!data) return 0;
+    if (parser->slen > 0) TINYGLTF_JSON_MEMCPY(data, parser->sbuf, parser->slen);
+    if (parser->sbuf) tg3json__mem_free(parser->sbuf, parser->scap);
+    parser->allocated += delta;
+    parser->sbuf = data;
+    parser->scap = new_cap;
+    return 1;
+}
+
+/* The string-lexer helpers below call each other only as `ok = f(...);`
+ * statements: the formal model (formal/) treats calls inside expressions as
+ * read-only. */
+static int tg3json__sbuf_append(tg3json__parser *parser, const char *src, size_t len) {
+    int ok;
+    if (len == 0) return 1;
+    ok = tg3json__sbuf_reserve(parser, parser->slen + len + 1);
+    if (!ok) return 0;
+    TINYGLTF_JSON_MEMCPY(&parser->sbuf[parser->slen], src, len);
+    parser->slen += len;
+    parser->sbuf[parser->slen] = '\0';
+    return 1;
+}
+
+/* Append the first `n` (1..4) of the bytes b0..b3. */
+static int tg3json__sbuf_put(tg3json__parser *parser, uint32_t b0, uint32_t b1,
+                             uint32_t b2, uint32_t b3, size_t n) {
+    int ok;
+    ok = tg3json__sbuf_reserve(parser, parser->slen + n + 1);
+    if (!ok) return 0;
+    parser->sbuf[parser->slen] = (char)(unsigned char)b0;
+    if (n > 1) parser->sbuf[parser->slen + 1] = (char)(unsigned char)b1;
+    if (n > 2) parser->sbuf[parser->slen + 2] = (char)(unsigned char)b2;
+    if (n > 3) parser->sbuf[parser->slen + 3] = (char)(unsigned char)b3;
+    parser->slen += n;
+    parser->sbuf[parser->slen] = '\0';
+    return 1;
+}
+
+static int tg3json__sbuf_utf8(tg3json__parser *parser, uint32_t cp) {
+    int ok;
+    if (cp <= 0x7Fu) {
+        ok = tg3json__sbuf_put(parser, cp, 0, 0, 0, 1);
+    } else if (cp <= 0x7FFu) {
+        ok = tg3json__sbuf_put(parser, 0xC0u | ((cp >> 6) & 0x1Fu), 0x80u | (cp & 0x3Fu),
+                               0, 0, 2);
+    } else if (cp <= 0xFFFFu) {
+        ok = tg3json__sbuf_put(parser, 0xE0u | ((cp >> 12) & 0x0Fu),
+                               0x80u | ((cp >> 6) & 0x3Fu), 0x80u | (cp & 0x3Fu), 0, 3);
+    } else if (cp <= 0x10FFFFu) {
+        ok = tg3json__sbuf_put(parser, 0xF0u | ((cp >> 18) & 0x07u),
+                               0x80u | ((cp >> 12) & 0x3Fu), 0x80u | ((cp >> 6) & 0x3Fu),
+                               0x80u | (cp & 0x3Fu), 4);
+    } else {
+        ok = 0;
+    }
+    return ok;
+}
+
+/* Decode the escape whose letter is at parser->cur (cur < end), leaving cur
+ * on its last byte. 0 on a malformed escape (RFC 8259: unknown letter, bad
+ * or truncated \\uXXXX, unpaired surrogate) or out of memory. */
+static int tg3json__str_escape(tg3json__parser *parser) {
+    unsigned char e = (unsigned char)*parser->cur;
+    uint32_t b;
+    uint32_t cp;
+    int ok;
+    if (e == '"' || e == '\\' || e == '/') b = e;
+    else if (e == 'b') b = 0x08u;
+    else if (e == 'f') b = 0x0Cu;
+    else if (e == 'n') b = 0x0Au;
+    else if (e == 'r') b = 0x0Du;
+    else if (e == 't') b = 0x09u;
+    else if (e == 'u') b = 0x100u;
+    else return 0;
+    if (b != 0x100u) {
+        ok = tg3json__sbuf_put(parser, b, 0, 0, 0, 1);
+        return ok;
+    }
+    if ((size_t)(parser->end - parser->cur) < 5) return 0;
+    ok = tg3json__hex4(&parser->cur[1], &parser->ucp);
+    if (!ok) return 0;
+    cp = parser->ucp;
+    if (cp >= 0xDC00u && cp <= 0xDFFFu) return 0;
+    if (cp >= 0xD800u && cp <= 0xDBFFu) {
+        if ((size_t)(parser->end - parser->cur) < 11) return 0;
+        if (parser->cur[5] != '\\' || parser->cur[6] != 'u') return 0;
+        ok = tg3json__hex4(&parser->cur[7], &parser->ucp);
+        if (!ok) return 0;
+        if (parser->ucp < 0xDC00u || parser->ucp > 0xDFFFu) return 0;
+        cp = 0x10000u + (((cp - 0xD800u) << 10) | (parser->ucp - 0xDC00u));
+        parser->cur = &parser->cur[6];
+    }
+    parser->cur = &parser->cur[4];
+    ok = tg3json__sbuf_utf8(parser, cp);
+    return ok;
+}
+
+/* Failure exit of tg3json__parse_string_raw: record the position and drop
+ * the scratch buffer. */
+static void tg3json__str_fail(tg3json__parser *parser) {
+    tg3json__set_error(parser, parser->cur);
+    if (parser->sbuf) tg3json__mem_free(parser->sbuf, parser->scap);
+    parser->sbuf = NULL;
+    parser->slen = 0;
+    parser->scap = 0;
 }
 
 static int tg3json__parse_string_raw(tg3json__parser *parser,
                                      char **out_str, size_t *out_len) {
-    tg3json__buffer buf;
     const char *start;
-    TINYGLTF_JSON_MEMSET(&buf, 0, sizeof(buf));
-    buf.parser = parser;
+    int ok;
+    parser->sbuf = NULL;
+    parser->slen = 0;
+    parser->scap = 0;
 
     if (parser->cur >= parser->end || *parser->cur != '"') {
         tg3json__set_error(parser, parser->cur);
         return 0;
     }
 
-    ++parser->cur;
+    parser->cur = &parser->cur[1];
     start = parser->cur;
     while (parser->cur < parser->end) {
         unsigned char c = (unsigned char)*parser->cur;
-        if (c == '"') {
-            size_t final_len = buf.len + (size_t)(parser->cur - start);
-            if (parser->max_string_length && final_len > parser->max_string_length) goto oom;
-            if (!tg3json__buf_append(&buf, start, (size_t)(parser->cur - start))) goto oom;
-            ++parser->cur;
-            *out_str = buf.data;
-            *out_len = buf.len;
-            return 1;
-        }
-        if (c == '\\') {
-            uint32_t codepoint;
-            size_t pending_len = (size_t)(parser->cur - start);
-            if (parser->max_string_length && buf.len + pending_len > parser->max_string_length) goto oom;
-            if (!tg3json__buf_append(&buf, start, (size_t)(parser->cur - start))) goto oom;
-            ++parser->cur;
-            if (parser->cur >= parser->end) break;
-            switch (*parser->cur) {
-                case '"': if (!tg3json__buf_putc(&buf, '"')) goto oom; break;
-                case '\\': if (!tg3json__buf_putc(&buf, '\\')) goto oom; break;
-                case '/': if (!tg3json__buf_putc(&buf, '/')) goto oom; break;
-                case 'b': if (!tg3json__buf_putc(&buf, '\b')) goto oom; break;
-                case 'f': if (!tg3json__buf_putc(&buf, '\f')) goto oom; break;
-                case 'n': if (!tg3json__buf_putc(&buf, '\n')) goto oom; break;
-                case 'r': if (!tg3json__buf_putc(&buf, '\r')) goto oom; break;
-                case 't': if (!tg3json__buf_putc(&buf, '\t')) goto oom; break;
-                case 'u': {
-                    if ((size_t)(parser->end - parser->cur) < 5) break;
-                    if (!tg3json__hex4(parser->cur + 1, &codepoint)) break;
-                    parser->cur += 4;
-                    if (codepoint >= 0xD800u && codepoint <= 0xDBFFu) {
-                        uint32_t low;
-                        if ((size_t)(parser->end - parser->cur) < 7 || parser->cur[1] != '\\' || parser->cur[2] != 'u') break;
-                        if (!tg3json__hex4(parser->cur + 3, &low)) break;
-                        if (low < 0xDC00u || low > 0xDFFFu) break;
-                        codepoint = 0x10000u + (((codepoint - 0xD800u) << 10) | (low - 0xDC00u));
-                        parser->cur += 6;
-                    } else if (codepoint >= 0xDC00u && codepoint <= 0xDFFFu) {
-                        break;
-                    }
-                    if (!tg3json__append_utf8(&buf, codepoint)) goto oom;
-                    break;
-                }
-                default:
-                    tg3json__set_error(parser, parser->cur);
-                    TINYGLTF_JSON_FREE(buf.data);
-                    return 0;
+        if (c == '"' || c == '\\') {
+            size_t pending = (size_t)(parser->cur - start);
+            if (parser->max_string_length &&
+                parser->slen + pending > parser->max_string_length) {
+                tg3json__str_fail(parser);
+                return 0;
             }
-            ++parser->cur;
+            ok = tg3json__sbuf_append(parser, start, pending);
+            if (!ok) {
+                tg3json__str_fail(parser);
+                return 0;
+            }
+            parser->cur = &parser->cur[1];
+            if (c == '"') {
+                *out_str = parser->sbuf;
+                *out_len = parser->slen;
+                parser->sbuf = NULL;
+                parser->slen = 0;
+                parser->scap = 0;
+                return 1;
+            }
+            if (parser->cur >= parser->end) {
+                tg3json__str_fail(parser);
+                return 0;
+            }
+            ok = tg3json__str_escape(parser);
+            if (!ok) {
+                tg3json__str_fail(parser);
+                return 0;
+            }
+            parser->cur = &parser->cur[1];
             start = parser->cur;
             continue;
         }
-        if (c < 0x20u) break;
-        ++parser->cur;
+        if (c < 0x20u) {
+            tg3json__str_fail(parser);
+            return 0;
+        }
+        parser->cur = &parser->cur[1];
     }
-
-    tg3json__set_error(parser, parser->cur);
-    TINYGLTF_JSON_FREE(buf.data);
-    return 0;
-
-oom:
-    tg3json__set_error(parser, parser->cur);
-    TINYGLTF_JSON_FREE(buf.data);
+    tg3json__str_fail(parser);
     return 0;
 }
 
 static int tg3json__parse_value(tg3json__parser *parser, size_t depth,
-                                tg3json_value *out_value);
+                                tg3json_value *out_value,
+                                tg3json__f64_scratch *f64);
 
 static int tg3json__parse_int64_span(const char *start, const char *end,
                                      int64_t *out) {
@@ -1014,13 +1651,22 @@ static int tg3json__parse_int64_span(const char *start, const char *end,
 }
 
 static int tg3json__parse_array(tg3json__parser *parser, size_t depth,
-                                tg3json_value *out_value) {
+                                tg3json_value *out_value,
+                                tg3json__f64_scratch *f64) {
     tg3json_value *items = NULL;
+    tg3json_value *new_items;
     size_t count = 0;
     size_t cap = 0;
+    size_t new_cap;
+    size_t old_bytes;
+    size_t new_bytes;
+    const char *p;
+    int ok;
+    int success = 0;
 
     ++parser->cur;
-    parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+    p = tg3json__skip_ws(parser->cur, parser->end);
+    parser->cur = p;
     if (parser->cur < parser->end && *parser->cur == ']') {
         ++parser->cur;
         out_value->type = TG3JSON_ARRAY;
@@ -1030,56 +1676,74 @@ static int tg3json__parse_array(tg3json__parser *parser, size_t depth,
     }
 
     while (parser->cur < parser->end) {
-        tg3json_value value;
-        tg3json__init_value(&value);
-        if (!tg3json__reserve_bytes_parser(parser, (void **)&items,
-                                           sizeof(*items), count + 1, &cap)) goto oom;
-        if (!tg3json__parse_value(parser, depth + 1, &value)) goto fail;
-        items[count++] = value;
-        parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+        if (count + 1 > cap) {
+            new_cap = tg3json__grow_cap(cap, count + 1);
+            if (new_cap > ((size_t)-1) / sizeof(*items)) break;
+            old_bytes = sizeof(*items) * cap;
+            new_bytes = sizeof(*items) * new_cap;
+            new_items = (tg3json_value *)tg3json__grow_parser(parser, (void *)items,
+                                                              old_bytes, new_bytes);
+            if (!new_items) break;
+            items = new_items;
+            cap = new_cap;
+        }
+        tg3json__init_value(&items[count]);
+        ok = tg3json__parse_value(parser, depth + 1, &items[count], f64);
+        if (!ok) {
+            tg3json_value_free(&items[count]);
+            break;
+        }
+        ++count;
+        p = tg3json__skip_ws(parser->cur, parser->end);
+        parser->cur = p;
         if (parser->cur >= parser->end) break;
         if (*parser->cur == ',') {
             ++parser->cur;
-            parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+            p = tg3json__skip_ws(parser->cur, parser->end);
+            parser->cur = p;
             continue;
         }
         if (*parser->cur == ']') {
             ++parser->cur;
-            out_value->type = TG3JSON_ARRAY;
-            out_value->u.array.items = items;
-            out_value->u.array.count = count;
-            return 1;
+            success = 1;
+            break;
         }
         break;
     }
 
-fail:
+    if (success) {
+        out_value->type = TG3JSON_ARRAY;
+        out_value->u.array.items = items;
+        out_value->u.array.count = count;
+        return 1;
+    }
     while (count > 0) {
         --count;
         tg3json_value_free(&items[count]);
     }
-    TINYGLTF_JSON_FREE(items);
-    tg3json__set_error(parser, parser->cur);
-    return 0;
-
-oom:
-    while (count > 0) {
-        --count;
-        tg3json_value_free(&items[count]);
-    }
-    TINYGLTF_JSON_FREE(items);
+    if (items) tg3json__mem_free_any(items);
     tg3json__set_error(parser, parser->cur);
     return 0;
 }
 
 static int tg3json__parse_object(tg3json__parser *parser, size_t depth,
-                                 tg3json_value *out_value) {
+                                 tg3json_value *out_value,
+                                 tg3json__f64_scratch *f64) {
     tg3json_object_entry *items = NULL;
+    tg3json_object_entry *new_items;
+    tg3json_value *new_value;
     size_t count = 0;
     size_t cap = 0;
+    size_t new_cap;
+    size_t old_bytes;
+    size_t new_bytes;
+    const char *p;
+    int ok;
+    int success = 0;
 
     ++parser->cur;
-    parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+    p = tg3json__skip_ws(parser->cur, parser->end);
+    parser->cur = p;
     if (parser->cur < parser->end && *parser->cur == '}') {
         ++parser->cur;
         out_value->type = TG3JSON_OBJECT;
@@ -1089,197 +1753,227 @@ static int tg3json__parse_object(tg3json__parser *parser, size_t depth,
     }
 
     while (parser->cur < parser->end) {
-        char *key = NULL;
-        size_t key_len = 0;
-        tg3json_value value;
-        tg3json__init_value(&value);
-        if (!tg3json__parse_string_raw(parser, &key, &key_len)) goto fail;
-        parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+        if (count + 1 > cap) {
+            new_cap = tg3json__grow_cap(cap, count + 1);
+            if (new_cap > ((size_t)-1) / sizeof(*items)) break;
+            old_bytes = sizeof(*items) * cap;
+            new_bytes = sizeof(*items) * new_cap;
+            new_items = (tg3json_object_entry *)tg3json__grow_parser(
+                parser, (void *)items, old_bytes, new_bytes);
+            if (!new_items) break;
+            items = new_items;
+            cap = new_cap;
+        }
+        items[count].key = NULL;
+        items[count].key_len = 0;
+        items[count].value = NULL;
+        ok = tg3json__parse_string_raw(parser, &items[count].key,
+                                       &items[count].key_len);
+        if (!ok) break;
+        p = tg3json__skip_ws(parser->cur, parser->end);
+        parser->cur = p;
         if (parser->cur >= parser->end || *parser->cur != ':') {
-            TINYGLTF_JSON_FREE(key);
-            goto fail;
+            tg3json__mem_free_any(items[count].key);
+            break;
         }
         ++parser->cur;
-        parser->cur = tg3json__skip_ws(parser->cur, parser->end);
-        if (!tg3json__parse_value(parser, depth + 1, &value)) {
-            TINYGLTF_JSON_FREE(key);
-            goto fail;
+        p = tg3json__skip_ws(parser->cur, parser->end);
+        parser->cur = p;
+        new_value = (tg3json_value *)tg3json__parser_alloc(
+            parser, sizeof(tg3json_value));
+        items[count].value = new_value;
+        if (!new_value) {
+            tg3json__mem_free_any(items[count].key);
+            break;
         }
-        if (!tg3json__reserve_bytes_parser(parser, (void **)&items,
-                                           sizeof(*items), count + 1, &cap)) {
-            TINYGLTF_JSON_FREE(key);
-            tg3json_value_free(&value);
-            goto oom;
+        tg3json__init_value(items[count].value);
+        ok = tg3json__parse_value(parser, depth + 1, items[count].value, f64);
+        if (!ok) {
+            tg3json__mem_free_any(items[count].key);
+            tg3json_value_free(items[count].value);
+            tg3json__mem_free_any(items[count].value);
+            break;
         }
-        items[count].key = key;
-        items[count].key_len = key_len;
-        items[count].value = (tg3json_value *)tg3json__parser_alloc(parser, sizeof(tg3json_value));
-        if (!items[count].value) {
-            TINYGLTF_JSON_FREE(key);
-            tg3json_value_free(&value);
-            goto oom;
-        }
-        *items[count].value = value;
         ++count;
-        parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+        p = tg3json__skip_ws(parser->cur, parser->end);
+        parser->cur = p;
         if (parser->cur >= parser->end) break;
         if (*parser->cur == ',') {
             ++parser->cur;
-            parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+            p = tg3json__skip_ws(parser->cur, parser->end);
+            parser->cur = p;
             continue;
         }
         if (*parser->cur == '}') {
             ++parser->cur;
-            out_value->type = TG3JSON_OBJECT;
-            out_value->u.object.items = items;
-            out_value->u.object.count = count;
-            return 1;
+            success = 1;
+            break;
         }
         break;
     }
 
-fail:
+    if (success) {
+        out_value->type = TG3JSON_OBJECT;
+        out_value->u.object.items = items;
+        out_value->u.object.count = count;
+        return 1;
+    }
     while (count > 0) {
         --count;
-        TINYGLTF_JSON_FREE(items[count].key);
+        tg3json__mem_free_any(items[count].key);
         if (items[count].value) {
             tg3json_value_free(items[count].value);
-            TINYGLTF_JSON_FREE(items[count].value);
+            tg3json__mem_free_any(items[count].value);
         }
     }
-    TINYGLTF_JSON_FREE(items);
-    tg3json__set_error(parser, parser->cur);
-    return 0;
-
-oom:
-    while (count > 0) {
-        --count;
-        TINYGLTF_JSON_FREE(items[count].key);
-        if (items[count].value) {
-            tg3json_value_free(items[count].value);
-            TINYGLTF_JSON_FREE(items[count].value);
-        }
-    }
-    TINYGLTF_JSON_FREE(items);
+    if (items) tg3json__mem_free_any(items);
     tg3json__set_error(parser, parser->cur);
     return 0;
 }
 
-static int tg3json__parse_number(tg3json__parser *parser, tg3json_value *out_value) {
+static int tg3json__parse_number(tg3json__parser *parser, tg3json_value *out_value,
+                                 tg3json__f64_scratch *f64) {
     const char *start = parser->cur;
     const char *p = parser->cur;
     int is_real = 0;
+    int ok;
 
-    if (*p == '-') ++p;
-    if (p >= parser->end) goto fail;
+    if (p < parser->end && *p == '-') ++p;
+    if (p >= parser->end) {
+        tg3json__set_error(parser, parser->cur);
+        return 0;
+    }
     if (*p == '0') {
         ++p;
     } else if (*p >= '1' && *p <= '9') {
-        do { ++p; } while (p < parser->end && *p >= '0' && *p <= '9');
+        ++p;
+        while (p < parser->end && *p >= '0' && *p <= '9') ++p;
     } else {
-        goto fail;
+        tg3json__set_error(parser, parser->cur);
+        return 0;
     }
     if (p < parser->end && *p == '.') {
         is_real = 1;
         ++p;
-        if (p >= parser->end || *p < '0' || *p > '9') goto fail;
-        do { ++p; } while (p < parser->end && *p >= '0' && *p <= '9');
+        if (p >= parser->end || *p < '0' || *p > '9') {
+            tg3json__set_error(parser, parser->cur);
+            return 0;
+        }
+        while (p < parser->end && *p >= '0' && *p <= '9') ++p;
     }
     if (p < parser->end && (*p == 'e' || *p == 'E')) {
         is_real = 1;
         ++p;
         if (p < parser->end && (*p == '+' || *p == '-')) ++p;
-        if (p >= parser->end || *p < '0' || *p > '9') goto fail;
-        do { ++p; } while (p < parser->end && *p >= '0' && *p <= '9');
+        if (p >= parser->end || *p < '0' || *p > '9') {
+            tg3json__set_error(parser, parser->cur);
+            return 0;
+        }
+        while (p < parser->end && *p >= '0' && *p <= '9') ++p;
     }
 
     if (!is_real) {
-        int64_t v;
-        if (tg3json__parse_int64_span(start, p, &v)) {
+        ok = tg3json__parse_int64_span(start, p, &out_value->u.integer);
+        if (ok) {
             out_value->type = TG3JSON_INT;
-            out_value->u.integer = v;
             parser->cur = p;
             return 1;
         }
-        is_real = 1;
     }
 
-    {
-        if (!tg3json__parse_f64_c(start, p, &out_value->u.real)) goto fail;
-        if (parser->parse_float32) out_value->u.real = (double)(float)out_value->u.real;
-        out_value->type = TG3JSON_REAL;
-        parser->cur = p;
-        return 1;
+    ok = tg3json__parse_f64_c(start, p, &out_value->u.real, f64);
+    if (!ok) {
+        tg3json__set_error(parser, parser->cur);
+        return 0;
     }
-
-fail:
-    tg3json__set_error(parser, parser->cur);
-    return 0;
+    if (parser->parse_float32) {
+        out_value->u.real = tg3json__double_from_bits(
+            tg3json__f64_to_f32_widen_bits(tg3json__double_bits(out_value->u.real)));
+    }
+    out_value->type = TG3JSON_REAL;
+    parser->cur = p;
+    return 1;
 }
 
 static int tg3json__parse_value(tg3json__parser *parser, size_t depth,
-                                tg3json_value *out_value) {
+                                tg3json_value *out_value,
+                                tg3json__f64_scratch *f64) {
+    const char *p;
+    unsigned char c;
+    int ok;
+
     if (parser->depth_limit && depth > parser->depth_limit) {
         tg3json__set_error(parser, parser->cur);
         return 0;
     }
 
-    parser->cur = tg3json__skip_ws(parser->cur, parser->end);
+    p = tg3json__skip_ws(parser->cur, parser->end);
+    parser->cur = p;
     if (parser->cur >= parser->end) {
         tg3json__set_error(parser, parser->cur);
         return 0;
     }
 
-    switch (*parser->cur) {
-        case '[':
-            return tg3json__parse_array(parser, depth, out_value);
-        case '{':
-            return tg3json__parse_object(parser, depth, out_value);
-        case '"': {
-            char *str = NULL;
-            size_t len = 0;
-            if (!tg3json__parse_string_raw(parser, &str, &len)) return 0;
-            out_value->type = TG3JSON_STRING;
-            out_value->u.string.ptr = str;
-            out_value->u.string.len = len;
+    c = (unsigned char)*parser->cur;
+    if (c == '[') {
+        ok = tg3json__parse_array(parser, depth, out_value, f64);
+        return ok;
+    }
+    if (c == '{') {
+        ok = tg3json__parse_object(parser, depth, out_value, f64);
+        return ok;
+    }
+    if (c == '"') {
+        ok = tg3json__parse_string_raw(parser, &out_value->u.string.ptr,
+                                       &out_value->u.string.len);
+        if (!ok) return 0;
+        out_value->type = TG3JSON_STRING;
+        return 1;
+    }
+    if (c == 'n') {
+        if ((size_t)(parser->end - parser->cur) >= 4 &&
+            TINYGLTF_JSON_MEMCMP(parser->cur, "null", 4) == 0) {
+            out_value->type = TG3JSON_NULL;
+            parser->cur = &parser->cur[4];
             return 1;
         }
-        case 'n':
-            if ((size_t)(parser->end - parser->cur) >= 4 && TINYGLTF_JSON_MEMCMP(parser->cur, "null", 4) == 0) {
-                out_value->type = TG3JSON_NULL;
-                parser->cur += 4;
-                return 1;
-            }
-            break;
-        case 't':
-            if ((size_t)(parser->end - parser->cur) >= 4 && TINYGLTF_JSON_MEMCMP(parser->cur, "true", 4) == 0) {
-                out_value->type = TG3JSON_BOOL;
-                out_value->u.boolean = 1;
-                parser->cur += 4;
-                return 1;
-            }
-            break;
-        case 'f':
-            if ((size_t)(parser->end - parser->cur) >= 5 && TINYGLTF_JSON_MEMCMP(parser->cur, "false", 5) == 0) {
-                out_value->type = TG3JSON_BOOL;
-                out_value->u.boolean = 0;
-                parser->cur += 5;
-                return 1;
-            }
-            break;
-        default:
-            return tg3json__parse_number(parser, out_value);
+        tg3json__set_error(parser, parser->cur);
+        return 0;
     }
-
-    tg3json__set_error(parser, parser->cur);
-    return 0;
+    if (c == 't') {
+        if ((size_t)(parser->end - parser->cur) >= 4 &&
+            TINYGLTF_JSON_MEMCMP(parser->cur, "true", 4) == 0) {
+            out_value->type = TG3JSON_BOOL;
+            out_value->u.boolean = 1;
+            parser->cur = &parser->cur[4];
+            return 1;
+        }
+        tg3json__set_error(parser, parser->cur);
+        return 0;
+    }
+    if (c == 'f') {
+        if ((size_t)(parser->end - parser->cur) >= 5 &&
+            TINYGLTF_JSON_MEMCMP(parser->cur, "false", 5) == 0) {
+            out_value->type = TG3JSON_BOOL;
+            out_value->u.boolean = 0;
+            parser->cur = &parser->cur[5];
+            return 1;
+        }
+        tg3json__set_error(parser, parser->cur);
+        return 0;
+    }
+    ok = tg3json__parse_number(parser, out_value, f64);
+    return ok;
 }
 
-int tg3json_parse_n_opts(const char *data, size_t len,
-                         const tg3json_parse_options *options,
-                         tg3json_value *out_value,
-                         const char **out_error_pos) {
-    tg3json__parser parser;
+static int tg3json__parse_impl(const char *data, size_t len, size_t depth_limit,
+                               size_t memory_budget, size_t max_single_alloc,
+                               size_t max_string_length, int parse_float32,
+                               tg3json_value *out_value,
+                               const char **out_error_pos) {
+    tg3json__parser *parser;
+    tg3json__f64_scratch *f64_scratch;
+    const char *p;
     int ok;
 
     if (out_error_pos) *out_error_pos = NULL;
@@ -1287,86 +1981,134 @@ int tg3json_parse_n_opts(const char *data, size_t len,
     tg3json__init_value(out_value);
     if (!data) return 0;
 
-    parser.cur = data;
-    parser.end = data + len;
-    parser.error = NULL;
-    parser.depth_limit = options ? (options->depth_limit ? options->depth_limit : 256) : 256;
-    parser.memory_budget = options ? options->memory_budget : 0;
-    parser.max_single_alloc = options ? options->max_single_alloc : 0;
-    parser.max_string_length = options ? options->max_string_length : 0;
-    parser.allocated = 0;
-    parser.parse_float32 = options ? options->parse_float32 : 0;
+    parser = (tg3json__parser *)tg3json__mem_alloc(sizeof(*parser));
+    if (!parser) return 0;
+    f64_scratch = (tg3json__f64_scratch *)tg3json__mem_alloc(sizeof(*f64_scratch));
+    if (!f64_scratch) {
+        tg3json__mem_free_any(parser);
+        return 0;
+    }
 
-    parser.cur = tg3json__skip_ws(parser.cur, parser.end);
-    if (parser.cur >= parser.end) {
+    parser->cur = data;
+    parser->end = &data[len];
+    parser->error = NULL;
+    parser->depth_limit = depth_limit ? depth_limit : 256;
+    parser->memory_budget = memory_budget;
+    parser->max_single_alloc = max_single_alloc;
+    parser->max_string_length = max_string_length;
+    parser->allocated = 0;
+    parser->parse_float32 = parse_float32;
+    parser->sbuf = NULL;
+    parser->slen = 0;
+    parser->scap = 0;
+    parser->ucp = 0;
+
+    p = tg3json__skip_ws(parser->cur, parser->end);
+    parser->cur = p;
+    if (parser->cur >= parser->end) {
         if (out_error_pos) *out_error_pos = data;
+        tg3json__mem_free_any(parser);
+        tg3json__mem_free_any(f64_scratch);
         return 0;
     }
 
-    ok = tg3json__parse_value(&parser, 0, out_value);
+    ok = tg3json__parse_value(parser, 0, out_value, f64_scratch);
     if (!ok) {
-        if (out_error_pos) *out_error_pos = parser.error ? parser.error : parser.cur;
+        if (out_error_pos) *out_error_pos = parser->error ? parser->error : parser->cur;
         tg3json_value_free(out_value);
+        tg3json__mem_free_any(parser);
+        tg3json__mem_free_any(f64_scratch);
         return 0;
     }
 
-    parser.cur = tg3json__skip_ws(parser.cur, parser.end);
-    if (parser.cur != parser.end) {
-        if (out_error_pos) *out_error_pos = parser.cur;
+    p = tg3json__skip_ws(parser->cur, parser->end);
+    parser->cur = p;
+    if (parser->cur != parser->end) {
+        if (out_error_pos) *out_error_pos = parser->cur;
         tg3json_value_free(out_value);
+        tg3json__mem_free_any(parser);
+        tg3json__mem_free_any(f64_scratch);
         return 0;
     }
 
+    tg3json__mem_free_any(parser);
+    tg3json__mem_free_any(f64_scratch);
     return 1;
+}
+
+int tg3json_parse_n_opts(const char *data, size_t len,
+                         const tg3json_parse_options *options,
+                         tg3json_value *out_value,
+                         const char **out_error_pos) {
+    size_t dl;
+    size_t bud;
+    size_t maxs;
+    size_t maxstr;
+    int pf;
+    int ok;
+    if (options) {
+        dl = options->depth_limit;
+        bud = options->memory_budget;
+        maxs = options->max_single_alloc;
+        maxstr = options->max_string_length;
+        pf = options->parse_float32;
+    } else {
+        dl = 0;
+        bud = 0;
+        maxs = 0;
+        maxstr = 0;
+        pf = 0;
+    }
+    ok = tg3json__parse_impl(data, len, dl, bud, maxs, maxstr, pf,
+                             out_value, out_error_pos);
+    return ok;
 }
 
 int tg3json_parse_n(const char *data, size_t len, size_t depth_limit,
                     tg3json_value *out_value, const char **out_error_pos) {
-    tg3json_parse_options options;
-    TINYGLTF_JSON_MEMSET(&options, 0, sizeof(options));
-    options.depth_limit = depth_limit;
-    return tg3json_parse_n_opts(data, len, &options, out_value, out_error_pos);
+    int ok;
+    ok = tg3json__parse_impl(data, len, depth_limit, 0, 0, 0, 0,
+                             out_value, out_error_pos);
+    return ok;
 }
 
 int tg3json_parse(const char *begin, const char *end, size_t depth_limit,
                   tg3json_value *out_value, const char **out_error_pos) {
+    size_t len;
+    int ok;
     if (!begin || !end || end < begin) {
         if (out_error_pos) *out_error_pos = begin;
         return 0;
     }
-    return tg3json_parse_n(begin, (size_t)(end - begin), depth_limit,
-                           out_value, out_error_pos);
+    len = (size_t)(end - begin);
+    ok = tg3json__parse_impl(begin, len, depth_limit, 0, 0, 0, 0,
+                             out_value, out_error_pos);
+    return ok;
 }
 
 void tg3json_value_free(tg3json_value *value) {
     size_t i;
     if (!value) return;
-    switch (value->type) {
-        case TG3JSON_STRING:
-            TINYGLTF_JSON_FREE(value->u.string.ptr);
-            break;
-        case TG3JSON_ARRAY:
-            for (i = 0; i < value->u.array.count; ++i) {
-                tg3json_value_free(&value->u.array.items[i]);
+    if (value->type == TG3JSON_STRING) {
+        tg3json__mem_free_any(value->u.string.ptr);
+    } else if (value->type == TG3JSON_ARRAY) {
+        i = 0;
+        while (i < value->u.array.count) {
+            tg3json_value_free(&value->u.array.items[i]);
+            ++i;
+        }
+        tg3json__mem_free_any(value->u.array.items);
+    } else if (value->type == TG3JSON_OBJECT) {
+        i = 0;
+        while (i < value->u.object.count) {
+            tg3json__mem_free_any(value->u.object.items[i].key);
+            if (value->u.object.items[i].value) {
+                tg3json_value_free(value->u.object.items[i].value);
+                tg3json__mem_free_any(value->u.object.items[i].value);
             }
-            TINYGLTF_JSON_FREE(value->u.array.items);
-            break;
-        case TG3JSON_OBJECT:
-            for (i = 0; i < value->u.object.count; ++i) {
-                TINYGLTF_JSON_FREE(value->u.object.items[i].key);
-                if (value->u.object.items[i].value) {
-                    tg3json_value_free(value->u.object.items[i].value);
-                    TINYGLTF_JSON_FREE(value->u.object.items[i].value);
-                }
-            }
-            TINYGLTF_JSON_FREE(value->u.object.items);
-            break;
-        case TG3JSON_NULL:
-        case TG3JSON_BOOL:
-        case TG3JSON_INT:
-        case TG3JSON_REAL:
-            /* Scalar variants own no heap memory. */
-            break;
+            ++i;
+        }
+        tg3json__mem_free_any(value->u.object.items);
     }
     tg3json__init_value(value);
 }

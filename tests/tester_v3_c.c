@@ -1182,6 +1182,190 @@ fail:
   return 0;
 }
 
+/* Regression: errors already on the caller's stack belong to an earlier call.
+ * A valid parse must not fail just because the stack was reused. */
+static int check_error_stack_reuse(void) {
+  static const uint8_t bad[] = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":\"oops\"}]}";
+  static const uint8_t good[] = "{\"asset\":{\"version\":\"2.0\"}}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_error_code err;
+
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, bad, (uint64_t)(sizeof(bad) - 1), "", 0, &opts);
+  if (err == TG3_OK) {
+    fprintf(stderr, "error-stack reuse: invalid input was accepted\n");
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_model_free(&model);
+  err = tg3_parse(&model, &errors, good, (uint64_t)(sizeof(good) - 1), "", 0, &opts);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  if (err != TG3_OK) {
+    fprintf(stderr, "error-stack reuse: valid parse failed with %d\n", (int)err);
+    return 0;
+  }
+  return 1;
+}
+
+/* Regression: tg3_validate() on a hand-built model has no arena, so error
+ * messages must be owned by the error stack (a stack buffer pointer here is a
+ * stack-use-after-return under ASan). */
+static int check_validate_hand_built_messages(void) {
+  tg3_model model;
+  tg3_buffer_view bv;
+  tg3_error_stack errors;
+  tg3_error_code err;
+  uint32_t i;
+  int saw_text = 0;
+
+  memset(&model, 0, sizeof(model));
+  model.default_scene = -1;
+  memset(&bv, 0, sizeof(bv));
+  bv.buffer = 5; /* out of range: no buffers in this model */
+  model.buffer_views = &bv;
+  model.buffer_views_count = 1;
+
+  tg3_error_stack_init(&errors);
+  err = tg3_validate(&model, TG3_STRICT, &errors);
+  if (err != TG3_ERR_INVALID_INDEX) {
+    fprintf(stderr, "hand-built validate expected INVALID_INDEX, got %d\n", (int)err);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  for (i = 0; i < errors.count; ++i) {
+    const char *m = errors.entries[i].message;
+    if (m && strstr(m, "out of range")) saw_text = 1;
+  }
+  if (!saw_text) {
+    fprintf(stderr, "hand-built validate error message missing or unreadable\n");
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_error_stack_free(&errors);
+  return 1;
+}
+
+/* Regression: a NaN/Inf model number cannot be represented in JSON; writing it
+ * must fail instead of silently emitting `null`. */
+static int check_nonfinite_write_rejected(void) {
+  static const uint8_t json[] =
+      "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"alphaMode\":\"OPAQUE\"}]}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_write_options wopts;
+  uint8_t *out = NULL;
+  uint64_t out_size = 0;
+  tg3_error_code err;
+  double nan_value;
+  uint64_t nan_bits = 0x7ff8000000000000ULL;
+
+  memcpy(&nan_value, &nan_bits, sizeof(nan_value));
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, json, (uint64_t)(sizeof(json) - 1), "", 0, &opts);
+  if (err != TG3_OK || model.materials_count != 1) {
+    fprintf(stderr, "non-finite write: parse failed (%d)\n", (int)err);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  /* the arena-owned array is ours; the pointer is const-qualified for consumers */
+  ((tg3_material *)model.materials)[0].alpha_cutoff = nan_value;
+  tg3_write_options_init(&wopts);
+  err = tg3_write_to_memory(&model, &errors, &out, &out_size, &wopts);
+  if (err != TG3_ERR_SERIALIZE_FAILED || out != NULL) {
+    fprintf(stderr, "non-finite write expected SERIALIZE_FAILED, got %d (out=%p)\n",
+            (int)err, (void *)out);
+    if (out) tg3_write_free(out, &wopts);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  return 1;
+}
+
+/* Regression: non-number elements in a number array are a type error, not a
+ * silent 0.0 (integer arrays already rejected them). */
+static int check_number_array_element_type_rejected(void) {
+  static const uint8_t json[] =
+      "{\"asset\":{\"version\":\"2.0\"},"
+      "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}],"
+      "\"weights\":[\"x\",true,null]}]}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_error_code err;
+
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, json, (uint64_t)(sizeof(json) - 1), "", 0, &opts);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  if (err == TG3_OK) {
+    fprintf(stderr, "number array accepted a string element\n");
+    return 0;
+  }
+  return 1;
+}
+
+/* Regression: a non-object array element must not leave an uninitialized
+ * entry in the model (the writer/validator would read it). */
+static int check_partial_model_safe_after_failed_parse(void) {
+  static const uint8_t json[] =
+      "{\"asset\":{\"version\":\"2.0\"},"
+      "\"accessors\":[123,{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+      "\"nodes\":[\"nope\"]}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_write_options wopts;
+  uint8_t *out = NULL;
+  uint64_t out_size = 0;
+  tg3_error_code err;
+
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, json, (uint64_t)(sizeof(json) - 1), "", 0, &opts);
+  if (err == TG3_OK) {
+    fprintf(stderr, "non-object array element was accepted\n");
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  if (model.accessors_count != 1 || model.nodes_count != 0) {
+    fprintf(stderr, "partial model kept %u accessors / %u nodes\n",
+            model.accessors_count, model.nodes_count);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_write_options_init(&wopts);
+  wopts.pretty_print = 0;
+  err = tg3_write_to_memory(&model, &errors, &out, &out_size, &wopts);
+  if (out) tg3_write_free(out, &wopts);
+  if (err != TG3_OK || out_size == 0) {
+    fprintf(stderr, "writing a partial model failed (%d)\n", (int)err);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  /* the surviving entry is a valid accessor: validating must succeed and
+   * must not read uninitialised memory (ASan builds) */
+  (void)tg3_validate(&model, TG3_STRICT, &errors);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  return 1;
+}
+
 static int check_buffer_view_range_rejected(void) {
   static const uint8_t json[] =
       "{\"asset\":{\"version\":\"2.0\"},"
@@ -2065,6 +2249,21 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_error_messages_survive_parse_failure()) {
+    return 1;
+  }
+  if (!check_error_stack_reuse()) {
+    return 1;
+  }
+  if (!check_validate_hand_built_messages()) {
+    return 1;
+  }
+  if (!check_nonfinite_write_rejected()) {
+    return 1;
+  }
+  if (!check_number_array_element_type_rejected()) {
+    return 1;
+  }
+  if (!check_partial_model_safe_after_failed_parse()) {
     return 1;
   }
   if (!check_buffer_view_range_rejected()) {

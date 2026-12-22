@@ -6,6 +6,7 @@
 import GlTF.Validate
 import GlTF.Glb
 import GlTF.C.Gen
+import GlTF.C.Logic
 
 namespace GlTF.Tests
 open Validate
@@ -115,5 +116,29 @@ example : isUB (callFunc Gen.prog 200 Gen.fid_tg3__glb_frame_parse
     [.ptr 0 0, .int IntTy.u64 4, .ptr 1 0]
     (fun b => if b = 0 then some [0x67, 0x6C, 0x54, 0x46] else if b = 1 then some (List.replicate 40 0)
       else none)) = true := by decide +kernel
+
+/-! ### Binary64 bit reinterpretation -/
+
+def emptyMem : Mem := fun _ => none
+def emptyLocals : Locals := fun _ => none
+def emptyState : State := ⟨emptyLocals, emptyMem, false⟩
+
+example : EvE (fun _ => none) emptyState
+    (.f64FromBits (.const (.int IntTy.u64 0x3ff0000000000000)))
+    (.f64 0x3ff0000000000000) :=
+  EvE.f64FromBits (EvE.const _) rfl
+
+example : EvE (fun _ => none) emptyState
+    (.f64ToBits (.const (.f64 0x3ff0000000000000)))
+    (.int IntTy.u64 0x3ff0000000000000) :=
+  EvE.f64ToBits (EvE.const _) rfl
+
+example : evalExpr (fun _ => none) 2 emptyState
+    (.f64FromBits (.const (.int IntTy.u64 7))) = .ok (.f64 7) := by
+  simp [evalExpr]
+
+example : evalExpr (fun _ => none) 2 emptyState
+    (.f64ToBits (.const (.int IntTy.u64 5))) = .ub := by
+  simp [evalExpr]
 
 end GlTF.Tests.MiniC

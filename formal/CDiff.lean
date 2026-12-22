@@ -8,7 +8,17 @@
     frame <hex bytes>
     layout <json_len> <bin_len> <is64>
 -/
-import GlTF
+import GlTF.Basic
+import GlTF.Model
+import GlTF.Validate
+import GlTF.Report
+import GlTF.Arena
+import GlTF.Glb
+import GlTF.B64
+import GlTF.Json
+import GlTF.JsonTree
+import GlTF.C.Semantics
+import GlTF.C.Gen
 
 open GlTF GlTF.C
 
@@ -48,6 +58,225 @@ def specFrame (d : List UInt8) : String :=
   | .ok f => s!"0 {f.jsonOff} {f.jsonLen} {f.binOff} {f.binLen} {if f.hasJson then 1 else 0} " ++
              s!"{if f.hasBin then 1 else 0} {if f.is64 then 1 else 0}"
   | .error e => s!"{errCode e}"
+
+def parseInt32 (s : String) : Int32 :=
+  match s.toInt? with
+  | some i => i.toInt32
+  | none => 0
+
+/-- Show the integer a MiniC call returned (as its unsigned pattern). -/
+def showInt (r : Res (Option Val × Mem)) : String :=
+  match r with
+  | .ok (some (.int _ n), _) => toString n
+  | .ok _ => "ERR"
+  | .ub => "UB"
+  | .timeout => "TIMEOUT"
+
+/-- Spec for `tg3_is_data_uri`: non-null pointer to `n` bytes starting with "data:". -/
+def specDataUri (d : List UInt8) : Nat := B64.isDataUri d
+
+def showPtrOpt : Option (Nat × Nat) → String
+  | none => "N"
+  | some (b, o) => s!"{b}:{o}"
+
+/-- Run the arena allocations in MiniC: arena struct in block 1, allocator
+    metadata giving ids from 100 and `rem` bytes. -/
+def arenaMiniC (bud maxs bsz rem : Nat) (sizes : List Nat) : String := Id.run do
+  let m0 : Mem := fun b => if b = 1 then some (List.replicate 80 0)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 rem)
+    else if b = 4096 then some Gen.literals else none
+  match callFunc Gen.prog fuel Gen.fid_tg3__arena_init
+      [.ptr 1 0, .int IntTy.u64 bud, .int IntTy.u64 maxs, .int IntTy.u32 bsz] m0 with
+  | .ok (_, m1) =>
+    let mut m := m1
+    let mut out := "A"
+    for n in sizes do
+      match callFunc Gen.prog fuel Gen.fid_tg3__arena_alloc [.ptr 1 0, .int IntTy.u64 n] m with
+      | .ok (some (.ptr b o), m2) => out := out ++ s!" {b}:{o}"; m := m2
+      | .ok (some .null, m2) => out := out ++ " N"; m := m2
+      | .ok _ => return out ++ " ERR"
+      | .ub => return out ++ " UB"
+      | .timeout => return out ++ " TIMEOUT"
+    let live : Nat → Bool := fun b => (m b).isSome
+    let before := (List.range 4096).filter (fun i => live (100 + i)) |>.length
+    match callFunc Gen.prog fuel Gen.fid_tg3__arena_destroy [.ptr 1 0] m with
+    | .ok (_, m3) =>
+      let after := (List.range 4096).filter (fun i => (m3 (100 + i)).isSome) |>.length
+      let arenaFreed := if (m3 1).isSome then 0 else 1
+      return out ++ s!" D{before - after + arenaFreed}"
+    | .ub => return out ++ " DUB"
+    | _ => return out ++ " DERR"
+  | _ => return "INITERR"
+
+def arenaSpec (bud maxs bsz rem : Nat) (sizes : List Nat) : String :=
+  let A := Arena.init bud maxs bsz 100 rem
+  let (rs, A') := A.allocMany sizes
+  "A" ++ String.join (rs.map (fun r => " " ++ showPtrOpt r)) ++ s!" D{A'.blocks.length + 1}"
+
+def hexOf (bs : List UInt8) : String :=
+  let d := fun (n : Nat) => "0123456789abcdef".toList.getD n '0'
+  String.ofList (bs.flatMap (fun b => [d (b.toNat / 16), d (b.toNat % 16)]))
+
+/-- `tg3__arena_strdup` of each string (the source in block 2), then read every
+    result back (`len + 1` bytes) and destroy the arena. -/
+def strdupMiniC (bud maxs bsz rem : Nat) (strs : List (List UInt8)) : String := Id.run do
+  let m0 : Mem := fun b => if b = 1 then some (List.replicate 80 0)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 rem)
+    else if b = 4096 then some Gen.literals else none
+  match callFunc Gen.prog fuel Gen.fid_tg3__arena_init
+      [.ptr 1 0, .int IntTy.u64 bud, .int IntTy.u64 maxs, .int IntTy.u32 bsz] m0 with
+  | .ok (_, m1) =>
+    let mut m := m1
+    let mut out := "S"
+    let mut got : List (Option (Nat × Nat) × Nat) := []
+    for str in strs do
+      let ms := m.upd 2 str
+      match callFunc Gen.prog fuel Gen.fid_tg3__arena_strdup
+          [.ptr 1 0, .ptr 2 0, .int IntTy.u64 str.length] ms with
+      | .ok (some (.ptr b o), m2) => out := out ++ s!" {b}:{o}"; m := m2; got := got ++ [(some (b, o), str.length)]
+      | .ok (some .null, m2) => out := out ++ " N"; m := m2; got := got ++ [(none, str.length)]
+      | .ok _ => return out ++ " ERR"
+      | .ub => return out ++ " UB"
+      | .timeout => return out ++ " TIMEOUT"
+    out := out ++ " :"
+    for (r, n) in got do
+      match r with
+      | none => out := out ++ " -"
+      | some (b, o) =>
+        match m b with
+        | some blk => out := out ++ " " ++ hexOf ((blk.drop o).take (n + 1))
+        | none => out := out ++ " DEAD"
+    match callFunc Gen.prog fuel Gen.fid_tg3__arena_destroy [.ptr 1 0] m with
+    | .ok (_, m3) =>
+      let after := (List.range 4096).filter (fun i => (m3 (100 + i)).isSome) |>.length
+      let before := (List.range 4096).filter (fun i => (m (100 + i)).isSome) |>.length
+      let arenaFreed := if (m3 1).isSome then 0 else 1
+      return out ++ s!" D{before - after + arenaFreed}"
+    | .ub => return out ++ " DUB"
+    | _ => return out ++ " DERR"
+  | _ => return "INITERR"
+
+def strdupSpec (bud maxs bsz rem : Nat) (strs : List (List UInt8)) : String :=
+  let A := Arena.init bud maxs bsz 100 rem
+  let (rs, A') := A.allocMany (strs.map (fun s => s.length + 1))
+  let ptrs := String.join (rs.map (fun r => " " ++ showPtrOpt r))
+  let bytes := String.join ((rs.zip strs).map (fun (r, str) =>
+    match r with | none => " -" | some _ => " " ++ hexOf (str ++ [0])))
+  "S" ++ ptrs ++ " :" ++ bytes ++ s!" D{A'.blocks.length + 1}"
+
+/-! ## Complete JSON document parsing (`doc` lines)
+
+    The canonical text format printed by both the C harness and the specs:
+      N                        null
+      B0 / B1                  false / true
+      I<decimal>               int64 (signed decimal)
+      R<16 lowercase hex>      real, as the numeric IEEE binary64 bit pattern
+      S<hexbytes> / S-         string bytes (lowercase hex; empty is "-")
+      A[<elem>,...]            array (empty: A[])
+      O{<keyhex>:<value>,...}  object, insertion order (empty: O{})
+    Empty object keys are printed as "-". -/
+
+def docHexOrDash (bs : List UInt8) : String :=
+  if bs.isEmpty then "-" else hexOf bs
+
+def docShowAux : Nat → Json.Value → String
+  | 0, _ => "?"
+  | fuel + 1, v =>
+    match v with
+    | .null => "N"
+    | .bool b => if b then "B1" else "B0"
+    | .int n => "I" ++ toString n
+    | .real x => "R" ++ hexOf (encodeLE 8 (Json.Binary64.toBits x)).reverse
+    | .string s => "S" ++ docHexOrDash s
+    | .array vs => "A[" ++ ",".intercalate (vs.map (docShowAux fuel)) ++ "]"
+    | .object es =>
+      "O{" ++ ",".intercalate
+        (es.map (fun kv => docHexOrDash kv.1 ++ ":" ++ docShowAux fuel kv.2)) ++ "}"
+
+def docShow (v : Json.Value) : String := docShowAux 100000 v
+
+def docSpec (f32 : Bool) (bs : List UInt8) : String :=
+  match Json.parseDocument f32 bs with
+  | none => "0"
+  | some v => docShow v
+
+def docPtr (v : Nat) : Option (Nat × Nat) :=
+  if v = 0 then none else some ((v - 1) / 4294967296, (v - 1) % 4294967296)
+
+def docRead (m : Mem) (b o n : Nat) : List UInt8 :=
+  match m b with
+  | some blk => (blk.drop o).take n
+  | none => []
+
+/-- Walk a `tg3json_value` tree in MiniC memory (LP64 layout: type i32 at 0,
+    union at 8; strings/arrays at 8/16; object entries are 24-byte records). -/
+def docWalk (fuel : Nat) (m : Mem) (b o : Nat) : String :=
+  match fuel with
+  | 0 => "?"
+  | f + 1 =>
+    let hdr := docRead m b o 24
+    let ty := decodeLE (hdr.take 4)
+    if ty = 0 then "N"
+    else if ty = 1 then
+      if decodeLE ((hdr.drop 8).take 4) ≠ 0 then "B1" else "B0"
+    else if ty = 2 then
+      "I" ++ toString (IntTy.i64.toInt (decodeLE ((hdr.drop 8).take 8)))
+    else if ty = 3 then
+      "R" ++ hexOf (encodeLE 8 (decodeLE ((hdr.drop 8).take 8))).reverse
+    else if ty = 4 then
+      let sp := decodeLE ((hdr.drop 8).take 8)
+      let sl := decodeLE ((hdr.drop 16).take 8)
+      if sl = 0 then "S-"
+      else match docPtr sp with
+        | some (pb, po) => "S" ++ hexOf (docRead m pb po sl)
+        | none => "S?"
+    else if ty = 5 then
+      let ap := decodeLE ((hdr.drop 8).take 8)
+      let ac := decodeLE ((hdr.drop 16).take 8)
+      match docPtr ap with
+      | none => if ac = 0 then "A[]" else "A?"
+      | some (ab, ao) =>
+        "A[" ++ ",".intercalate ((List.range ac).map (fun i => docWalk f m ab (ao + i * 24))) ++ "]"
+    else if ty = 6 then
+      let op := decodeLE ((hdr.drop 8).take 8)
+      let oc := decodeLE ((hdr.drop 16).take 8)
+      match docPtr op with
+      | none => if oc = 0 then "O{}" else "O?"
+      | some (ob, oo) =>
+        let entries := (List.range oc).map (fun i =>
+          let e := docRead m ob (oo + i * 24) 24
+          let kp := decodeLE (e.take 8)
+          let kl := decodeLE ((e.drop 8).take 8)
+          let vp := decodeLE ((e.drop 16).take 8)
+          let kh := if kl = 0 then "-"
+            else match docPtr kp with
+              | some (kb, ko) => hexOf (docRead m kb ko kl)
+              | none => "?"
+          let vh := match docPtr vp with
+            | some (vb, vo) => docWalk f m vb vo
+            | none => "?"
+          kh ++ ":" ++ vh)
+        "O{" ++ ",".intercalate entries ++ "}"
+    else "?"
+
+/-- Run `tg3json__parse_impl` (fid 111) on input block 0, output value block 2
+    and error-pointer block 3; allocator metadata hands out blocks from id 100. -/
+def docMiniC (f32 : Bool) (bs : List UInt8) : String :=
+  let m0 : Mem := fun b =>
+    if b = 0 then some bs
+    else if b = 2 then some (List.replicate 24 0)
+    else if b = 3 then some (List.replicate 8 0)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+    else if b = 4096 then some Gen.literals else none
+  match callFunc Gen.prog 5000000 Gen.fid_tg3json__parse_impl
+      [.ptr 0 0, .int IntTy.u64 bs.length, .int IntTy.u64 100000,
+       .int IntTy.u64 0, .int IntTy.u64 0, .int IntTy.u64 0,
+       .int IntTy.i32 (if f32 then 1 else 0), .ptr 2 0, .ptr 3 0] m0 with
+  | .ok (some (.int _ 1), m') => docWalk 10000 m' 2 0
+  | .ok (some (.int _ 0), _) => "0"
+  | .ok _ => "ERR"
+  | .ub => "UB"
+  | .timeout => "TIMEOUT"
 
 def runLine (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
@@ -90,6 +319,247 @@ def runLine (line : String) : String :=
       | none => "0"
     let c := if c.startsWith "1 " then c else (c.splitOn " ").head!
     s!"{c} | {spec}"
+  | ["comp", v] =>
+    let ct := parseInt32 v
+    let r := callFunc Gen.prog fuel Gen.fid_tg3_component_size
+      [.int IntTy.i32 (GlTF.wrap32 ct)] (fun _ => none)
+    s!"{showInt r} | {GlTF.wrap32 (GlTF.componentSize ct)}"
+  | ["ncomp", v] =>
+    let t := parseInt32 v
+    let r := callFunc Gen.prog fuel Gen.fid_tg3_num_components
+      [.int IntTy.i32 (GlTF.wrap32 t)] (fun _ => none)
+    s!"{showInt r} | {GlTF.wrap32 (GlTF.numComponents t)}"
+  | ["b64len", v] =>
+    let n := (v.toNat!)
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__b64_decoded_len
+      [.int IntTy.u64 n] (fun _ => none)
+    s!"{showInt r} | {B64.decodedLen n}"
+  | ["b64char", v] =>
+    let c := (v.toNat!)
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__b64_decode_char
+      [.int IntTy.u8 c] (fun _ => none)
+    s!"{showInt r} | {B64.charValueU (UInt8.ofNat c)}"
+  | ["dur", hex] =>
+    let d := parseHex hex
+    let mem : Mem := fun b => if b = 0 then some d else if b = 4096 then some Gen.literals else none
+    let r := callFunc Gen.prog fuel Gen.fid_tg3_is_data_uri
+      [.ptr 0 0, .int IntTy.u32 d.length] mem
+    s!"{showInt r} | {specDataUri d}"
+  | ["b64trim", hex] =>
+    let d := if hex = "." then [] else parseHex hex
+    let mem : Mem := fun b => if b = 0 then some d else none
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__b64_trim_len
+      [.ptr 0 0, .int IntTy.u64 d.length] mem
+    s!"{showInt r} | {B64.trimLenFrom d d.length}"
+  | ["idx", i, n] =>
+    let ix := parseInt32 i
+    let cnt := n.toNat!
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__idx_ok
+      [.int IntTy.i32 (GlTF.wrap32 ix), .int IntTy.u32 cnt] (fun _ => none)
+    s!"{showInt r} | {if GlTF.validIdx ix cnt then 1 else 0}"
+  | ["optidx", i, n] =>
+    let ix := parseInt32 i
+    let cnt := n.toNat!
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__opt_idx_ok
+      [.int IntTy.i32 (GlTF.wrap32 ix), .int IntTy.u32 cnt] (fun _ => none)
+    s!"{showInt r} | {if GlTF.validOptIdx ix cnt then 1 else 0}"
+  | ["fits", o, l, c] =>
+    let off := o.toNat!
+    let len := l.toNat!
+    let cap := c.toNat!
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__range_fits
+      [.int IntTy.u64 off, .int IntTy.u64 len, .int IntTy.u64 cap] (fun _ => none)
+    s!"{showInt r} | {if Validate.fits off len cap then 1 else 0}"
+  | ["ct", v] =>
+    let ct := parseInt32 v
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__ct_ok_for_accessor
+      [.int IntTy.i32 (GlTF.wrap32 ct)] (fun _ => none)
+    s!"{showInt r} | {if Validate.validAccessorCT ct then 1 else 0}"
+  | ["sct", v] =>
+    let ct := parseInt32 v
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__ct_ok_for_sparse_index
+      [.int IntTy.i32 (GlTF.wrap32 ct)] (fun _ => none)
+    s!"{showInt r} | {if Validate.validSparseIndexCT ct then 1 else 0}"
+  | ["streq", ha, hb] =>
+    let a := if ha = "." then [] else parseHex ha
+    let b := if hb = "." then [] else parseHex hb
+    let strBlk (ln ptr : Nat) : List UInt8 :=
+      encodeLE 8 (ptrPack (.ptr ptr 0)) ++ encodeLE 4 ln ++ List.replicate 4 0
+    let mem : Mem := fun blk =>
+      match blk with
+      | 0 => some (strBlk a.length 2)
+      | 1 => some (strBlk b.length 3)
+      | 2 => some (a ++ List.replicate 8 0)
+      | 3 => some (b ++ List.replicate 8 0)
+      | _ => none
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__str_eq [.ptr 0 0, .ptr 1 0] mem
+    s!"{showInt r} | {if a = b then 1 else 0}"
+  | ["streqc", ha, hc] =>
+    let a := if ha = "." then [] else parseHex ha
+    let cs := if hc = "." then [] else parseHex hc
+    let strBlk (ln ptr : Nat) : List UInt8 :=
+      encodeLE 8 (ptrPack (.ptr ptr 0)) ++ encodeLE 4 ln ++ List.replicate 4 0
+    let mem : Mem := fun blk =>
+      match blk with
+      | 0 => some (strBlk a.length 2)
+      | 1 => some (cs ++ [0] ++ List.replicate 8 0)
+      | 2 => some (a ++ List.replicate 8 0)
+      | _ => none
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__str_eq_cstr [.ptr 0 0, .ptr 1 0] mem
+    s!"{showInt r} | {if a = cs then 1 else 0}"
+  | ["streqcnull", ha] =>
+    let a := if ha = "." then [] else parseHex ha
+    let strBlk (ln ptr : Nat) : List UInt8 :=
+      encodeLE 8 (ptrPack (.ptr ptr 0)) ++ encodeLE 4 ln ++ List.replicate 4 0
+    let mem : Mem := fun blk =>
+      match blk with
+      | 0 => some (strBlk a.length 2)
+      | 2 => some (a ++ List.replicate 8 0)
+      | _ => none
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__str_eq_cstr [.ptr 0 0, .null] mem
+    s!"{showInt r} | {if a = ([] : List UInt8) then 1 else 0}"
+  | ["unit", hex] =>
+    let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
+    let r := callFunc Gen.prog fuel Gen.fid_tg3__unit_interval
+      [.f64 bits] (fun _ => none)
+    s!"{showInt r} | {if F64.unitInterval ⟨bits.toUInt64⟩ then 1 else 0}"
+  | ["specrep", r, mk, k] =>
+    let r := r.toNat!
+    let mk := mk.toNat!
+    let k := k.toNat!
+    let mem : Mem := fun b => if b = 0 then some (List.replicate 128 0)
+      else if b = 4096 then some Gen.literals else none
+    let res := callFunc Gen.prog fuel Gen.fid_tg3__spec_report
+      [.ptr 0 0, .int IntTy.i32 1, .int IntTy.u32 r, .int IntTy.u32 mk, .int IntTy.u32 k,
+       .ptr 4096 0, .ptr 4096 0, .int IntTy.u32 7] mem
+    s!"{showInt res} | {Report.specReport r mk k}"
+  | "arena" :: bud :: maxs :: bsz :: rem :: sizes =>
+    let sizes := sizes.map String.toNat!
+    s!"{arenaMiniC bud.toNat! maxs.toNat! bsz.toNat! rem.toNat! sizes} | {arenaSpec bud.toNat! maxs.toNat! bsz.toNat! rem.toNat! sizes}"
+  | "astr" :: bud :: maxs :: bsz :: rem :: strs =>
+    let strs := strs.map (fun h => if h = "-" then [] else parseHex h)
+    s!"{strdupMiniC bud.toNat! maxs.toNat! bsz.toNat! rem.toNat! strs} | {strdupSpec bud.toNat! maxs.toNat! bsz.toNat! rem.toNat! strs}"
+  | ["reprange", o, l, c] =>
+    let off := o.toNat!
+    let len := l.toNat!
+    let cap := c.toNat!
+    let mem : Mem := fun b => if b = 0 then some (List.replicate 128 0)
+      else if b = 4096 then some Gen.literals else none
+    let res := callFunc Gen.prog fuel Gen.fid_tg3__rep_range
+      [.ptr 0 0, .int IntTy.u64 off, .int IntTy.u64 len, .int IntTy.u64 cap, .ptr 4096 0] mem
+    s!"{showInt res} | {if Validate.fits off len cap then 1 else 0}"
+  | ["idxrep", e, ok] =>
+    let e := e.toNat!
+    let ok := ok.toNat!
+    let mem : Mem := fun b => if b = 0 then some (List.replicate 128 0)
+      else if b = 4096 then some Gen.literals else none
+    let res := callFunc Gen.prog fuel Gen.fid_tg3__idx_rep0
+      [.ptr 0 0, .int IntTy.i32 e, .int IntTy.i32 ok, .ptr 4096 0, .ptr 4096 0,
+       .int IntTy.i32 1, .int IntTy.u32 2] mem
+    s!"{showInt res} | {if ok ≠ 0 then e else if e < 64 then e + 1 else e}"
+  | ["i64span", hex] =>
+    let bs := if hex = "." then [] else parseHex hex
+    let mem : Mem := fun b => if b = 0 then some bs
+      else if b = 1 then some (List.replicate 8 0) else none
+    let r := callFunc Gen.prog fuel Gen.fid_tg3json__parse_int64_span
+      [.ptr 0 0, .ptr 0 bs.length, .ptr 1 0] mem
+    let minic := match r with
+      | .ok (some (.int _ 1), m') =>
+        match m' 1 with
+        | some blk => s!"1 {IntTy.i64.toInt (decodeLE blk)}"
+        | none => "DEAD"
+      | .ok (some (.int _ 0), m') => if m' 1 = some (List.replicate 8 0) then "0" else "0 WROTE"
+      | .ok _ => "ERR"
+      | .ub => "UB"
+      | .timeout => "TIMEOUT"
+    let spec := match Json.parseInt64Span bs with
+      | none => "0"
+      | some n => s!"1 {n}"
+    s!"{minic} | {spec}"
+  | ["f64", hex] =>
+    -- tg3json__parse_f64_c: input block 0, scratch block 1 (3064 bytes),
+    -- out block 2 initialized to a sentinel bits value.
+    let bs := if hex = "." then [] else parseHex hex
+    let sentinel : Nat := 0x1122334455667788
+    let mem : Mem := fun b =>
+      if b = 0 then some bs
+      else if b = 1 then some (List.replicate 3064 0)
+      else if b = 2 then some (encodeLE 8 sentinel)
+      else if b = 4096 then some Gen.literals else none
+    let b64Bits (x : Json.Binary64) : Nat :=
+      (if x.sign then 2 ^ 63 else 0) + x.exp * 2 ^ 52 + x.mant
+    let spec := match Json.parseF64Spec bs with
+      | none => "0"
+      | some x => s!"R " ++ hexOf (encodeLE 8 (b64Bits x)).reverse
+    match callFunc Gen.prog 1000000 Gen.fid_tg3json__parse_f64_c
+        [.ptr 0 0, .ptr 0 bs.length, .ptr 2 0, .ptr 1 0] mem with
+    | .ok (some (.int _ 1), m') =>
+      match m' 2 with
+      | some oblk =>
+        let bits := decodeLE (oblk.take 8)
+        s!"R " ++ hexOf (encodeLE 8 bits).reverse ++ s!" | {spec}"
+      | none => s!"R DEAD | {spec}"
+    | .ok (some (.int _ 0), m') =>
+      let unchanged := match m' 2 with
+        | some oblk => oblk.take 8 == encodeLE 8 sentinel
+        | none => false
+      (if unchanged then "0" else "0 MODIFIED") ++ s!" | {spec}"
+    | .ok _ => s!"ERR | {spec}"
+    | .ub => s!"UB | {spec}"
+    | .timeout => s!"TIMEOUT | {spec}"
+  | ["jstr", hex] =>
+    -- tg3json__parse_string_raw on a fresh parser over the bytes (no limits).
+    -- Parser block 1 (LP64): cur@0 end@8 error@16 ... sbuf@72 slen@80
+    -- scap@88 ucp@96, 104 bytes; *out_str in block 2, *out_len in block 3.
+    let bs := if hex = "." then [] else parseHex hex
+    let pblk := encodeLE 8 (ptrPack (.ptr 0 0)) ++ encodeLE 8 (ptrPack (.ptr 0 bs.length)) ++
+      List.replicate 88 0
+    let mem : Mem := fun b => if b = 0 then some bs
+      else if b = 1 then some pblk
+      else if b = 2 then some (List.replicate 8 0)
+      else if b = 3 then some (List.replicate 8 0)
+      else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 1000000)
+      else if b = 4096 then some Gen.literals else none
+    let ptrAt (blk : Block) (o : Nat) : Option (Nat × Nat) :=
+      let v := decodeLE ((blk.drop o).take 8)
+      if v = 0 then none else some ((v - 1) / 4294967296, (v - 1) % 4294967296)
+    let live (m : Mem) : Nat := (List.range 3996).filter (fun i => (m (100 + i)).isSome) |>.length
+    let r := callFunc Gen.prog fuel Gen.fid_tg3json__parse_string_raw
+      [.ptr 1 0, .ptr 2 0, .ptr 3 0] mem
+    let (minic, epos) := match r with
+      | .ok (some (.int _ 1), m') =>
+        match m' 1, m' 2, m' 3 with
+        | some pb, some sb, some lb =>
+          let n := decodeLE lb
+          let cur := match ptrAt pb 0 with | some (_, o) => o | none => 0
+          let bytes := match ptrAt sb 0 with
+            | some (b, o) => ((m' b).getD []).drop o |>.take n
+            | none => []
+          let leak := if live m' = (if n = 0 then 0 else 1) then "" else " LEAK"
+          (s!"1 {if bytes = [] then "-" else hexOf bytes} {cur}{leak}", "")
+        | _, _, _ => ("DEAD", "")
+      | .ok (some (.int _ 0), m') =>
+        let e := match m' 1 with
+          | some pb => match ptrAt pb 16 with
+            | some (_, o) => s!"@{o}"
+            | none => "@-1"
+          | none => "@?"
+        (s!"0 {e}{if live m' = 0 then "" else " LEAK"}", e)
+      | .ok _ => ("ERR", "")
+      | .ub => ("UB", "")
+      | .timeout => ("TIMEOUT", "")
+    -- the spec has no error position: on a reject the position column is
+    -- compared between C and MiniC only
+    let spec := match Json.parseStringRaw bs with
+      | none => s!"0 {epos}"
+      | some (dec, rest) => s!"1 {if dec = [] then "-" else hexOf dec} {bs.length - rest.length}"
+    s!"{minic} | {spec}"
+  | ["doc", fstr, hex] =>
+    let bs := if hex = "." then [] else parseHex hex
+    let f32 := fstr == "1"
+    let minic := docMiniC f32 bs
+    let spec := docSpec f32 bs
+    s!"{minic} | {spec}"
   | _ => "BADLINE"
 
 def main : IO Unit := do
