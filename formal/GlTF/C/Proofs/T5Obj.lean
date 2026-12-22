@@ -164,6 +164,14 @@ theorem Goal.last {Post : Outcome → State → Prop} {lc : Locals} {a : Stmt} (
     | _ => simpa [Res.bind_ok] using h1
   | _ => rw [ha] at h1; simp [Res.bind] at h1
 
+/-- A nested sequence. -/
+theorem Goal.inner {Post : Outcome → State → Prop} {lc : Locals} {a rest : Stmt}
+    (h : Wp (fun o s => o = .normal ∧ s.ro = false ∧ Wp Post s.locals s.mem rest) lc m a) :
+    Wp Post lc m (.seq a rest) := by
+  obtain ⟨o, ⟨lc', m', ro⟩, hx, rfl, hro, h⟩ := h
+  obtain rfl : ro = false := hro
+  exact Goal.seq hx h
+
 theorem Goal.skip {Post : Outcome → State → Prop} {lc : Locals} (h : Post .normal ⟨lc, m, false⟩) :
     Wp Post lc m .skip := ⟨_, _, ExS.skip, h⟩
 
@@ -758,6 +766,9 @@ theorem Base.keep {lc : Locals} {jp j : Nat} {v : Val} (a : w.Base lc jp q qo) (
 theorem Base.sub {lc : Locals} {jp : Nat} {p : Val} {v : Value} (a : w.Base lc jp q qo) {j : Nat}
     (hv : w.JV p (some v)) (h0 : 0 ≠ j) (hp : jp ≠ j) : w.Args (lc.upd j p) j jp p v q qo :=
   ⟨by simp [Locals.upd, h0, a.1], by simp [Locals.upd], by simp [Locals.upd, hp, a.2], hv⟩
+
+theorem Base.at3 {lc : Locals} {jp j : Nat} {p : Val} {v : Value} (a : w.Base lc jp q qo) (h : lc j = some p)
+    (hv : w.JV p (some v)) : w.Args lc j jp p v q qo := ⟨a.1, h, a.2, hv⟩
 
 /-! ### Tactics -/
 
