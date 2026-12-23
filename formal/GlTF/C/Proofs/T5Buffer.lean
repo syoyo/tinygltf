@@ -47,7 +47,7 @@ theorem To.grow (S : w.St m A c) (hA : ArenaAt m' w.ap A') (hk : ArenaKeep m m' 
     obtain ⟨B, hB, rfl⟩ := List.mem_map.mp hx
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hids, _, _, hnx, _⟩ := hA
     exact ⟨(hids B hB).2, by have := (hids B hB).1; simp [allocMetaBlockId]; omega⟩
-  refine S.next ⟨hA, hc, by rw [hct.len]; exact E.ctxLen, E.ctxArena.ctxTo hct (by omega), E.cbAp, E.cbMeta, hcb,
+  refine S.next ⟨hA, hc, by rw [hct.len]; exact E.ctxLen, E.ctxArena.ctxTo hct (by omega), E.ctxErr.ctxTo hct, E.cbAp, E.cbMeta, hcb,
     by rw [hbud]; exact E.budget⟩ hct hinv ⟨hsub, fun x hx => ?_, fun x blk ho hm => ?_⟩ fun _ _ _ h => h
   · by_cases hin : x ∈ ids A
     · exact Or.inl hin
@@ -582,7 +582,7 @@ theorem data_uri_ok {args : List Expr} {op : Val} {ov : Value} {s : Bytes} {bl :
     have e7 := EvE.land_true (EvE.var (p := Gen.prog) (s := ⟨((l0.upd 4 .null).upd 5 (.ptr rb ro)).upd 6 (.int IntTy.i32 1), m4, false⟩) (i := 6) (v := .int IntTy.i32 1) rfl) rfl e6 (truthy_boolVal _)
     by_cases h : dl > 0
     · obtain ⟨c5, x5, hct, ho5, he5⟩ := ctx_oom_call (s := ⟨((l0.upd 4 .null).upd 5 (.ptr rb ro)).upd 6 (.int IntTy.i32 1), m4, false⟩) (path := .null)
-        (args := [(.var 0), (.const .null)]) rfl (EvArgs.cons (EvE.var (i := 0) b0) (EvArgs.cons (EvE.const _) EvArgs.nil)) T14.st.env.ctx T14.st.env.ctxLen T14.st.inv
+        (args := [(.var 0), (.const .null)]) rfl (EvArgs.cons (EvE.var (i := 0) b0) (EvArgs.cons (EvE.const _) EvArgs.nil)) T14.st.env.ctx T14.st.env.ctxLen T14.st.inv T14.st.env.ctxErr
       obtain ⟨E5, S5⟩ := T14.st.env.setCtx hct (fun _ _ => False)
       have T5 := T14.trans (T14.st.next E5 hct (fun _ => he5) S5 fun _ _ _ h => h) fun _ _ _ _ h => h
       obtain ⟨o, s', hx, ⟨r, rfl⟩, hp⟩ := pay_fail (lc := ((l0.upd 4 .null).upd 5 (.ptr rb ro)).upd 6 (.int IntTy.i32 1)) (spec := uriSpec s bl) O hz T5 he5

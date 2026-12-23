@@ -618,9 +618,10 @@ variable {Post : Outcome → State → Prop} {lc : Locals} {rest : Stmt} {pe : E
 
 theorem Goal.err {args : List Expr} (r : w.Run m0 A0 c0 q qo N F Q m A c) (h0 : lc 0 = some (.ptr w.cb 0))
     (ha : ∀ m' c', w.St m' A c' → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v)
-    (k : ∀ m' A' c', w.Run m0 A0 c0 q qo N F Q m' A' c' → hasErr c' → Wp Post lc m' rest) :
+    (k : ∀ m' A' c', w.Run m0 A0 c0 q qo N F Q m' A' c' → hasErr c' → Wp Post lc m' rest)
+    (hhd : args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true := by exact ⟨rfl, rfl⟩) :
     Wp Post lc m (.seq (errJ args) rest) := by
-  obtain ⟨m', c', hx, T, he⟩ := err_step r.T.st h0 ha
+  obtain ⟨m', c', hx, T, he⟩ := err_step r.T.st h0 ha hhd
   exact Goal.seq hx (k _ _ _ (r.nil T) he)
 
 theorem ld32 {v : Nat} {t : IntTy} (O : w.Out m A q qo N) (hj : lc j = some (.ptr q qo))

@@ -215,17 +215,19 @@ def AssetC (q qo : Nat) (v : Bytes) (m : Mem) : Prop := StrC q (qo + 0) v m
 
 /-- Reporting an error whose message reads memory outside the context. -/
 theorem err_step' {m : Mem} {A : Arena} {c : Block} {lc : Locals} {args : List Expr} (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0))
-    (ha : ∀ m' c', w.To m A c m' A c' Nil → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v) :
+    (ha : ∀ m' c', w.To m A c m' A c' Nil → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v)
+    (hhd : args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true := by exact ⟨rfl, rfl⟩) :
     ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (errJ args) .normal ⟨lc, m', false⟩ ∧ w.To m A c m' A c' Nil ∧ hasErr c' := by
   have hl := S.env.ctxLen
   have hE := CtxTo.setErr S.env.ctxLen
   obtain ⟨E, T⟩ := S.env.setCtx hE.1 (fun _ _ => False)
   have T' := S.next E hE.1 (fun _ => hE.2) T fun _ _ _ h => h
   obtain ⟨vs, hvs⟩ := evArgs_ex (ha _ _ T')
+  obtain ⟨v0, e1, e2⟩ := T'.st.env.ctxErr.ev (cq := 0) (rr := false) h0 T'.st.env.ctx
   exact ⟨_, _, ExS.seq (ExS.store (evFieldVar h0 S.env.ctx (by omega)) (EvE.const _) rfl
     (by
       have h := store_int m w.cb 284 c S.env.ctx IntTy.i32 1 (show 284 + 4 ≤ _ by omega)
-      simpa [show IntTy.i32.bytes = 4 from rfl] using h)) (ExS.sink hvs rfl), T', hE.2⟩
+      simpa [show IntTy.i32.bytes = 4 from rfl] using h)) (ExS.sink hvs rfl (hvs.sinkOk hhd e1 e2)), T', hE.2⟩
 
 theorem asset_ok (hopt : w.Opts) : w.ObjOk 154 136 AssetC FromJson.asset := by
   intro m A c q qo lc args op ov S O hv ha

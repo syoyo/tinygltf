@@ -155,7 +155,7 @@ theorem scalar_res {α : Type} {m m' : Mem} {A : Arena} {c qblk : Block} {q qo n
 theorem fieldPre {m : Mem} {A : Arena} {c qblk : Block} {q qo n : Nat} {op kp : Val} {ov : Value}
     {key : Bytes} (S : w.St m A c) (O : w.Out m A q qo n) (hq : m q = some qblk)
     (hv : w.JV op (some ov)) (hk : w.Key kp key) : FieldPre m w.cb 0 c op kp ov key q qo n qblk :=
-  ⟨S.env.ctx, by have := S.env.ctxLen; omega, (hv.at S).at, hk.at S, hk.ne, hk.len, hq,
+  ⟨S.env.ctx, by have := S.env.ctxLen; omega, S.env.ctxErr, (hv.at S).at, hk.at S, hk.ne, hk.len, hq,
     by obtain ⟨b, hb⟩ := O.ex; have := hb.mem; rw [hq] at this; cases this; exact hb.len,
     (hv.fits ov rfl).field key⟩
 

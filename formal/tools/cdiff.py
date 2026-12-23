@@ -593,10 +593,14 @@ def entry_cases(rng, n):
         if spec and rng.random() < 0.2:
             opt = "n"
         out.append(f"{'entryspec' if spec else 'entry'} {kind} {opt} {d.hex() or '.'}")
+        if not spec:
+            # the same input again, now comparing the reported errors
+            out.append(f"entryerr {kind} {opt} {d.hex() or '.'}")
     ok = b'{"asset":{"version":"2.0"},"scenes":[{"name":"s"}],"scene":0}'
     for d in (ok, glb_file(rng, ok, None, False), glb_file(rng, ok, 8, True), b"", b"glT", b"glTF", b"{}", b"[]", b"[1]", b"{", b"nul"):
         for kind in "jga":
             out.append(f"entry {kind} 1,1,1,1,0,10000000 {d.hex() or '.'}")
+            out.append(f"entryerr {kind} 1,1,1,1,0,10000000 {d.hex() or '.'}")
             out.append(f"entryspec {kind} n {d.hex() or '.'}")
     # the default options: one arena block of 256 KiB, slow in MiniC
     out.append(f"entry a n {ok.hex()}")

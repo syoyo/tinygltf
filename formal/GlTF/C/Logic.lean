@@ -191,12 +191,123 @@ theorem ExS.store {ty a e pa v m'} (ha : EvE p s a pa) (he : EvE p s e v) (hro :
     simp only [execStmt, h1 n (by omega), h2 n (by omega), Res.bind_eq, Res.bind_ok, hro, hm,
       guard, Bool.not_false, ite_true]; rfl⟩
 
+theorem EvE.det {e v w} (h1 : EvE p s e v) (h2 : EvE p s e w) : v = w := by
+  obtain ⟨K1, h1⟩ := h1
+  obtain ⟨K2, h2⟩ := h2
+  have := (h1 (max K1 K2) (by omega)).symm.trans (h2 (max K1 K2) (by omega))
+  cases this; rfl
+
+theorem EvArgs.uncons {e es vs} (h : EvArgs p s (e :: es) vs) : ∃ v ws, vs = v :: ws ∧ EvE p s e v ∧ EvArgs p s es ws := by
+  obtain ⟨K, h⟩ := h
+  have h0 := h (K + 1) (by omega)
+  simp only [evalArgs] at h0
+  cases h1 : evalExpr p K s e with
+  | ub => rw [h1] at h0; cases h0
+  | timeout => rw [h1] at h0; cases h0
+  | ok v =>
+    cases h2 : evalArgs p K s es with
+    | ub => rw [h1, h2] at h0; cases h0
+    | timeout => rw [h1, h2] at h0; cases h0
+    | ok ws =>
+      rw [h1, h2] at h0
+      cases h0
+      refine ⟨v, ws, rfl, ⟨K, fun n hn => ?_⟩, ⟨K, fun n hn => ?_⟩⟩ <;>
+      · have h3 := h (n + 1) (by omega)
+        simp only [evalArgs] at h3
+        cases g1 : evalExpr p n s e <;> rw [g1] at h3 <;> try cases h3
+        cases g2 : evalArgs p n s es <;> rw [g2] at h3 <;> cases h3
+        rfl
+
+theorem EvArgs.unnil {vs} (h : EvArgs p s [] vs) : vs = [] := by
+  obtain ⟨K, h⟩ := h
+  have := h (K + 1) (by omega)
+  simp only [evalArgs] at this
+  cases this; rfl
+
+theorem EvE.uncast {t : IntTy} {e v} (h : EvE p s (.cast t e) v) : ∃ n, v = .int t n ∧ n < t.modulus := by
+  obtain ⟨K, h⟩ := h
+  have h := h (K + 1) (by omega)
+  have hp : 0 < t.modulus := Nat.two_pow_pos _
+  simp only [evalExpr] at h
+  cases h1 : evalExpr p K s e <;> rw [h1] at h <;> try cases h
+  rename_i w
+  cases w with
+  | int t' n =>
+    simp only [Res.bind_eq, Res.bind_ok, evalCast] at h
+    split at h <;> cases h
+    · refine ⟨_, rfl, ?_⟩
+      have := Int.emod_lt_of_pos (t'.toInt n) (show (0 : Int) < t.modulus by omega)
+      have := Int.emod_nonneg (t'.toInt n) (show (t.modulus : Int) ≠ 0 by omega)
+      simp only [IntTy.wrap]; omega
+    · exact ⟨_, rfl, Nat.mod_lt _ hp⟩
+  | _ => cases h
+
+theorem EvE.unloadPtr {e v} (h : EvE p s (.load .ptr e) v) : isPtr v = true := by
+  obtain ⟨K, h⟩ := h
+  have h := h (K + 1) (by omega)
+  simp only [evalExpr] at h
+  cases h1 : evalExpr p K s e <;> rw [h1] at h <;> try cases h
+  rename_i w
+  cases w with
+  | ptr b o =>
+    simp only [Res.bind_eq, Res.bind_ok, C.load] at h
+    cases h2 : readBytes s.mem b o Ty.ptr.size <;> rw [h2] at h <;> try cases h
+    simp only [ptrUnpack]; split <;> rfl
+  | _ => cases h
+
+/-- The argument types of a push, read off the expressions. -/
+def sinkShape : List Expr → Bool
+  | _ :: .load .ptr _ :: .cast t _ :: .cast t' _ :: _ :: _ :: _ => t == IntTy.u32 && t' == IntTy.u32
+  | [_, .cast t _, .cast t' _, _, _, .cast t'' _] => t == IntTy.u32 && t' == IntTy.u32 && t'' == IntTy.i64
+  | _ => false
+
+theorem u32Arg_cast {e v} (h : EvE p s (.cast IntTy.u32 e) v) : u32Arg v = true := by
+  obtain ⟨n, rfl, hn⟩ := h.uncast
+  simp only [u32Arg, beq_self_eq_true, Bool.true_and, decide_eq_true_eq]; exact hn
+
+/-- A push whose first argument is the error stack is well formed. -/
+theorem EvArgs.sinkOk {args vs e v} (h : EvArgs p s args vs) (hd : args.head? = some e ∧ sinkShape args = true) (he : EvE p s e v)
+    (hk : errArg v = true) : GlTF.C.sinkOk vs = true := by
+  obtain ⟨hd, hs⟩ := hd
+  unfold sinkShape at hs
+  split at hs
+  · simp only [Bool.and_eq_true, beq_iff_eq] at hs
+    obtain ⟨rfl, rfl⟩ := hs
+    simp only [List.head?_cons, Option.some.injEq] at hd
+    subst hd
+    obtain ⟨v0, _, rfl, h0, h⟩ := h.uncons
+    obtain ⟨v1, _, rfl, h1, h⟩ := h.uncons
+    obtain ⟨v2, _, rfl, h2, h⟩ := h.uncons
+    obtain ⟨v3, _, rfl, h3, h⟩ := h.uncons
+    obtain ⟨v4, _, rfl, h4, h⟩ := h.uncons
+    obtain ⟨v5, _, rfl, h5, h⟩ := h.uncons
+    obtain rfl := h0.det he
+    have h1 := h1.unloadPtr
+    cases v1 <;> simp_all [GlTF.C.sinkOk, u32Arg_cast h2, u32Arg_cast h3, isPtr]
+  · simp only [Bool.and_eq_true, beq_iff_eq] at hs
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hs
+    simp only [List.head?_cons, Option.some.injEq] at hd
+    subst hd
+    obtain ⟨v0, _, rfl, h0, h⟩ := h.uncons
+    obtain ⟨v1, _, rfl, h1, h⟩ := h.uncons
+    obtain ⟨v2, _, rfl, h2, h⟩ := h.uncons
+    obtain ⟨v3, _, rfl, h3, h⟩ := h.uncons
+    obtain ⟨v4, _, rfl, h4, h⟩ := h.uncons
+    obtain ⟨v5, _, rfl, h5, h⟩ := h.uncons
+    obtain rfl := h.unnil
+    obtain rfl := h0.det he
+    have g1 := u32Arg_cast h1
+    obtain ⟨n, rfl, _⟩ := h1.uncast
+    obtain ⟨n5, rfl, _⟩ := h5.uncast
+    simp [GlTF.C.sinkOk, u32Arg_cast h2, g1, hk]
+  · cases hs
+
 /-- The diagnostic sink: arguments evaluate, writable context, no effect. -/
-theorem ExS.sink {args vs} (h : EvArgs p s args vs) (hro : s.ro = false) :
+theorem ExS.sink {args vs} (h : EvArgs p s args vs) (hro : s.ro = false) (hk : sinkOk vs = true) :
     ExS p s (.sink args) .normal s := by
   obtain ⟨K1, h1⟩ := h
   exact ⟨K1 + 1, shift fun n hn => by
-    simp only [execStmt, h1 n hn, Res.bind_eq, Res.bind_ok, hro, guard, Bool.not_false,
+    simp only [execStmt, h1 n hn, Res.bind_eq, Res.bind_ok, hro, hk, guard, Bool.not_false,
       ite_true]; rfl⟩
 
 theorem ExS.memcpy {de se ne vd vs n m'} (hd : EvE p s de vd) (hs : EvE p s se vs)

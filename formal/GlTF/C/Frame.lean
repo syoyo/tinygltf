@@ -102,7 +102,8 @@ theorem execStmt_frame (p : Prog) (j : Nat) :
       simp only [execStmt] at h
       cases h1 : evalArgs p fuel s args <;> rw [h1] at h <;>
         simp [bind, Res.bind] at h
-      cases hro : s.ro <;> simp [hro, guard, failure, bind, Res.bind, pure] at h
+      rename_i vs
+      cases hro : s.ro <;> cases hk : sinkOk vs <;> simp [hro, hk, guard, failure, bind, Res.bind, pure] at h
       obtain ⟨-, rfl⟩ := h; rfl
     | memcpy de se ne =>
       simp only [execStmt] at h

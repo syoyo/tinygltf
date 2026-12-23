@@ -248,10 +248,12 @@ inductive Stmt where
   | alloc (dst : Option Nat) (size : Expr)
   /-- External diagnostic sink (`tg3__error_push`/`tg3__error_pushf`).
       The arguments are evaluated (any UB in them is UB here), the call is
-      only allowed in a writable context, and it has no effect on the
-      modelled state: its real effect (an error-stack entry and a pooled
-      copy of the message) lives in memory disjoint from everything the
-      verified core reads, and the message text is outside the proof. -/
+      only allowed in a writable context, the arguments must fit the C
+      function, with the caller's error stack or null as the first
+      (`sinkOk`), and it has no effect on this
+      state. Its real effect is on the error stack: `GlTF/C/Push.lean` runs
+      the C functions behind it, and `ErrLink` proves that they succeed at
+      every push. -/
   | sink (args : List Expr)
   /-- Release a block through the allocator callback (`arena->alloc.free`).
       `p` must be the start `(b, 0)` of a live block other than the
@@ -308,6 +310,37 @@ structure State where
 inductive Outcome where
   | normal | brk | cont | ret (v : Option Val)
   deriving Repr
+
+def isPtr (v : Val) : Bool :=
+  match v with
+  | .ptr _ _ => true
+  | .null => true
+  | _ => false
+
+/-- The caller's error stack is an object of its own: block `errBlockId`,
+    offset 0. The parser only passes its address on. -/
+def errBlockId : Nat := 4097
+
+/-- `v` is null or the address of the caller's error stack. -/
+def errArg : Val → Bool
+  | .null => true
+  | .ptr b o => b == errBlockId && o == 0
+  | _ => false
+
+/-- Severity or error code: a `uint32_t` in range. -/
+def u32Arg : Val → Bool
+  | .int t n => t == IntTy.u32 && decide (n < 4294967296)
+  | _ => false
+
+/-- What a push may be called with. The first argument is the caller's error
+    stack or null; severity and code are `uint32_t`. The two C functions are
+    told apart by the second argument:
+    `tg3__error_push(es, severity, code, message, json_path, byte_offset)` and
+    `tg3__error_pushf(es, arena, severity, code, json_path, format, ...)`. -/
+def sinkOk : List Val → Bool
+  | es :: .int t s :: c :: _ :: _ :: [.int t' _] => errArg es && u32Arg (.int t s) && u32Arg c && t' == IntTy.i64
+  | es :: a :: s :: c :: _ :: _ :: _ => errArg es && isPtr a && u32Arg s && u32Arg c
+  | _ => false
 
 def truthy : Val → Res Bool
   | .int _ n => .ok (n != 0)
@@ -415,12 +448,6 @@ def ptrEq (a b : Val) : Bool :=
   | .null, .null => true
   | .ptr x y, .ptr u v => x = u ∧ y = v
   | _, _ => false
-
-def isPtr (v : Val) : Bool :=
-  match v with
-  | .ptr _ _ => true
-  | .null => true
-  | _ => false
 
 def evalBinInt (op : BinOp) (t : Option IntTy) (va vb : Val) : Res Val :=
   match t, va, vb with
@@ -748,8 +775,9 @@ def execStmt (p : Prog) : Nat → State → Stmt → Res (Outcome × State)
         | none => pure (.normal, s2)
       | _ => .ub
     | .sink args => do
-      let _ ← evalArgs p fuel s args
+      let vs ← evalArgs p fuel s args
       guard (!s.ro)
+      guard (sinkOk vs)
       pure (.normal, s)
     | .memcpy de se ne => do
       let dv ← evalExpr p fuel s de

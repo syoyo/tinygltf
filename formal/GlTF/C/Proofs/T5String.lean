@@ -39,7 +39,7 @@ private theorem load_ptr_any {lc : Locals} {m : Mem} {ro : Bool} {j cb o : Nat} 
 /-- **`tg3__ctx_out_of_memory`** sets both flags and changes nothing else. -/
 theorem ctx_oom_call {s : State} {args : List Expr} {cb : Nat} {c : Block} {path : Val}
     (hro : s.ro = false) (ha : EvArgs Gen.prog s args [.ptr cb 0, path]) (hc : s.mem cb = some c)
-    (hl : 304 ≤ c.length) (hinv : oomErr c → hasErr c) :
+    (hl : 304 ≤ c.length) (hinv : oomErr c → hasErr c) (her : ErrAt c 8) :
     ∃ c', ExS Gen.prog s (.call none 132 args) .normal { s with mem := s.mem.upd cb c' } ∧
       CtxTo c c' ∧ oomErr c' ∧ hasErr c' := by
   obtain ⟨lc0, m, ro⟩ := s
@@ -68,6 +68,8 @@ theorem ctx_oom_call {s : State} {args : List Expr} {cb : Nat} {c : Block} {path
         some (splice (splice c 288 (encodeLE 4 1)) 284 (encodeLE 4 1)) := by simp [Mem.upd]
     obtain ⟨v1, l1⟩ := load_ptr_any (ro := false) (j := 0) (o := 8) h0 hc2 (by
       rw [e2.1.len, e1.1.len]; omega)
+    obtain ⟨v3, l3, l4⟩ := (her.ctxTo (e1.1.trans e2.1)).ev (cq := 0) (rr := false) h0 hc2
+    obtain rfl := l1.det l3
     have hb := ExS.seq (ExS.ite (p := Gen.prog) (a := .ret none) (b := .skip) (bc := false) hf
       (by simp [truthy, hz]) ExS.skip) (ExS.seq s1 (ExS.seq s2
         (ExS.sink (EvArgs.cons l1 (EvArgs.cons (EvE.cast (t := IntTy.u32) (EvE.const (.int IntTy.i32 2)) rfl)
@@ -75,7 +77,7 @@ theorem ctx_oom_call {s : State} {args : List Expr} {cb : Nat} {c : Block} {path
           (EvArgs.cons (EvE.const (.ptr 4096 4057)) (EvArgs.cons (EvE.var h1)
           (EvArgs.cons (EvE.cast (t := IntTy.i64) (EvE.un (op := .neg) (t := IntTy.i32) (v := .int IntTy.i32 4294967295)
             (EvE.const (.int IntTy.i32 1)) rfl) rfl)
-            EvArgs.nil)))))) rfl)))
+            EvArgs.nil)))))) rfl (by simp only [sinkOk, l4, u32Arg]; rfl))))
     subst hlc
     exact ExS.call (fn := Gen.tg3__ctx_out_of_memory) ha rfl rfl hb (Or.inl rfl)
 
@@ -117,7 +119,7 @@ theorem ctx_alloc_exs {ap cb n : Nat} {m : Mem} {A : Arena} {c : Block} {path : 
       obtain ⟨c', hoom, hct, ho, he⟩ := ctx_oom_call (s := ⟨lc.upd 3 (resVal none), m1, false⟩)
         (args := [(.var 0), (.var 2)]) rfl
         (EvArgs.cons (EvE.var (by simpa [Locals.upd] using h0))
-          (EvArgs.cons (EvE.var (by simpa [Locals.upd] using h2)) EvArgs.nil)) E1.ctx E1.ctxLen hinv
+          (EvArgs.cons (EvE.var (by simpa [Locals.upd] using h2)) EvArgs.nil)) E1.ctx E1.ctxLen hinv E1.ctxErr
       obtain ⟨E2, S2⟩ := E1.setCtx hct R
       exact ⟨_, c', ExS.seq g0 (ExS.seq hx (ExS.seq (ExS.ite (bc := true)
         (evLnotNull (EvE.var h3)) rfl hoom) (ExS.ret (EvE.var h3)))), E2, hct,
@@ -255,7 +257,7 @@ theorem ctx_str_exs {ap cb q qo : Nat} {m : Mem} {A : Arena} {c qblk : Block} {p
       obtain ⟨c', hoom, hct, ho, he⟩ := ctx_oom_call
         (s := ⟨lc.upd 4 (resVal none), m2, false⟩) (args := [(.var 0), (.const .null)]) rfl
         (EvArgs.cons (EvE.var (by simpa [Locals.upd] using h0)) (EvArgs.cons (EvE.const _) EvArgs.nil))
-        E2.ctx E2.ctxLen hinv
+        E2.ctx E2.ctxLen hinv E2.ctxErr
       obtain ⟨E3, S3⟩ := E2.setCtx hct (Reg q qo 16)
       have hb : ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3__ctx_str.body (.ret none) _ :=
         ExS.seq s1 (ExS.seq s2 (ExS.seq g1 (ExS.seq hcall (ExS.seq_ret (ExS.ite (bc := true)
@@ -381,7 +383,7 @@ theorem parse_string_exs {ap cb q qo : Nat} {m : Mem} {A : Arena} {c qblk : Bloc
   have g1 := ExS.set (i := 6) hp
   have hE := CtxTo.setErr E.ctxLen
   obtain ⟨EE, SE⟩ := E.setCtx hE.1 (Reg q qo 16)
-  have herr := fun code fmt => errS_exs hloc E.ctx (by have := E.ctxLen; omega) code fmt
+  have herr := fun code fmt => errS_exs hloc E.ctx (by have := E.ctxLen; omega) E.ctxErr code fmt
   simp only [withError, Nat.zero_add] at herr
   simp only [Option.bind_some] at hpv
   unfold field

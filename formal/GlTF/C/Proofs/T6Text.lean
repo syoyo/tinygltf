@@ -178,7 +178,7 @@ def world6 (ap cb db ib : Nat) (ids : List Nat) (mj : Mem) (c0 : Block) : World 
   ⟨ap, cb, fun x => x = 4096 ∨ x = ib ∨ x = db ∨ x ∈ ids, mj, c0⟩
 
 theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv bv wv : Val} {P : POpts} {bin : Bin}
-    (E : Env6 m cb db wb q qo ib inp opv P) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp bin isb bdv bsz)
+    (E : Env6 m cb db wb q qo ib inp opv P) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp bin isb bdv bsz) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
       .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 213 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
@@ -244,7 +244,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   rcases h2 with ⟨rfl, rfl⟩ | ⟨ap, na, ra, rfl, hap, hapm, hnone, hA, kb⟩
   · refine World.Goal.guard (evLnotNull (EvE.var (i := 14) rfl)) (truthy_boolVal true) (fun _ => ?_) fun h => by cases h
     exact ⟨_, _, ExS.seq (ExS.sink (EvArgs.cons (EvE.var (i := 4) a4) (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.cast (EvE.const _) rfl)
-      (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.un (EvE.const _) rfl) rfl) EvArgs.nil)))))) rfl)
+      (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.un (EvE.const _) rfl) rfl) EvArgs.nil)))))) rfl (by simp only [sinkOk, herr, u32Arg]; rfl))
       (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 50) from rfl))), ⟨_, rfl⟩, 50, rfl, by omega, hIa, Fa, fun h => by omega⟩
   refine World.Goal.guard (evLnotPtr (EvE.var (i := 14) rfl)) (truthy_boolVal false) (fun h => by cases h) fun _ => ?_
   -- a block that exists now is not the arena
@@ -380,7 +380,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   · obtain ⟨pv, hpv, hev⟩ := errSlot_ev hES
     let l3 := l2.upd 15 pv
     have c4 : l3 4 = some ev := b4
-    have hdiff : ∃ v, EvE Gen.prog ⟨l3, mf, false⟩ (.cond (.var 15) (.bin .sub none (.var 15) (.var 5)) (.cast ⟨64, true⟩ (.un .neg IntTy.i32 (.const (.int IntTy.i32 1))))) v := by
+    have hdiff : ∃ n, EvE Gen.prog ⟨l3, mf, false⟩ (.cond (.var 15) (.bin .sub none (.var 15) (.var 5)) (.cast ⟨64, true⟩ (.un .neg IntTy.i32 (.const (.int IntTy.i32 1))))) (.int IntTy.i64 n) := by
       rcases hpv with rfl | ⟨o, rfl⟩
       · exact ⟨_, EvE.cond (bc := false) (EvE.var (i := 15) (v := .null) rfl) rfl (EvE.cast (EvE.un (EvE.const _) rfl) rfl)⟩
       · exact ⟨_, EvE.cond (bc := true) (EvE.var (i := 15) (v := .ptr ib o) rfl) rfl (EvE.bin (EvE.var (i := 15) (v := .ptr ib o) rfl) (EvE.var (i := 5) (v := .ptr ib jo) b5)
@@ -394,7 +394,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
       · exact ⟨mf, ExS.ite (bc := false) (EvE.var (i := 17) b17) rfl ExS.skip, hIf, fun _ _ _ => rfl⟩
     obtain ⟨ml, x7, hIl, kl⟩ := hfin
     refine ⟨_, _, ExS.seq (ExS.set (hev (ew b2 hRwf (by omega)))) (ExS.seq (ExS.sink (EvArgs.cons (EvE.var (i := 4) c4) (EvArgs.cons (EvE.cast (EvE.const _) rfl)
-      (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.var (i := 13) b13) (EvArgs.cons (EvE.const _) (EvArgs.cons hdv EvArgs.nil)))))) rfl)
+      (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.var (i := 13) b13) (EvArgs.cons (EvE.const _) (EvArgs.cons hdv EvArgs.nil)))))) rfl (by simp only [sinkOk, herr, u32Arg]; rfl))
       (ExS.seq x7 (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 10) from rfl))))), ⟨_, rfl⟩, 10, rfl, by omega, hIl, ?_, fun h => by omega⟩
     refine ⟨fun x b hx hS hq => ?_, ?_⟩
     · have e1 := Ff.keep x b hx hS hq
@@ -417,7 +417,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
       · subst h; exact errSlot_at hES oE (by omega)
       · exact oE.same (kf' oE.ex obN.2.1 h obN.2.2.2)
   have hRcf : Room mf cb (0 + 304) := (hRc.same cbF).le (by omega)
-  obtain ⟨mg, x7, wg, c0', c16, cz⟩ := ctx_init_raw (lc := l2) (m := mf) (cb := cb) (ap := ap) (ev := ev) (bv := bv) (bl := bl) (args := [.var 0, .var 14, .var 4, .var 12, .var 10, .var 11])
+  obtain ⟨mg, x7, wg, c0', c8, c16, cz⟩ := ctx_init_raw (lc := l2) (m := mf) (cb := cb) (ap := ap) (ev := ev) (bv := bv) (bl := bl) (args := [.var 0, .var 14, .var 4, .var 12, .var 10, .var 11])
     hRcf oF hbl (Ne.symm obN.1) (EvArgs.cons (EvE.var b0) (EvArgs.cons (EvE.var b14) (EvArgs.cons (EvE.var b4) (EvArgs.cons (EvE.var b12) (EvArgs.cons (EvE.var b10)
       (EvArgs.cons (EvE.var b11) EvArgs.nil))))))
   refine World.Goal.seq x7 ?_
@@ -433,12 +433,13 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   have W : Wr cb 0 304 mf mj := wg.trans ((wh.mono (by omega) (by omega)).trans ((wi.mono (by omega) (by omega)).trans (wj.mono (by omega) (by omega))))
   clear x7 x8 x9 x10
   have g0 : At mj cb 0 (encodeLE 8 (ptrPack (.ptr ap 0))) := wj.at (wi.at (wh.at c0' (by simp)) (by simp)) (by simp)
+  have g8 : At mj cb 8 (encodeLE 8 (ptrPack ev)) := wj.at (wi.at (wh.at c8 (by simp)) (by simp)) (by simp)
   have g16 : At mj cb 16 bs := wj.at (wi.at (wh.at c16 (by omega)) (by omega)) (by omega)
   have g264 : At mj cb 264 (encodeLE 8 (ptrPack bdv)) := wj.at d264 (by simp)
   have g280 : At mj cb 280 (encodeLE 4 isb) := wj.at (wi.at d280 (by simp)) (by simp)
   have gz : World.Zs cb 284 20 mj := (((cz.sub (by omega) (by omega)).wr wh (by omega)).wr wi (by omega)).wr wj (by omega)
   have g272 : At mj cb 272 (encodeLE 8 bsz) := d272
-  clear c0' c16 cz d280 d264 d272 wg wh wi wj hRcg hRch hRci mg mh mi
+  clear c0' c8 c16 cz d280 d264 d272 wg wh wi wj hRcg hRch hRci mg mh mi
   obtain ⟨c0, hc0, hc0l⟩ := W.has hRcf
   have hIj : AllocInv mj := W.inv n6 hIf
   have kj : ∀ {x}, (∃ b, me x = some b) → x ≠ db → x ≠ wb → x ≠ allocMetaBlockId → x ≠ cb → mj x = me x := fun h h1 h2 h3 h4 =>
@@ -466,7 +467,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     rw [encodeLE_length] at this
     rw [flagAt, this, decodeLE_encodeLE]
   have S : w.St mj A c0 := {
-    env := { arena := hAj, ctx := hc0, ctxLen := Nat.le_trans (by omega) hc0l, ctxArena := g0.fld hc0 (ptrPack_lt2 hap (by omega)), cbAp := acb.symm, cbMeta := n6,
+    env := { arena := hAj, ctx := hc0, ctxLen := Nat.le_trans (by omega) hc0l, ctxArena := g0.fld hc0 (ptrPack_lt2 hap (by omega)), ctxErr := ⟨ev, herr, by simpa [encodeLE_length] using g8.get hc0⟩, cbAp := acb.symm, cbMeta := n6,
              cbIds := by rw [show w.cb = cb from rfl, hids]; exact List.not_mem_nil, budget := hAbud }
     inv := fun h => absurd (flg 288 (by omega) (by omega)) h
     ctx := CtxTo.refl _
