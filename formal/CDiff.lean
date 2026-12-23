@@ -21,6 +21,7 @@ import GlTF.FromJson
 import GlTF.FromJsonModel
 import GlTF.C.Semantics
 import GlTF.C.Gen
+import GlTF.C.Push
 
 open GlTF GlTF.C
 
@@ -516,7 +517,7 @@ def entryOpts (s : String) : Option (List Nat) :=
   if s == "n" then none else some ((s.splitOn ",").map String.toNat!)
 
 /-- An entry point (`tg3__parse_{json,glb,auto}_core`) in MiniC. -/
-def entryMiniC (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
+def entrySetup (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (es : Val) : Mem × Nat × List Val :=
   let o := (opt.getD []).toArray
   let ob : List UInt8 := encodeLE 4 o[0]! ++ encodeLE 4 o[1]! ++ encodeLE 8 o[5]! ++ encodeLE 8 0 ++ encodeLE 4 1 ++
     List.replicate 184 (0 : UInt8) ++ encodeLE 4 o[4]! ++ encodeLE 4 o[2]! ++ encodeLE 4 o[3]! ++ List.replicate 8 (0 : UInt8)
@@ -530,16 +531,48 @@ def entryMiniC (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : Str
     else if b = 6 then some ob
     else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
     else if b = 4096 then some Gen.literals else none
-  let tl : List Val := [.ptr 5 0, .null, .ptr 0 0, .int IntTy.u64 bs.length, .null, .int IntTy.u32 0,
+  let tl : List Val := [.ptr 5 0, es, .ptr 0 0, .int IntTy.u64 bs.length, .null, .int IntTy.u32 0,
     if opt.isSome then .ptr 6 0 else .null]
   let sc : List Val := [.ptr 1 0, .ptr 2 0, .ptr 3 0]
-  let r := match kind with
-    | "j" => callFunc Gen.prog 5000000 Gen.fid_tg3__parse_json_core (sc ++ tl) m0
-    | "g" => callFunc Gen.prog 5000000 Gen.fid_tg3__parse_glb_core (sc ++ [Val.ptr 4 0] ++ tl) m0
-    | _ => callFunc Gen.prog 5000000 Gen.fid_tg3__parse_auto_core (sc ++ [Val.ptr 4 0] ++ tl) m0
-  match r with
+  match kind with
+    | "j" => (m0, Gen.fid_tg3__parse_json_core, sc ++ tl)
+    | "g" => (m0, Gen.fid_tg3__parse_glb_core, sc ++ [Val.ptr 4 0] ++ tl)
+    | _ => (m0, Gen.fid_tg3__parse_auto_core, sc ++ [Val.ptr 4 0] ++ tl)
+
+def entryMiniC (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
+  let (m0, f, vs) := entrySetup kind opt bs .null
+  match callFunc Gen.prog 5000000 f vs m0 with
   | .ok (some (.int _ 0), m) => "0 " ++ showModel (readModel m 5)
   | .ok (some (.int _ r), _) => s!"E{r}"
+  | .ub => "UB"
+  | _ => "ERR"
+
+/-- The same run with real error reporting (`execP`): result, then the error
+    stack. Literal messages are shown; of a formatted one only that it is one,
+    since `vsnprintf` is not modelled. -/
+def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
+  let (m0, f, vs) := entrySetup kind opt bs (.ptr errBlockId 0)
+  let h0 : Mem := fun b => if b = errBlockId then some (List.replicate 32 0)
+    else if b = fmtBlockId then some (List.replicate 1024 0x11)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000) else none
+  let ω : Nat → Fmt := fun k => ⟨List.replicate 1024 0x78, 7 + k % 2000, List.length_replicate .., by omega⟩
+  let ix := List.range vs.length
+  match execP Gen.prog ω 5000000 ⟨frameLocals ix vs, m0, false⟩ ⟨h0, 0, []⟩ (.call (some 0) f (ix.map .var)) with
+  | .ok (_, s, E) =>
+    let r := match s.locals 0 with | some (.int _ r) => toString r | _ => "?"
+    let sb := (E.mem errBlockId).getD []
+    let u32 := fun (b : List UInt8) o => decodeLE ((b.drop o).take 4)
+    let ptr := fun (b : List UInt8) o => ptrUnpack (decodeLE ((b.drop o).take 8))
+    let str := fun v => match v with
+      | .null => "N"
+      | .ptr b o => if b = 4096 then hexOf ((Gen.literals.drop o).takeWhile (· ≠ 0)) else "F"
+      | _ => "?"
+    let ents := match ptr sb 0 with | .ptr b _ => (E.mem b).getD [] | _ => []
+    let show1 := fun i =>
+      let e := (ents.drop (32 * i)).take 32
+      s!" {u32 e 0},{u32 e 4},{IntTy.i64.toInt (decodeLE ((e.drop 24).take 8))},{str (ptr e 8)},{str (ptr e 16)}"
+    let keys := (List.range (u32 sb 8)).map fun i => (u32 ents (32 * i), u32 ents (32 * i + 4))
+    s!"{r} {u32 sb 16} {u32 sb 20} {u32 sb 8}{String.join ((List.range (u32 sb 8)).map show1)}{if keys = E.log then "" else " LOGBAD"}"
   | .ub => "UB"
   | _ => "ERR"
 
@@ -915,6 +948,10 @@ def runLine (line : String) : String :=
     let small := match opt with | some o => o.toArray[5]! < 1000000 | none => false
     let same := minic.startsWith "E" && minic != "ERR" && (spec == "E" || small)
     s!"{minic} | {if same then minic else spec}"
+  | ["entryerr", kind, opt, hex] =>
+    -- the errors the run reported, C against MiniC
+    let r := entryPush kind (entryOpts opt) (if hex = "." then [] else parseHex hex)
+    s!"{r} | {r}"
   | ["entryspec", kind, opt, hex] =>
     let spec := entrySpec kind (entryOpts opt) (if hex = "." then [] else parseHex hex)
     s!"{spec} | {spec}"

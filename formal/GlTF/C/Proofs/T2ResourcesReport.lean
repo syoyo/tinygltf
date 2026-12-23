@@ -238,7 +238,7 @@ theorem rep_range_body (lc : Locals) (m : Mem) (cb cq off len cap : Nat) (wp : V
     show ExS Gen.prog _ (.seq (.ite (.call 20 [(.var 1), (.var 2), (.var 3)])
       (.ret (some (.const (.int IntTy.i32 1)))) .skip) (.seq (.sink _) _)) _ _
     exact ExS.seq (ExS.ite (bc := false) hcall (by simp [truthy]) ExS.skip)
-      (ExS.seq (ExS.sink hvs rfl) (ExS.ret (EvE.const _)))
+      (ExS.seq (ExS.sink hvs rfl (by obtain ⟨_, e1, e2⟩ := hc.errE (rr := false) (lc := lc) h0; exact hvs.sinkOk ⟨rfl, rfl⟩ e1 e2)) (ExS.ret (EvE.const _)))
 
 /-- Statement call `d = tg3__rep_range(ctx, off, len, cap, what)`. -/
 theorem rep_range_call (lc : Locals) (m : Mem) (d : Nat) (cb cq : Nat) (hc : CtxAt m cb cq)
@@ -347,11 +347,15 @@ theorem GoodC.callIntro {m ks} (d : Nat) (P : Val → Prop) (f : Nat) (args : Li
   obtain ⟨lc', o, ho, hx, hh⟩ := hr _ (h.cons_upd d P v hv hj)
   exact ⟨lc', o, ho, ExS.seq ex hx, hh.tail⟩
 
-theorem GoodC.sink {m ks} (args : List Expr) (ha : ∀ lc, Has ks lc → ∀ e ∈ args, EvA m lc e) :
+theorem GoodC.sink {m ks} (args : List Expr)
+    (hev : ∀ lc, Has ks lc → ∃ v, EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 0) 8)) v ∧ errArg v = true)
+    (ha : ∀ lc, Has ks lc → ∀ e ∈ args, EvA m lc e)
+    (hhd : args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true := by exact ⟨rfl, rfl⟩) :
     GoodC m ks (.sink args) := by
   intro lc h
+  obtain ⟨v, e1, e2⟩ := hev lc h
   obtain ⟨vs, hvs⟩ := evArgsA args (ha lc h)
-  exact ⟨lc, _, Or.inl rfl, ExS.sink hvs rfl, h⟩
+  exact ⟨lc, _, Or.inl rfl, ExS.sink hvs rfl (hvs.sinkOk hhd e1 e2), h⟩
 
 /-- Like `GoodC`, but the statement always ends normally. -/
 def GoodN (m : Mem) (ks : List (Nat × (Val → Prop))) (st : Stmt) : Prop :=
@@ -365,11 +369,15 @@ theorem GoodN.seq {m ks a b} (ha : GoodN m ks a) (hb : GoodN m ks b) : GoodN m k
 
 theorem GoodN.skip {m ks} : GoodN m ks .skip := fun lc h => ⟨lc, ExS.skip, h⟩
 
-theorem GoodN.sink {m ks} (args : List Expr) (ha : ∀ lc, Has ks lc → ∀ e ∈ args, EvA m lc e) :
+theorem GoodN.sink {m ks} (args : List Expr)
+    (hev : ∀ lc, Has ks lc → ∃ v, EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 0) 8)) v ∧ errArg v = true)
+    (ha : ∀ lc, Has ks lc → ∀ e ∈ args, EvA m lc e)
+    (hhd : args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true := by exact ⟨rfl, rfl⟩) :
     GoodN m ks (.sink args) := by
   intro lc h
+  obtain ⟨v, e1, e2⟩ := hev lc h
   obtain ⟨vs, hvs⟩ := evArgsA args (ha lc h)
-  exact ⟨lc, ExS.sink hvs rfl, h⟩
+  exact ⟨lc, ExS.sink hvs rfl (hvs.sinkOk hhd e1 e2), h⟩
 
 theorem GoodN.ite {m ks c a b} (t : IntTy) (hc : ∀ lc, Has ks lc → EvI m lc c t)
     (ha : GoodN m ks a) (hb : GoodN m ks b) : GoodN m ks (.ite c a b) := by
@@ -494,7 +502,7 @@ theorem vr_l0 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
       (hB.hdata i hi)
       (EvE.var (p5 lc h))⟩) ?_ GoodC.skip
   · split <;> decide
-  refine GoodC.seq (GoodC.sink _ (fun lc h e he => ?_))
+  refine GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h e he => ?_))
     (GoodC.set3 cb cq mp mq [(5, _), (2, _)] (by simp))
   have h0 : lc 0 = some (.ptr cb cq) := h.eq (by simp [KS0])
   simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
@@ -539,7 +547,7 @@ theorem vr_l1 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
       (hB.hlen i hi)
       (EvE.var (h.eq (by simp [KS0]))) (EvE.var (p6 lc h))⟩) ?_ GoodC.skip
   · split <;> decide
-  refine GoodC.seq (GoodC.sink _ (fun lc h e he => ?_))
+  refine GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h e he => ?_))
     (GoodC.set3 cb cq mp mq [(6, _), (2, _)] (by simp))
   have h0 : lc 0 = some (.ptr cb cq) := h.eq (by simp [KS0])
   simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
@@ -752,7 +760,7 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   -- S1: component type
   refine GoodC.seq (GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (EvI.call_i32 21 (Or.inl rfl) _
       (EvI.ld_i32 (F7 _ lc 36 h (by simp) (by omega)) A.hm (by omega))))
-    (GoodC.seq (GoodC.sink _ (fun lc h => sinkA hc (h.eq (by simp [KS0]))
+    (GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h => sinkA hc (h.eq (by simp [KS0]))
         (h.eq (v := Val.int IntTy.u32 i) (by simp)) 34 (by decide) _ _ _ (fun e he => by
           simp at he; subst he
           exact (EvI.ld_i32 (F7 _ lc 36 h (by simp) (by omega)) A.hm (by omega)).any)))
@@ -766,7 +774,7 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
   refine GoodC.seq (GoodC.ite IntTy.i32 (fun lc h => EvI.lor
       (EvI.cmp .le (by simp) (h.evi m (by simp)) (EvI.const IntTy.i32 0 (by decide)))
       (fun _ _ _ => EvI.cmp .le (by simp) (h.evi m (by simp)) (EvI.const IntTy.i32 0 (by decide))))
-    (GoodC.seq (GoodC.sink _ (fun lc h => sinkA hc (h.eq (by simp [KS0]))
+    (GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h => sinkA hc (h.eq (by simp [KS0]))
         (h.eq (v := Val.int IntTy.u32 i) (by simp)) 34 (by decide) _ _ _ (fun e he => by
           simp at he; subst he
           exact (EvI.ld_i32 (F7 _ lc 48 h (by simp) (by omega)) A.hm (by omega)).any)))
@@ -828,7 +836,7 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
           EvI.lor (EvI.divGuard 12 _ hw hd I11) (fun _ _ _ =>
             EvI.cmp .gt (by simp) (EvI.arithU .mul (by simp) rfl I12 I11)
               (EvI.arithU .sub (by simp) rfl (MX lc) I10))))
-    · exact GoodC.seq (GoodC.sink _ (fun lc h => sinkA hc (h.eq (by simp [KS0]))
+    · exact GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h => sinkA hc (h.eq (by simp [KS0]))
         (h.eq (v := Val.int IntTy.u32 i) (by simp)) 34 (by decide) _ _ [] (by simp)))
         (GoodC.set3 cb cq mp mq [(12, _), (13, _), (11, _), (6, _), (10, _), (9, _), (8, _),
           (7, _), (2, _)] (by simp))
@@ -871,7 +879,7 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
     refine GoodC.ite IntTy.i32 (fun lc h => L88 _ lc 4 h (by simp) (by omega)) ?_ GoodC.skip
     refine GoodC.seq (GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (EvI.call45 _ _
         (L88 _ lc 0 h (by simp) (by omega)) (L40 _ lc h (by simp))))
-      (GoodC.seq (GoodC.sink _ (fun lc h => sinkA hc (h.eq (by simp [KS0]))
+      (GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h => sinkA hc (h.eq (by simp [KS0]))
           (h.eq (v := Val.int IntTy.u32 i) (by simp)) 34 (by decide) _ _ _ (fun e he => by
             simp at he; subst he; exact (L88 _ lc 0 h (by simp) (by omega)).any)))
         (GoodC.seq (GoodC.set3 cb cq mp mq [(10, _), (9, _), (8, _), (7, _), (2, _)] (by simp))
@@ -881,7 +889,7 @@ theorem vr_l2 (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
       exact ⟨_, ⟨n, hn, rfl⟩, ev⟩) ?_
     refine GoodC.seq (GoodC.ite IntTy.i32 (fun lc h => EvI.lnot (EvI.call_i32 22 (Or.inr rfl) _
         (LDI _ lc 8 12 h (by simp) (by omega) (by omega))))
-      (GoodC.seq (GoodC.sink _ (fun lc h => sinkA hc (h.eq (by simp [KS0]))
+      (GoodC.seq (GoodC.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h => sinkA hc (h.eq (by simp [KS0]))
           (h.eq (v := Val.int IntTy.u32 i) (by simp)) 34 (by decide) _ _ _ (fun e he => by
             simp at he; subst he; exact (LDI _ lc 8 12 h (by simp) (by omega) (by omega)).any)))
         (GoodC.set3 cb cq mp mq [(14, _), (10, _), (9, _), (8, _), (7, _), (2, _)] (by simp)))
@@ -1017,7 +1025,7 @@ theorem validate_resources_correct (lc : Locals) (m : Mem) (cb cq mp mq : Nat) (
     GoodN.ite IntTy.i32 (fun lc h =>
       EvI.land (EvI.lnot (h.evi m (k := 4) (t := IntTy.i32) (by simp)))
         (fun _ _ _ => h.evi m (k := 3) (t := IntTy.i32) (by simp [KS0])))
-    (GoodN.sink _ (fun lc h e he => by
+    (GoodN.sink _ (fun lc h => hc.errE (h.eq (by simp [KS0]))) (fun lc h e he => by
       have h0' : lc 0 = some (.ptr cb cq) := h.eq (by simp [KS0])
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
       rcases he with rfl | rfl | rfl | rfl | rfl | rfl

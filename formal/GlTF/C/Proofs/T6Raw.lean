@@ -452,7 +452,7 @@ theorem arena_create_raw {c co a ao bud maxs bsz i : Nat} {ab : Bytes} (hI : All
 theorem ctx_init_raw {cb ap ob oo bl : Nat} {ev bv : Val} {bs : Bytes} (hh : Room m cb (0 + 304)) (hob : At m ob oo bs) (hbl : bs.length = 232) (hne : cb ≠ ob)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr ap 0, ev, .ptr ob oo, bv, .int IntTy.u32 bl]) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 212 args) .normal ⟨lc, m', false⟩ ∧ Wr cb 0 304 m m' ∧
-      At m' cb 0 (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ At m' cb 16 bs ∧ World.Zs cb 264 40 m' := by
+      At m' cb 0 (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ At m' cb 8 (encodeLE 8 (ptrPack ev)) ∧ At m' cb 16 bs ∧ World.Zs cb 264 40 m' := by
   let fl := frameLocals [0, 1, 2, 3, 4, 5] [.ptr cb 0, .ptr ap 0, ev, .ptr ob oo, bv, .int IntTy.u32 bl]
   have p0 : ∀ m, EvE Gen.prog ⟨fl, m, false⟩ (.var 0) (.ptr cb 0) := fun _ => EvE.var rfl
   obtain ⟨m1, x1, w1, z⟩ := zero_raw (lc := fl) (args := [.var 0, .const (.int IntTy.u64 304)]) hh (by omega)
@@ -471,8 +471,9 @@ theorem ctx_init_raw {cb ap ob oo bl : Nat} {ev bv : Val} {bs : Bytes} (hh : Roo
   obtain ⟨m6, x6, w6, a6⟩ := raw_u32 (d := 0 + 256) (h5.le (by omega)) (raw_field (p0 _) (h5.le (by omega))) (EvE.var (i := 5) (v := .int IntTy.u32 bl) rfl)
   refine ⟨m6, ExS.call_any (fn := Gen.tg3__parse_ctx_init) ha rfl rfl (ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq x5 x6))))) (Or.inl rfl),
     w1.trans ((w2.mono (by omega) (by omega)).trans ((w3.mono (by omega) (by omega)).trans ((w4.mono (by omega) (by omega)).trans ((w5.mono (by omega) (by omega)).trans
-      (w6.mono (by omega) (by omega)))))), ?_, ?_, ?_⟩
+      (w6.mono (by omega) (by omega)))))), ?_, ?_, ?_, ?_⟩
   · exact w6.at (w5.at (w4.at (w3.at a2 (by simp)) (by simp)) (by simp)) (by simp)
+  · exact w6.at (w5.at (w4.at a3 (by simp)) (by simp)) (by simp)
   · exact w6.at (w5.at a4 (by omega)) (by omega)
   · exact ((((((z.sub (by omega) (by omega)).wr w2 (by omega)).wr w3 (by omega)).wr w4 (by omega)).wr w5 (by omega)).wr w6 (by omega))
 

@@ -7,6 +7,7 @@
   `Report.specReport`, and memory is unchanged (the pass only reads the
   model; the sink's real effect is outside the modelled memory).
 -/
+import GlTF.C.Proofs.ErrAt
 import GlTF.C.Proofs.T2ModelLayout
 import GlTF.Report
 
@@ -178,6 +179,13 @@ theorem spec_report_body_eq : Gen.tg3__spec_report.body =
     (the `arena`/`errors` pointers are loaded as sink arguments). -/
 structure CtxAt (m : Mem) (cb cq : Nat) : Prop where
   ex : ∃ cblk, m cb = some cblk ∧ cq + 24 ≤ cblk.length
+  err : ∀ cblk, m cb = some cblk → ErrAt cblk (cq + 8)
+
+/-- `ctx->errors` is the caller's error stack or null. -/
+theorem CtxAt.errE {lc : Locals} {m : Mem} {rr : Bool} {cb cq : Nat} (hc : CtxAt m cb cq) (h0 : lc 0 = some (.ptr cb cq)) :
+    ∃ v, EvE Gen.prog ⟨lc, m, rr⟩ (.load .ptr (.field (.var 0) 8)) v ∧ errArg v = true := by
+  obtain ⟨cblk, hm, _⟩ := hc.ex
+  exact (hc.err cblk hm).ev h0 hm
 
 theorem evLoadPtrAny (lc : Locals) (m : Mem) (rr : Bool) (j cb cq off : Nat)
     (hj : lc j = some (.ptr cb cq)) (hc : CtxAt m cb cq) (hoff : off + 8 ≤ 24) :
@@ -308,8 +316,8 @@ theorem spec_report_loop (loc : Locals) (m : Mem) (cb cq sev mask kind : Nat)
           -- sink arguments
           have hF2 : SRFix loc lc2 := hF1.upd 2 _ (by simp)
           have g (j : Nat) (a : j ≠ 2) (b : j ≠ 8) (c : j ≠ 9) : lc2 j = loc j := hF2 j a b c
-          obtain ⟨va, ha⟩ := evLoadPtrAny lc2 m false 0 cb cq 8
-            ((g 0 (by decide) (by decide) (by decide)).trans h0) hc (by decide)
+          obtain ⟨va, ha, hae⟩ := hc.errE (rr := false) (lc := lc2)
+            ((g 0 (by decide) (by decide) (by decide)).trans h0)
           obtain ⟨vb, hb'⟩ := evLoadPtrAny lc2 m false 0 cb cq 0
             ((g 0 (by decide) (by decide) (by decide)).trans h0) hc (by decide)
           have hsev : EvE Gen.prog ⟨lc2, m, false⟩ (.cast IntTy.u32 (.var 1))
@@ -330,7 +338,7 @@ theorem spec_report_loop (loc : Locals) (m : Mem) (cb cq sev mask kind : Nat)
               (EvArgs.cons (EvE.var (i := 9) (v := .ptr 4096 o) (by simp [lc2, lc1, Locals.upd])) EvArgs.nil))))))))
           have hpush : ExS Gen.prog ⟨lc1, m, false⟩ srPush .normal ⟨lc2, m, false⟩ :=
             ExS.ite (bc := true) hlt (by simp [hcap, truthy_boolVal])
-              (ExS.seq hs2 (ExS.sink hargs rfl))
+              (ExS.seq hs2 (ExS.sink hargs rfl (hargs.sinkOk ⟨rfl, rfl⟩ ha hae)))
           refine ⟨lc2, Or.inl (ExS.seq hset (ExS.seq hskip (ExS.seq hbitS hpush))), hF2,
             by simp [lc2, Locals.upd, h81], ?_⟩
           have e : accR mask r (k + 1) = accR mask r k + 1 := by

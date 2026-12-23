@@ -24,6 +24,11 @@ def repSink (N : Nat) : List Expr :=
   .cast IntTy.u32 (.const (.int IntTy.i32 2)) :: .cast IntTy.u32 (.const (.int IntTy.i32 31)) ::
   (List.range' 3 (N - 3)).map Expr.var
 
+theorem sinkShape_rep {N : Nat} (h : 5 ≤ N) : sinkShape (repSink N) = true := by
+  obtain ⟨k, rfl⟩ : ∃ k, N = k + 5 := ⟨N - 5, by omega⟩
+  simp only [repSink, show k + 5 - 3 = k + 1 + 1 by omega, List.range'_succ, List.map_cons, sinkShape]
+  rfl
+
 def repBody (N : Nat) : Stmt :=
   .seq (.ite (.var 2) (.ret (some (.var 1))) .skip)
     (.seq (.ite (.bin .lt (some IntTy.i32) (.var 1) (.const (.int IntTy.i32 64)))
@@ -70,7 +75,7 @@ theorem evalBin_add_i32_small (a : Nat) (ha : a < 64) :
 
 /-- A helper body: from any `ok` flag and a counter `e ≤ 64` it returns a
     counter `e' ≤ 64`, without UB, leaving memory and locals unchanged. -/
-theorem rep_body (N : Nat) (hN : 3 ≤ N) (lc : Locals) (m : Mem) (cb cq e b : Nat)
+theorem rep_body (N : Nat) (hN : 5 ≤ N) (lc : Locals) (m : Mem) (cb cq e b : Nat)
     (h0 : lc 0 = some (.ptr cb cq)) (hc : CtxAt m cb cq)
     (h1 : lc 1 = some (.int IntTy.i32 e)) (he : e ≤ 64)
     (h2 : lc 2 = some (.int IntTy.i32 b))
@@ -85,7 +90,7 @@ theorem rep_body (N : Nat) (hN : 3 ≤ N) (lc : Locals) (m : Mem) (cb cq e b : N
     have hlt := EvE.bin (EvE.var (i := 1) h1 (p := Gen.prog) (s := ⟨lc, m, false⟩))
       (EvE.const (.int IntTy.i32 64)) (evalBin_lt_i32_small e 64 (by omega) (by decide))
     by_cases hcap : e < 64
-    · obtain ⟨va, ha⟩ := evLoadPtrAny lc m false 0 cb cq 8 h0 hc (by decide)
+    · obtain ⟨va, ha, hae⟩ := hc.errE (rr := false) (lc := lc) h0
       obtain ⟨vb, hb'⟩ := evLoadPtrAny lc m false 0 cb cq 0 h0 hc (by decide)
       obtain ⟨vs, -, hvs⟩ := evArgs_vars ⟨lc, m, false⟩ (List.range' 3 (N - 3)) (fun j hj => by
         rw [List.mem_range'_1] at hj; exact hr j (by omega) (by omega))
@@ -98,7 +103,7 @@ theorem rep_body (N : Nat) (hN : 3 ≤ N) (lc : Locals) (m : Mem) (cb cq e b : N
       have hadd := EvE.bin (EvE.var (i := 1) h1 (p := Gen.prog) (s := ⟨lc, m, false⟩))
         (EvE.const (.int IntTy.i32 1)) (evalBin_add_i32_small e hcap)
       refine ⟨e + 1, by omega, ExS.seq hok (ExS.seq_ret (ExS.ite (bc := true) hlt
-        (by simp [hcap, truthy_boolVal]) (ExS.seq (ExS.sink hargs rfl) (ExS.ret hadd))))⟩
+        (by simp [hcap, truthy_boolVal]) (ExS.seq (ExS.sink hargs rfl (hargs.sinkOk ⟨rfl, sinkShape_rep (by omega)⟩ ha hae)) (ExS.ret hadd))))⟩
     · refine ⟨e, he, ExS.seq hok (ExS.seq (ExS.ite (bc := false) hlt
         (by simp [hcap, truthy_boolVal]) ExS.skip) (ExS.ret (EvE.var h1)))⟩
   · refine ⟨e, he, ExS.seq_ret (ExS.ite (bc := true) (EvE.var h2) (by simp [truthy, hb])
@@ -131,7 +136,7 @@ theorem rep_call (lc : Locals) (m : Mem) (d : Nat) (args : List Expr)
     (hbody : fn.body = repBody N) (hlen : rest.length + 3 = N)
     (hargs : EvArgs Gen.prog ⟨lc, m, false⟩ args
       (.ptr cb cq :: .int IntTy.i32 e :: .int IntTy.i32 b :: rest))
-    (he : e ≤ 64) (hc : CtxAt m cb cq) :
+    (he : e ≤ 64) (hc : CtxAt m cb cq) (h5 : 5 ≤ N := by omega) :
     ∃ e', e' ≤ 64 ∧ ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) f args) .normal
       ⟨lc.upd d (.int IntTy.i32 e'), m, false⟩ := by
   let vs : List Val := .ptr cb cq :: .int IntTy.i32 e :: .int IntTy.i32 b :: rest
@@ -1550,7 +1555,7 @@ theorem vi_tail (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
             (.cast ⟨64, true⟩ (.un .neg IntTy.i32 (.const (.int IntTy.i32 1))))]) .skip) .normal s' ∧
           s' = ⟨lc, m, false⟩ := by
       by_cases hz : e = 0
-      · obtain ⟨va, ha⟩ := evLoadPtrAny lc m false 0 cb cq 8 h0 hc (by decide)
+      · obtain ⟨va, ha, hae⟩ := hc.errE (rr := false) (lc := lc) h0
         have hneg := EvE.un (EvE.const (.int IntTy.i32 1)) evalUn_neg_i32_one
           (p := Gen.prog) (s := ⟨lc, m, false⟩)
         have hc64 : evalCast ⟨64, true⟩ (.int IntTy.i32 4294967295) =
@@ -1566,7 +1571,7 @@ theorem vi_tail (m : Mem) (cb cq mp mq : Nat) (mblk : Block) (mo : Model)
           (EvArgs.cons (EvE.const (.ptr 4096 3351)) (EvArgs.cons (EvE.const .null)
           (EvArgs.cons (EvE.cast hneg hc64) EvArgs.nil)))))
         exact ⟨_, ExS.ite (bc := true) heq (by simp [hz, truthy_boolVal])
-          (ExS.sink hargs rfl), rfl⟩
+          (ExS.sink hargs rfl (hargs.sinkOk ⟨rfl, rfl⟩ ha hae)), rfl⟩
       · exact ⟨_, ExS.ite (bc := false) heq (by simp [hz, truthy_boolVal]) ExS.skip, rfl⟩
     obtain ⟨s', hs, rfl⟩ := hsink
     exact ⟨_, lc, ExS.seq_ret (ExS.ite (bc := true) hlnot (by simp [truthy_boolVal])

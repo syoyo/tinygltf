@@ -97,14 +97,14 @@ theorem json_core_no_data {i : Nat} {vs : List Val} (hl : vs.length = 10) (h3 : 
     ends without undefined behaviour, and `TG3_OK` means that those bytes are
     a document whose model is valid and held by the output struct. -/
 theorem json_core_ok {cb db wb ib jo jl bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts}
-    (E : Env6 m cb db wb q qo ib inp opv P) (hj : jo + jl ≤ inp.length)
+    (E : Env6 m cb db wb q qo ib inp opv P) (hj : jo + jl ≤ inp.length) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 214 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
       CorePost [cb, db, wb, allocMetaBlockId] m m' q qo r (Parsed m' q qo (valueSlice inp jo (jo + jl)) P none) := by
   let L := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl, bv, .int IntTy.u32 bl, opv]
   obtain ⟨m1, x1, w1, hM⟩ := model_init_raw (lc := L) (args := [.var 3]) E.model (EvArgs.cons (EvE.var rfl) EvArgs.nil)
   obtain ⟨r, m2, x2, h1, h2, h3, h4⟩ := text_ok (lc := L) (i := 10) (bin := none) (isb := 0) (bdv := .null) (bsz := 0) (ev := ev) (bv := bv) (bl := bl)
-    (wv := .ptr 4096 6683) (E.initModel w1) hM hj ⟨by omega, by omega, Or.inl ⟨rfl, rfl, rfl⟩⟩
+    (wv := .ptr 4096 6683) (E.initModel w1) hM hj ⟨by omega, by omega, Or.inl ⟨rfl, rfl, rfl⟩⟩ herr
     (args := [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .const (.int IntTy.i32 0), .const .null, .cast IntTy.u64 (.const (.int IntTy.i32 0)), .var 7, .var 8, .var 9, .const (.ptr 4096 6683)])
     (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl)
       (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.const _) rfl)
@@ -116,11 +116,18 @@ theorem json_core_ok {cb db wb ib jo jl bl i : Nat} {inp : Bytes} {opv ev bv : V
 
 /-! ### `tg3__parse_glb_core` -/
 
-theorem glb_error_ok {i c : Nat} {ev : Val} (hc : c = 20 ∨ c = 21 ∨ c = 22 ∨ c = 23 ∨ c = 24)
+theorem errArg_cases {v : Val} (h : errArg v = true) : v = .null ∨ v = .ptr errBlockId 0 := by
+  cases v with
+  | ptr b o => simp [errArg] at h; exact Or.inr (by rw [h.1, h.2])
+  | null => exact Or.inl rfl
+  | _ => simp [errArg] at h
+
+theorem glb_error_ok {i c : Nat} {ev : Val} (hc : c = 20 ∨ c = 21 ∨ c = 22 ∨ c = 23 ∨ c = 24) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [ev, .int IntTy.u32 c]) :
     ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 211 args) .normal ⟨lc.upd i (.int IntTy.u32 c), m, false⟩ := by
   have key : ∃ l', ExS Gen.prog ⟨frameLocals [0, 1] [ev, .int IntTy.u32 c], m, false⟩ Gen.tg3__glb_frame_error.body (.ret (some (.int IntTy.u32 c))) ⟨l', m, false⟩ := by
-    rcases hc with rfl | rfl | rfl | rfl | rfl <;> exact ⟨_, ExS.of_eq 24 (fun n => by msimp [Gen.tg3__glb_frame_error, frameLocals]; rfl)⟩
+    rcases errArg_cases herr with rfl | rfl <;> rcases hc with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨_, ExS.of_eq 24 (fun n => by msimp [Gen.tg3__glb_frame_error, frameLocals]; rfl)⟩
   obtain ⟨l', h⟩ := key
   exact ExS.call_dst (fn := Gen.tg3__glb_frame_error) ha rfl rfl h
 
@@ -170,7 +177,7 @@ theorem evIndex1 {e k : Expr} {b o n : Nat} {blk : Block} (he : EvE Gen.prog ⟨
     behaviour, and `TG3_OK` means that the container is well formed and its
     JSON chunk is a document whose model is valid and held by the output. -/
 theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts}
-    (E : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv)
+    (E : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 215 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
       CorePost [cb, db, wb, fb, allocMetaBlockId] m m' q qo r (ParsedGlb m' q qo inp P) := by
@@ -213,7 +220,7 @@ theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} 
       refine EvE.bin (EvE.cast (EvE.var (i := 13) (v := .int IntTy.u32 c) rfl) (v := .int IntTy.u32 c) ?_) (EvE.cast (EvE.const _) rfl) ?_ <;>
         rcases hc with rfl | rfl | rfl | rfl | rfl <;> rfl
     refine World.Goal.guard hcond (truthy_boolVal true) (fun _ => ?_) fun h => by cases h
-    refine ⟨_, _, ExS.seq (glb_error_ok (ev := ev) hc (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 13) rfl) EvArgs.nil))) (ExS.ret (EvE.var (i := 13) rfl)),
+    refine ⟨_, _, ExS.seq (glb_error_ok (ev := ev) hc herr (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 13) rfl) EvArgs.nil))) (ExS.ret (EvE.var (i := 13) rfl)),
       ⟨_, rfl⟩, c, rfl, by omega, E2.inv, Ff, fun h => by omega⟩
   | ok f =>
     obtain ⟨_, hjl, hbn⟩ := Glb.parseFrame_ok_in inp f hp
@@ -243,7 +250,7 @@ theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} 
       cases f.is64 with
       | false => exact ExS.skip
       | true => exact ExS.sink (EvArgs.cons (EvE.var (g 5 ev rfl)) (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.cast (EvE.const _) rfl)
-          (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.un (EvE.const _) rfl) rfl) EvArgs.nil)))))) rfl
+          (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.un (EvE.const _) rfl) rfl) EvArgs.nil)))))) rfl (by simp only [sinkOk, herr, u32Arg]; rfl)
     -- the binary chunk
     have hbin : ∃ L3 bdv bsz, ExS Gen.prog ⟨L2, s2.mem, false⟩ (.ite (.load (.int IntTy.i32) (.field (.var 3) 36))
         (.seq (.set 11 (.index (.var 6) (.load (.int IntTy.u64) (.field (.var 3) 16)) 1)) (.set 12 (.load (.int IntTy.u64) (.field (.var 3) 24)))) .skip)
@@ -273,7 +280,7 @@ theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} 
       rwa [Nat.zero_add] at this
     have e2 := evIndex1 (EvE.var (k 6 (.ptr ib 0) (by omega) (by omega) rfl)) (ld_u64 (fld3 0 (by omega)) a0 (by omega)) E2.input (by omega)
     rw [Nat.zero_add] at e2
-    obtain ⟨r, m3, x4, h1, h2, h3, h4⟩ := text_ok (lc := L3) (i := 13) (ev := ev) (bv := bv) (bl := bl) (wv := .ptr 4096 6763) E2 (hM.same (hqm rfl)) hjl hB
+    obtain ⟨r, m3, x4, h1, h2, h3, h4⟩ := text_ok (lc := L3) (i := 13) (ev := ev) (bv := bv) (bl := bl) (wv := .ptr 4096 6763) E2 (hM.same (hqm rfl)) hjl hB herr
       (EvArgs.cons (EvE.var (k 0 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 1 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 2 _ (by omega) (by omega) rfl))
         (EvArgs.cons (EvE.var (k 4 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 5 _ (by omega) (by omega) rfl)) (EvArgs.cons e2
         (EvArgs.cons (ld_u64 (fld3 8 (by omega)) a8 (by omega)) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.var h11) (EvArgs.cons (EvE.var h12)
@@ -333,7 +340,7 @@ theorem isGlb_null (h6 : lc 6 = some .null) : EvE Gen.prog ⟨lc, m, false⟩ is
 /-- **T6 (auto).** `tg3_parse_auto` picks the GLB parser for inputs that start
     with `glTF` and the JSON parser for all others. -/
 theorem auto_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts}
-    (E : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv)
+    (E : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 216 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
       CorePost [cb, db, wb, fb, allocMetaBlockId] m m' q qo r (ParsedAuto m' q qo inp P) := by
@@ -348,13 +355,13 @@ theorem auto_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val}
   change World.Wp _ L m _
   have hc := isGlb_ev (lc := L) (m := m) (ib := ib) (inp := inp) rfl rfl E.input (by omega)
   refine World.Goal.guard hc (truthy_boolVal _) (fun hg => ?_) fun hg => ?_
-  · obtain ⟨r, m1, x1, h1, h2, h3, h4⟩ := glb_core_ok (lc := L) (i := 11) (ev := ev) (bv := bv) (bl := bl) E F
+  · obtain ⟨r, m1, x1, h1, h2, h3, h4⟩ := glb_core_ok (lc := L) (i := 11) (ev := ev) (bv := bv) (bl := bl) E F herr
       (EvArgs.cons (EvE.var (i := 0) rfl) (EvArgs.cons (EvE.var (i := 1) rfl) (EvArgs.cons (EvE.var (i := 2) rfl) (EvArgs.cons (EvE.var (i := 3) rfl)
         (EvArgs.cons (EvE.var (i := 4) rfl) (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 6) rfl) (EvArgs.cons (EvE.var (i := 7) rfl)
         (EvArgs.cons (EvE.var (i := 8) rfl) (EvArgs.cons (EvE.var (i := 9) rfl) (EvArgs.cons (EvE.var (i := 10) rfl) EvArgs.nil)))))))))))
     exact ⟨_, _, ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 4) (v := .ptr q qo) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x1 (ExS.ret (EvE.var (i := 11) rfl))),
       ⟨_, rfl⟩, r, rfl, h1, h2, h3, fun h => by simpa [ParsedAuto, hg] using h4 h⟩
-  · obtain ⟨r, m1, x1, h1, h2, h3, h4⟩ := json_core_ok (lc := L) (i := 11) (jo := 0) (jl := inp.length) (ev := ev) (bv := bv) (bl := bl) E (by omega)
+  · obtain ⟨r, m1, x1, h1, h2, h3, h4⟩ := json_core_ok (lc := L) (i := 11) (jo := 0) (jl := inp.length) (ev := ev) (bv := bv) (bl := bl) E (by omega) herr
       (EvArgs.cons (EvE.var (i := 0) rfl) (EvArgs.cons (EvE.var (i := 1) rfl) (EvArgs.cons (EvE.var (i := 2) rfl)
         (EvArgs.cons (EvE.var (i := 4) rfl) (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 6) rfl) (EvArgs.cons (EvE.var (i := 7) rfl)
         (EvArgs.cons (EvE.var (i := 8) rfl) (EvArgs.cons (EvE.var (i := 9) rfl) (EvArgs.cons (EvE.var (i := 10) rfl) EvArgs.nil))))))))))

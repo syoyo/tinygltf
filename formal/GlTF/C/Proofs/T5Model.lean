@@ -472,12 +472,13 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   have es := str_eq_ev (cs := str "2.1") (k := 6392) (pe := .field (.field (.var 2) 328) 0) (d := 328) r.T.st r.out a.hp rfl (by omega) hver
     (by decide) (by decide) (by decide) (by decide) (by decide)
   have e1 := evLandBool _ _ false _ _ _ _ eg es
-  have x1 : ∀ {args : List Expr}, (∃ vs, EvArgs Gen.prog ⟨l2, m2, false⟩ args vs) → ExS Gen.prog ⟨l2, m2, false⟩ (.ite _ (.sink args) .skip) .normal ⟨l2, m2, false⟩ :=
-    fun ⟨vs, h⟩ => by
+  have x1 : ∀ {args : List Expr}, (∃ vs, EvArgs Gen.prog ⟨l2, m2, false⟩ args vs) → args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true → ExS Gen.prog ⟨l2, m2, false⟩ (.ite _ (.sink args) .skip) .normal ⟨l2, m2, false⟩ :=
+    fun ⟨vs, h⟩ hhd => by
+      obtain ⟨v0, g1, g2⟩ := r.T.st.env.ctxErr.ev (cq := 0) (rr := false) a.h0 r.T.st.env.ctx
       cases hb : decide (xSc.length > 1) && decide (ver = str "2.1") with
-      | true => rw [hb] at e1; exact ExS.ite (bc := true) e1 rfl (ExS.sink h rfl)
+      | true => rw [hb] at e1; exact ExS.ite (bc := true) e1 rfl (ExS.sink h rfl (h.sinkOk hhd g1 g2))
       | false => rw [hb] at e1; exact ExS.ite (bc := false) e1 rfl ExS.skip
-  refine Goal.seq (x1 (evArgs_ex ?_)) ?_
+  refine Goal.seq (x1 (evArgs_ex ?_) ⟨rfl, rfl⟩) ?_
   · simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
     exact ⟨ctxp r.T.st a.h0 (by omega), ⟨_, EvE.cast (EvE.const _) rfl⟩, ⟨_, EvE.cast (EvE.const _) rfl⟩,
       ⟨_, EvE.const _⟩, ⟨_, EvE.const _⟩, ⟨_, EvE.cast (EvE.un (EvE.const _) rfl) rfl⟩⟩
@@ -553,7 +554,7 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   obtain ⟨mblk, ⟨hL⟩⟩ := modelLayout hT.st.lits hM
   have hcl := hT.st.env.ctxLen
   have hval := validate_model_call l5 m2 4 [.var 0, .var 2] w.cb 0 q qo mblk vo mo (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))
-    ⟨⟨c2, hT.st.env.ctx, by omega⟩⟩ (H.at hT.st) hL
+    ⟨⟨c2, hT.st.env.ctx, by omega⟩, fun _ h => by have := hT.st.env.ctx; rw [this] at h; cases h; exact hT.st.env.ctxErr⟩ (H.at hT.st) hL
   refine Goal.seq hval ?_
   have hcode := code_ok (x := Validate.validate vo mo)
   have ok : ¬ hasErr c2 → ∀ {l' : Locals}, w.DocR av bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 (Code.toC (Validate.validate vo mo))))) ⟨l', m2, false⟩ :=

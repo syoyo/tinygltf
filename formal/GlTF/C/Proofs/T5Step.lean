@@ -141,6 +141,9 @@ theorem CtxTo.setOom {c : Block} (h : 304 ≤ c.length) :
     · rw [if_neg (by omega)]
   · rw [hasErr, flagAt_splice_other (by omega) (by omega)]; exact ho
 
+theorem ErrAt.ctxTo {c c' : Block} (h : ErrAt c 8) (hc : CtxTo c c') : ErrAt c' 8 :=
+  h.congr hc.len fun i _ _ => hc.same i (by omega)
+
 theorem Fld.ctxTo {c c' : Block} {o v : Nat} (hf : Fld c o v) (h : CtxTo c c') (ho : o + 8 ≤ 284) :
     Fld c' o v := by
   obtain ⟨h1, h2, h3⟩ := hf
@@ -160,6 +163,8 @@ structure Env (ap cb : Nat) (m : Mem) (A : Arena) (c : Block) : Prop where
   ctx : m cb = some c
   ctxLen : 304 ≤ c.length
   ctxArena : Fld c 0 (ptrPack (.ptr ap 0))
+  /-- `ctx->errors` is the caller's error stack or null. -/
+  ctxErr : ErrAt c 8
   cbAp : cb ≠ ap
   cbMeta : cb ≠ allocMetaBlockId
   cbIds : cb ∉ ids A
@@ -198,7 +203,7 @@ theorem Env.setCtx {ap cb : Nat} {m : Mem} {A : Arena} {c c' : Block} (E : Env a
     (h : CtxTo c c') (R : Nat → Nat → Prop) :
     Env ap cb (m.upd cb c') A c' ∧ StepTo ap cb m (m.upd cb c') A A R := by
   refine ⟨⟨E.arena.upd_foreign E.ctx E.cbAp E.cbMeta E.cbIds, by simp [Mem.upd], by
-    rw [h.len]; exact E.ctxLen, E.ctxArena.ctxTo h (by omega), E.cbAp, E.cbMeta, E.cbIds, E.budget⟩,
+    rw [h.len]; exact E.ctxLen, E.ctxArena.ctxTo h (by omega), E.ctxErr.ctxTo h, E.cbAp, E.cbMeta, E.cbIds, E.budget⟩,
     ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩⟩
   have : x ≠ cb := fun e => ho (Or.inr (Or.inr e))
   exact ⟨blk, by simp [Mem.upd, this, hm], rfl, fun _ _ _ => rfl⟩
@@ -247,7 +252,7 @@ theorem Env.write {ap cb : Nat} {m : Mem} {A : Arena} {c qblk : Block} {q qo w d
       have := O.vis d hd (by omega) B hB e
       exact E.arena.upd_payload hx O.mem this.1 hl
     · exact E.arena.upd_foreign O.mem hq1 hq2 hx
-  refine ⟨⟨hA, by simp [Mem.upd, Ne.symm hq3, E.ctx], E.ctxLen, E.ctxArena, E.cbAp, E.cbMeta,
+  refine ⟨⟨hA, by simp [Mem.upd, Ne.symm hq3, E.ctx], E.ctxLen, E.ctxArena, E.ctxErr, E.cbAp, E.cbMeta,
     E.cbIds, E.budget⟩, ⟨by simp [Mem.upd], by rw [splice_length _ _ _ hl]; exact O.len, O.own, O.vis⟩,
     ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩⟩
   by_cases hx : x = q
@@ -287,7 +292,7 @@ theorem Env.alloc {ap cb : Nat} {m m' : Mem} {A : Arena} {c : Block} {n : Nat}
     (R : Nat → Nat → Prop) :
     Env ap cb m' (A.alloc n).2 c ∧ StepTo ap cb m m' A (A.alloc n).2 R := by
   have hcb := alloc_foreign (n := n) E.arena E.ctx E.cbIds E.cbMeta
-  refine ⟨⟨hA', by rw [hf cb E.cbAp E.cbMeta hcb]; exact E.ctx, E.ctxLen, E.ctxArena, E.cbAp,
+  refine ⟨⟨hA', by rw [hf cb E.cbAp E.cbMeta hcb]; exact E.ctx, E.ctxLen, E.ctxArena, E.ctxErr, E.cbAp,
     E.cbMeta, hcb, by rw [alloc_budget]; exact E.budget⟩, ⟨alloc_sub A n, fun x hx => ?_,
     fun x blk ho hm => ?_⟩⟩
   · by_cases hin : x ∈ ids A

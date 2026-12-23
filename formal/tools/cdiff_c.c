@@ -338,6 +338,28 @@ static void run_model(const char *bin, unsigned req, unsigned long long bud, con
 /* The public entry points. kind: j tg3_parse, g tg3_parse_glb, a tg3_parse_auto;
  * opt: "n" for NULL or "required,strictness,indices,ranges,float32,budget".
  * full: print the error code. */
+/* The error stack after a parse. A formatted message lives in the pool of the
+ * stack; it is shown as "F", because the model does not compute its text. */
+static void show_errors(const tg3_error_stack *es, int r) {
+    uint32_t i;
+    printf("%d %d %u %u", r, (int)tg3_errors_has_error(es), es->error_count, tg3_errors_count(es));
+    for (i = 0; i < tg3_errors_count(es); ++i) {
+        const tg3_error_entry *e = tg3_errors_get(es, i);
+        const tg3__msg_block *b;
+        const unsigned char *c;
+        int pooled = 0;
+        for (b = (const tg3__msg_block *)es->owned_messages; b; b = b->next)
+            if (e->message >= b->data && e->message < b->data + b->cap) pooled = 1;
+        printf(" %u,%u,%lld,", (unsigned)e->severity, (unsigned)e->code, (long long)e->byte_offset);
+        if (pooled) printf("F");
+        else if (!e->message) printf("N");
+        else for (c = (const unsigned char *)e->message; *c; ++c) printf("%02x", *c);
+        printf(",");
+        if (!e->json_path) printf("N");
+        else for (c = (const unsigned char *)e->json_path; *c; ++c) printf("%02x", *c);
+    }
+}
+
 static void run_entry(char kind, const char *opt, const char *hex, int full) {
     size_t len = strcmp(hex, ".") == 0 ? 0 : strlen(hex) / 2, i;
     uint8_t *d = (uint8_t *)malloc(len ? len : 1);
@@ -366,7 +388,8 @@ static void run_entry(char kind, const char *opt, const char *hex, int full) {
       : kind == 'g' ? (int)tg3_parse_glb(&m, &es, d, len, "", 0, op)
                     : (int)tg3_parse_auto(&m, &es, d, len, "", 0, op);
     free(d); /* the model must not point into the input */
-    if (r == 0) { printf("0 "); md_model(&m); }
+    if (full == 2) show_errors(&es, r);
+    else if (r == 0) { printf("0 "); md_model(&m); }
     else if (full) printf("E%d", r);
     else printf("E");
     puts("");
@@ -754,7 +777,7 @@ int main(void) {
             static char hx[1 << 20];
             char cmd[16], kd[4], op[128];
             if (sscanf(line, "%15s %3s %127s %1048575s", cmd, kd, op, hx) != 4) { puts("BADLINE"); continue; }
-            run_entry(kd[0], op, hx, strcmp(cmd, "entry") == 0);
+            run_entry(kd[0], op, hx, strcmp(cmd, "entryerr") == 0 ? 2 : strcmp(cmd, "entry") == 0);
         } else if (strncmp(line, "errs ", 5) == 0) {
             run_errs(line + 5);
         } else if (strncmp(line, "arena ", 6) == 0) {

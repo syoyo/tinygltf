@@ -52,7 +52,8 @@ def errJ (args : List Expr) : Stmt :=
 
 theorem err_step {m : Mem} {A : Arena} {c : Block} {lc : Locals} {args : List Expr}
     (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0))
-    (ha : ∀ m' c', w.St m' A c' → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v) :
+    (ha : ∀ m' c', w.St m' A c' → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v)
+    (hhd : args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true := by exact ⟨rfl, rfl⟩) :
     ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (errJ args) .normal ⟨lc, m', false⟩ ∧
       w.To m A c m' A c' Nil ∧ hasErr c' := by
   have hl := S.env.ctxLen
@@ -60,11 +61,12 @@ theorem err_step {m : Mem} {A : Arena} {c : Block} {lc : Locals} {args : List Ex
   obtain ⟨E', S'⟩ := S.env.setCtx hE.1 Nil
   have T := S.next E' hE.1 (fun _ => hE.2) S' (fun _ _ _ h => h)
   obtain ⟨vs, hv⟩ := evArgs_ex (ha _ _ T.st)
+  obtain ⟨v0, e1, e2⟩ := T.st.env.ctxErr.ev (cq := 0) (rr := false) h0 T.st.env.ctx
   exact ⟨_, _, ExS.seq (ExS.store (evFieldVar h0 S.env.ctx (by omega)) (EvE.const _) rfl
     (by
       have h := store_int m w.cb 284 c S.env.ctx IntTy.i32 1 (show 284 + 4 ≤ _ by omega)
       simpa [show IntTy.i32.bytes = 4 from rfl] using h))
-    (ExS.sink hv rfl), T, hE.2⟩
+    (ExS.sink hv rfl (hv.sinkOk hhd e1 e2)), T, hE.2⟩
 
 /-- Arguments of `TG3__CTX_ERROR*` always evaluate. -/
 macro "sink_ok" : tactic => `(tactic| (

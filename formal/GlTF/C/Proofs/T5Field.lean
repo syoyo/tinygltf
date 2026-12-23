@@ -3,6 +3,7 @@
   `tg3__parse_double` and `tg3__parse_bool` against `FromJson.field`.
 -/
 import GlTF.C.Proofs.T5Lookup
+import GlTF.C.Proofs.ErrAt
 
 namespace GlTF.C.Proofs
 open GlTF GlTF.C GlTF.Json GlTF.FromJson
@@ -50,7 +51,7 @@ structure FLoc (lc : Locals) (cb cq q qo : Nat) (kv par : Val) : Prop where
   h5 : lc 5 = some par
 
 theorem errS_exs {lc : Locals} {m : Mem} {cb cq q qo : Nat} {kv par : Val} {cblk : Block}
-    (hl : FLoc lc cb cq q qo kv par) (hc : m cb = some cblk) (hcl : cq + 288 ≤ cblk.length)
+    (hl : FLoc lc cb cq q qo kv par) (hc : m cb = some cblk) (hcl : cq + 288 ≤ cblk.length) (her : ErrAt cblk (cq + 8))
     (code fmt : Nat) :
     ExS Gen.prog ⟨lc, m, false⟩ (errS code fmt) (.ret (some (boolVal false)))
       ⟨lc, withError m cb cq cblk, false⟩ := by
@@ -66,10 +67,14 @@ theorem errS_exs {lc : Locals} {m : Mem} {cb cq q qo : Nat} {kv par : Val} {cblk
     (evFieldVar (o := 8) hl.h0 hm' (by omega)) hm' (by omega)
   obtain ⟨v2, h2⟩ := load_ptr_ok (ro := false) (lc := lc)
     (evFieldVar (o := 0) hl.h0 hm' (by omega)) hm' (by omega)
+  obtain ⟨v3, h3, h4⟩ := (her.congr (c' := splice cblk (cq + 284) (encodeLE 4 1)) hlen fun i _ _ => by
+    rw [splice_getElem? _ _ _ (by rw [encodeLE_length]; omega), if_pos (by omega)]).ev (rr := false) hl.h0 hm'
+  obtain rfl := h1.det h3
+  have hv := EvArgs.cons h1 (EvArgs.cons h2 (EvArgs.cons (EvE.cast (t := IntTy.u32) (EvE.const (.int IntTy.i32 2)) rfl)
+      (EvArgs.cons (EvE.cast (t := IntTy.u32) (EvE.const (.int IntTy.i32 code)) rfl) (EvArgs.cons (EvE.var hl.h5)
+        (EvArgs.cons (EvE.const (.ptr 4096 fmt)) (EvArgs.cons (EvE.var hl.h2) EvArgs.nil))))))
   exact ExS.seq (ExS.seq (ExS.store (evFieldVar hl.h0 hc (by omega)) (EvE.const _) rfl hst)
-    (ExS.sink (EvArgs.cons h1 (EvArgs.cons h2 (EvArgs.cons (EvE.cast (EvE.const _) rfl)
-      (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.var hl.h5)
-        (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.var hl.h2) EvArgs.nil))))))) rfl))
+    (ExS.sink hv rfl (hv.sinkOk ⟨rfl, rfl⟩ h3 h4)))
     (ExS.ret (EvE.const _))
 
 private def fieldBody (tail : Stmt) : Stmt :=
@@ -83,6 +88,7 @@ structure FieldPre (m : Mem) (cb cq : Nat) (cblk : Block) (op kp : Val) (ov : Va
     (q qo w : Nat) (qblk : Block) : Prop where
   ctx : m cb = some cblk
   ctxLen : cq + 288 ≤ cblk.length
+  ctxErr : ErrAt cblk (cq + 8)
   val : OptValAt m op (some ov)
   keyAt : KeyAt m kp key
   keyNe : key ≠ []
@@ -125,7 +131,7 @@ private theorem field_exs {m : Mem} {cb cq q qo w : Nat} {cblk qblk : Block} {op
     cases req with
     | true =>
       exact ⟨_, _, ExS.seq g1 (ExS.seq_ret (ExS.ite (bc := true) hn rfl (ExS.seq_ret
-        (ExS.ite (bc := true) (EvE.var h4) rfl (errS_exs hloc h.ctx h.ctxLen 12 3875))))), rfl, rfl⟩
+        (ExS.ite (bc := true) (EvE.var h4) rfl (errS_exs hloc h.ctx h.ctxLen h.ctxErr 12 3875))))), rfl, rfl⟩
     | false =>
       exact ⟨_, _, ExS.seq g1 (ExS.seq_ret (ExS.ite (bc := true) hn rfl (ExS.seq
         (ExS.ite (bc := false) (EvE.var h4) rfl ExS.skip) (ExS.ret (EvE.const _))))), rfl, rfl⟩
@@ -156,7 +162,7 @@ private def intTail (fid fmt : Nat) : Stmt :=
 
 private theorem intTail_exs {m : Mem} {cb cq q qo w fid fmt : Nat} {cblk qblk : Block}
     {conv : Value → Option Nat} {fn : Func} (hf : Gen.prog fid = some fn) (hp : fn.params = [0, 1])
-    (hc : m cb = some cblk) (hcl : cq + 288 ≤ cblk.length)
+    (hc : m cb = some cblk) (hcl : cq + 288 ≤ cblk.length) (her : ErrAt cblk (cq + 8))
     (hnot : ∀ v, isNumV v = false → conv v = none)
     (hfn : ∀ p v, OptValAt m p (some v) → NumFits v →
       ∃ r s', ExS Gen.prog ⟨frameLocals [0, 1] [p, .ptr q qo], m, false⟩ fn.body (.ret (some r)) s' ∧
@@ -171,7 +177,7 @@ private theorem intTail_exs {m : Mem} {cb cq q qo w fid fmt : Nat} {cblk qblk : 
   | false =>
     rw [hn] at hg
     rw [hnot v hn]
-    exact ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) hg rfl (errS_exs hloc hc hcl 11 3903)), rfl, rfl⟩
+    exact ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) hg rfl (errS_exs hloc hc hcl her 11 3903)), rfl, rfl⟩
   | true =>
     rw [hn] at hg
     obtain ⟨r, s', hx, hr⟩ := hfn p v hv hfit
@@ -191,7 +197,7 @@ private theorem intTail_exs {m : Mem} {cb cq q qo w fid fmt : Nat} {cblk qblk : 
       rw [hr2] at g2
       refine ⟨_, _, ExS.seq g1 (ExS.seq g2 (ExS.seq_ret (ExS.ite (bc := true)
         (ev_lnot (x := false) (EvE.var (by rw [← hr1]; exact h7))) rfl
-        (errS_exs hl' hc hcl 11 fmt)))), rfl, rfl⟩
+        (errS_exs hl' hc hcl her 11 fmt)))), rfl, rfl⟩
     | some a =>
       rw [hcv] at hr
       obtain ⟨hr1, hr2⟩ := hr
@@ -209,7 +215,7 @@ theorem parse_int_exs {m : Mem} {cb cq q qo : Nat} {cblk qblk : Block} {op kp pa
       FieldPost m cb cq cblk q qo 4 qblk
         (field (fun v => (toInt32? v).map IntTy.i32.wrap) ov key req) r s'.mem :=
   field_exs (tail := intTail 117 3931) h (intTail_exs (fn := Gen.tg3__json_number_to_int32) rfl rfl
-    h.ctx h.ctxLen (by intro v hv; cases v <;> first | rfl | simp [isNumV] at hv)
+    h.ctx h.ctxLen h.ctxErr (by intro v hv; cases v <;> first | rfl | simp [isNumV] at hv)
     (fun p v hv hf => number_to_int32_exs hv (by simpa using hf) h.out h.outLen) · · par kp ·)
 
 /-- **`tg3__parse_uint64` refines the specification.** -/
@@ -221,7 +227,7 @@ theorem parse_uint64_exs {m : Mem} {cb cq q qo : Nat} {cblk qblk : Block} {op kp
         (.ret (some r)) s' ∧
       FieldPost m cb cq cblk q qo 8 qblk (field toUInt64? ov key req) r s'.mem :=
   field_exs (tail := intTail 118 3979) h (intTail_exs (fn := Gen.tg3__json_number_to_uint64) rfl rfl
-    h.ctx h.ctxLen (by intro v hv; cases v <;> first | rfl | simp [isNumV] at hv)
+    h.ctx h.ctxLen h.ctxErr (by intro v hv; cases v <;> first | rfl | simp [isNumV] at hv)
     (fun p v hv hf => number_to_uint64_exs hv (by simpa using hf) h.out h.outLen) · · par kp ·)
 
 /-! ### Doubles and booleans -/
@@ -245,7 +251,7 @@ theorem parse_double_exs {m : Mem} {cb cq q qo : Nat} {cblk qblk : Block} {op kp
     have : toDouble? v = none := by cases v <;> first | rfl | simp [isNumV] at hn
     simp only [this, Option.map_none]
     exact ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) hg rfl
-      (errS_exs hloc h.ctx h.ctxLen 11 3903)), rfl, rfl⟩
+      (errS_exs hloc h.ctx h.ctxLen h.ctxErr 11 3903)), rfl, rfl⟩
   | true =>
     rw [hn] at hg
     have hd := number_to_double_ev (s := ⟨lc, m, false⟩) (EvE.var h6) hv (by simpa using hfit)
@@ -310,6 +316,6 @@ theorem parse_bool_exs {m : Mem} {cb cq q qo : Nat} {cblk qblk : Block} {op kp p
   · have : toBool? v = none := by cases v <;> first | rfl | simp [valTypeCode] at hb
     simp only [this, Option.map_none]
     exact ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) (by simpa [hb] using ht) rfl
-      (errS_exs hloc h.ctx h.ctxLen 11 4028)), rfl, rfl⟩
+      (errS_exs hloc h.ctx h.ctxLen h.ctxErr 11 4028)), rfl, rfl⟩
 
 end GlTF.C.Proofs
