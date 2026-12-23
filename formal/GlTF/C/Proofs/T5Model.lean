@@ -144,7 +144,7 @@ theorem Goal.streamAsset (hst : w.StreamOk) (fail : ∀ o s, w.Bad m0 A0 c0 q qo
 
 /-- Any answers of the caller's `read_file`; without that function there are no files. -/
 def BuffersP (w : World) (bin : Bin) (ov : Value) (key : String) (xs : List Buffer) : Prop :=
-  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ => none) ∧ sectionIdx (fun i => buffer bin (files i) i) ov key = some xs
+  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ => none) ∧ (∀ i d, files i = some d → Served w.mj d) ∧ sectionIdx (fun i => buffer bin (files i) i) ov key = some xs
 
 /-! ### The sections -/
 
@@ -157,14 +157,14 @@ theorem buffers_ok {bin : Bin} (hb : w.BinOk bin) : w.SecOkP 190 128 BufferC (w.
   obtain ⟨r, m', hr, hx, A', c', x, T, H, hs⟩ := sectionP_ok (f := 165) (F := 190) rfl (by omega) (buffer_ok hopt hb) S O hz hv hk ha (d := d)
   refine ⟨r, m', hr, hx, A', c', x, T, H, fun he => ?_⟩
   obtain ⟨h0, h1, h2⟩ := hs he
-  have h3 : ∀ i, ∃ f : Option Nat, (Fld w.c0 88 0 → f = none) ∧ (i < (arr ov key).length → ∃ y es, x[i]? = some y ∧ (arr ov key)[i]? = some (.object es) ∧
+  have h3 : ∀ i, ∃ f : Option Bytes, (Fld w.c0 88 0 → f = none) ∧ (∀ d, f = some d → Served w.mj d) ∧ (i < (arr ov key).length → ∃ y es, x[i]? = some y ∧ (arr ov key)[i]? = some (.object es) ∧
       buffer bin f i (.object es) = some y) := fun i => by
     by_cases hi : i < (arr ov key).length
-    · obtain ⟨y, es, g1, g2, f, g3, g4⟩ := h2 i hi
-      exact ⟨f, g3, fun _ => ⟨y, es, g1, g2, g4⟩⟩
-    · exact ⟨none, fun _ => rfl, fun h => absurd h hi⟩
-  refine ⟨h0, fun i => (h3 i).choose, fun h => funext fun i => (h3 i).choose_spec.1 h, mapM_zipIdx h1 fun i hi => ?_⟩
-  obtain ⟨y, es, g1, g2, g3⟩ := (h3 i).choose_spec.2 hi
+    · obtain ⟨y, es, g1, g2, f, g3, g5, g4⟩ := h2 i hi
+      exact ⟨f, g3, g5, fun _ => ⟨y, es, g1, g2, g4⟩⟩
+    · exact ⟨none, fun _ => rfl, fun _ h => (by cases h), fun h => absurd h hi⟩
+  refine ⟨h0, fun i => (h3 i).choose, fun h => funext fun i => (h3 i).choose_spec.1 h, fun i => (h3 i).choose_spec.2.1, mapM_zipIdx h1 fun i hi => ?_⟩
+  obtain ⟨y, es, g1, g2, g3⟩ := (h3 i).choose_spec.2.2 hi
   rw [g1, g2]; simpa using g3
 theorem bufferViews_ok : w.SecOk 191 128 BufferViewC (section' bufferView) := section_ok (f := 166) rfl (by omega) (ObjOk.el (bufferView_ok hopt))
 theorem accessors_ok : w.SecOk 192 416 AccessorC (section' accessor) := section_ok (f := 161) rfl (by omega) (ObjOk.el (accessor_ok hopt))
@@ -306,7 +306,7 @@ structure DocOpts (w : World) (bin : Bin) (req : Bool) (o : Validate.Options) : 
 /-- What the specification says about the model of a document, for some answers
     of the caller's `read_file`. -/
 def Parses (w : World) (bin : Bin) (req : Bool) (doc : Value) (mo : Model) : Prop :=
-  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ => none) ∧ fromJson bin files req doc = some mo
+  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ => none) ∧ (∀ i d, files i = some d → Served w.mj d) ∧ fromJson bin files req doc = some mo
 
 def assetSpec (req : Bool) (doc : Value) : Option Bytes :=
   match obj? doc "asset" with
@@ -611,8 +611,8 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
     version := fdNow h (off := 328) (wd := 136) (by fd_mem) }⟩
   have hspec : ¬ hasErr c2 → w.Parses bin req doc { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } := fun he => by
     have h := r.sp he
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, files, hfiles, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20, h21, h22⟩ := h
-    refine ⟨files, hfiles, ?_⟩
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, files, hfiles, hserved, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20, h21, h22⟩ := h
+    refine ⟨files, hfiles, hserved, ?_⟩
     unfold assetSpec at h1
     unfold fromJson
     have e2 := Option.some.inj h2

@@ -385,7 +385,7 @@ theorem modelLayout {mo : Model} (hlit : m 4096 = some Gen.literals) (h : ModelC
   obtain ⟨g5, g6, O2⟩ := node_ex hlit O
   obtain ⟨g7, g8, E2⟩ := scene_ex hlit E
   obtain ⟨g9, ⟨K1⟩, K2⟩ := skin_ex hlit K
-  have hBufR : BufArrayAt m bB kB mo.buffers := ⟨B.hm, fun i hi => b8 (B.el i hi).2 B.hm (by omega), fun i hi => t8 (B.el i hi).1 B.hm rfl, fun i hi => t8 (B.el i hi).2 B.hm rfl⟩
+  have hBufR : BufArrayAt m bB kB mo.buffers := ⟨B.hm, fun i hi => b8 (B.el i hi).2.1 B.hm (by omega), fun i hi => t8 (B.el i hi).1 B.hm rfl, fun i hi => t8 (B.el i hi).2.1 B.hm rfl⟩
   have hBVR : BVArrayAt m bV kV mo.bufferViews := ⟨V.hm, fun i hi => b4 (V.el i hi).2.2.2.1 V.hm (by omega), fun i hi => t4 (V.el i hi).1 V.hm rfl, fun i hi => t8 (V.el i hi).2.1 V.hm rfl,
     fun i hi => t8 (V.el i hi).2.2.1 V.hm rfl, fun i hi => t4 (V.el i hi).2.2.2.1 V.hm rfl⟩
   have hAccR : AccArrayAt m bA kA mo.accessors := ⟨A.hm, fun i hi => b8 (A.el i hi).2.2.2.2.2.2.2.2.2.2.2.2.2.2 A.hm (by omega), fun i hi => by

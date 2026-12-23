@@ -128,12 +128,17 @@ theorem errSlot_at {pb wb eo o : Nat} {bs : Bytes} (h : ErrSlot m m' pb (.ptr wb
 
 /-! ### `tg3__parse_text` -/
 
+/-- The `n` bytes at offset `o` of the input `inp`, which is in block `ib`, as
+    a BIN chunk. The model points at them if `borrow_input_buffers` is set. -/
+def chunkAt (ib : Nat) (inp : Bytes) (borrow o n : Nat) : Chunk :=
+  { bytes := (inp.drop o).take n, loan := if borrow = 0 then none else some (ib, o) }
+
 /-- The binary chunk arguments `is_binary`, `bin_data` and `bin_size`. The
     chunk lies in the input block `ib`. -/
-def BinArg (ib : Nat) (inp : Bytes) (bin : Bin) (isb : Nat) (bdv : Val) (bsz : Nat) : Prop :=
+def BinArg (ib : Nat) (inp : Bytes) (borrow : Nat) (bin : Bin) (isb : Nat) (bdv : Val) (bsz : Nat) : Prop :=
   isb < 4294967296 ∧ bsz < 18446744073709551616 ∧
   ((bin = none ∧ isb = 0 ∧ bdv = .null) ∨ (bin = some none ∧ isb = 1 ∧ bdv = .null) ∨
-   ∃ bo, bin = some (some bsz) ∧ isb = 1 ∧ bdv = .ptr ib bo ∧ bo + bsz ≤ inp.length)
+   ∃ bo, bin = some (some (chunkAt ib inp borrow bo bsz)) ∧ isb = 1 ∧ bdv = .ptr ib bo ∧ bo + bsz ≤ inp.length)
 
 /-- Null, or `n` readable bytes in a block that the parse does not write. -/
 def RoArg (m : Mem) (S : List Nat) (v : Val) (n : Nat) : Prop :=
@@ -147,7 +152,7 @@ theorem RoArg.move {v : Val} (h : RoArg m S v n) (k : ∀ b o, v = .ptr b o → 
 /-- What the caller of the core provides: the scratch objects `ctx`, `doc` and
     `work`, the output model, the input block and the options, in different
     blocks. The input may hold any bytes. -/
-structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P : POpts) (bv : Val) (bl : Nat) : Prop where
+structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P : POpts) (bv : Val) (bl : Nat) (sc : Bytes) : Prop where
   inv : AllocInv m
   lit : m 4096 = some Gen.literals
   ctx : Room m cb 4416
@@ -158,8 +163,8 @@ structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P :
   len : inp.length < 4294967296
   opts : OptArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] opv P
   budget : P.budget < 4294967296
-  /-- the state of the callbacks: any open files and any script -/
-  ext : ∃ os s, m extBlockId = some (extMk os s) ∧ os.length < 4294967296
+  /-- the state of the callbacks: any open files, and the script `sc` -/
+  ext : ∃ os, m extBlockId = some (extMk os sc) ∧ os.length < 4294967296
   /-- the base directory with its length -/
   base : RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] bv bl
   baseLen : bl < 4294967296
@@ -168,15 +173,18 @@ structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P :
   nodup : [cb, db, wb, q, ib, 4096, allocMetaBlockId, extBlockId].Nodup
 
 /-- `mo` is the model of `doc` by the specification, for some answers of
-    `read_file` about the external buffers; without `read_file` there are none. -/
-def ParsesP (P : POpts) (bin : Bin) (doc : Value) (mo : Model) : Prop :=
-  ∃ files : Files, (P.read = 0 → files = fun _ => none) ∧ fromJson bin files P.reqAsset doc = some mo
+    `read_file` about the external buffers. Without `read_file` there are none;
+    otherwise each file is one that the callbacks' script `sc` delivers. -/
+def ParsesP (P : POpts) (sc : Bytes) (bin : Bin) (doc : Value) (mo : Model) : Prop :=
+  ∃ files : Files, (P.read = 0 → files = fun _ => none) ∧ (∀ i d, files i = some d → ∃ k, d = scriptData (sc.drop k)) ∧ fromJson bin files P.reqAsset doc = some mo
 
 /-- The text `src` is a JSON document that has a model by the specification,
     the model passes validation, and the output struct holds it, in the memory
-    of the arena that the struct owns. -/
-def Parsed (m' : Mem) (q qo : Nat) (src : Bytes) (P : POpts) (bin : Bin) : Prop :=
-  ∃ doc mo ap A mblk, parseDocument P.f32 src = some doc ∧ ParsesP P bin doc mo ∧
+    of the arena that the struct owns. This includes the bytes of the buffers
+    (`BufferC`), except those that `borrow_input_buffers` leaves in the input:
+    for them the struct holds the address. -/
+def Parsed (m' : Mem) (q qo : Nat) (src : Bytes) (P : POpts) (sc : Bytes) (bin : Bin) : Prop :=
+  ∃ doc mo ap A mblk, parseDocument P.f32 src = some doc ∧ ParsesP P sc bin doc mo ∧
     Validate.validate P.vo mo = .ok ∧ ArenaAt m' ap A ∧ At m' q qo (encodeLE 8 (ptrPack (.ptr ap 0))) ∧
     World.ModelC q qo mo m' ∧ Nonempty (ModelLayout m' q qo mblk mo)
 
@@ -202,9 +210,9 @@ theorem Wr.live {d n : Nat} (h : Wr q d n m m') : ∀ x b, m x = some b → ∃ 
 /-- What a parse with return code `r` leaves behind. Whatever the code, only
     the scratch objects and the output model have changed among the blocks of
     the caller, and the allocator is consistent. Code 0 (`TG3_OK`) means `Parsed`. -/
-def TextPost (m m' : Mem) (cb db wb q qo : Nat) (src : Bytes) (P : POpts) (bin : Bin) (r : Nat) : Prop :=
+def TextPost (m m' : Mem) (cb db wb q qo : Nat) (src : Bytes) (P : POpts) (sc : Bytes) (bin : Bin) (r : Nat) : Prop :=
   r < 4294967296 ∧ AllocInv m' ∧ Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo m m' ∧
-  (r = 0 → Kept m q (fun m' => Parsed m' q qo src P bin) m') ∧ World.ExtTo (P.free ≠ 0) m m'
+  (r = 0 → Kept m q (fun m' => Parsed m' q qo src P sc bin) m') ∧ World.ExtTo (P.free ≠ 0) m m'
 
 theorem World.ModelInit.arena {av : Nat} (h : World.ModelInit 0 q qo m) (w : Wr q (qo + 0) 8 m m') (a : At m' q (qo + 0) (encodeLE 8 av)) :
     World.ModelInit av q qo m' :=
@@ -217,16 +225,16 @@ theorem World.ModelInit.same {av : Nat} (h : World.ModelInit av q qo m) (e : m' 
 def world6 (ap cb db ib : Nat) (ids : List Nat) (R : Nat → Prop) (mj : Mem) (c0 : Block) : World :=
   ⟨ap, cb, fun x => x = 4096 ∨ x = ib ∨ x = db ∨ x ∈ ids ∨ R x, mj, c0⟩
 
-theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv bv wv : Val} {P : POpts} {bin : Bin}
-    (E : Env6 m cb db wb q qo ib inp opv P bv bl) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp bin isb bdv bsz) (herr : errArg ev = true)
+theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp sc : Bytes} {opv ev bdv bv wv : Val} {P : POpts} {bin : Bin}
+    (E : Env6 m cb db wb q qo ib inp opv P bv bl sc) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp P.borrow bin isb bdv bsz) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
       .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 213 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      TextPost m m' cb db wb q qo (valueSlice inp jo (jo + jl)) P bin r := by
+      TextPost m m' cb db wb q qo (valueSlice inp jo (jo + jl)) P sc bin r := by
   obtain ⟨hI, hlit, hRc, hRd, hRw, hRq, hinp, hil, hopt, hbud, hext, hbase, hbll, hstr, hnd⟩ := E
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd
   obtain ⟨⟨n1, n2, n3, n4, n5, n6, v1⟩, ⟨n7, n8, n9, n10, n11, v2⟩, ⟨n12, n13, n14, n15, v3⟩, ⟨n16, n17, n18, v4⟩, ⟨n19, n20, v5⟩, ⟨n21, v6⟩, v7⟩ := hnd
-  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ TextPost m s.mem cb db wb q qo (valueSlice inp jo (jo + jl)) P bin r)
+  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ TextPost m s.mem cb db wb q qo (valueSlice inp jo (jo + jl)) P sc bin r)
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
         .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) m Gen.tg3__parse_text.body by
     obtain ⟨o, s', hx, r, rfl, h⟩ := X
@@ -444,7 +452,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     · have : ml q = mf q := kl q (Ne.symm n8) (hidE hRqe.ex)
       show ∃ b b' : Block, m q = some b ∧ ml q = some b' ∧ _
       rw [this]; exact Ff.model
-    · obtain ⟨os, sc, hx0, hos⟩ := hext
+    · obtain ⟨os, hx0, hos⟩ := hext
       have e0 : me extBlockId = m extBlockId := (kbe _ (Ne.symm v3) (Ne.symm v4)).trans (kab _ (Ne.symm v3) (Ne.symm v7) ⟨_, hx0⟩)
       have he : ∃ b, me extBlockId = some b := ⟨_, e0.trans hx0⟩
       exact World.ExtTo.same ((kl _ (Ne.symm v2) (hidE he)).trans ((kf' he (Ne.symm v2) (Ne.symm v3) (Ne.symm v7)).trans e0))
@@ -514,7 +522,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h
     have e := Fe.keep x b hb (by simp; exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2⟩) h.2.2.2.1
     exact ⟨(kj ⟨b, e⟩ h.2.1 h.2.2.1 h.2.2.2.2.1 h.1).trans (e.trans hb.symm), b, e⟩
-  obtain ⟨os, sc, hx0, hos⟩ := hext
+  obtain ⟨os, hx0, hos⟩ := hext
   have aext : ap ≠ extBlockId := fun e => apN (by rw [ka _ (Ne.symm v3)]; exact ⟨_, hx0⟩) e.symm
   have extE : me extBlockId = m extBlockId := (kbe _ (Ne.symm v3) (Ne.symm v4)).trans (kab _ (Ne.symm v3) (Ne.symm v7) ⟨_, hx0⟩)
   have extJ : mj extBlockId = m extBlockId := (kj ⟨_, extE.trans hx0⟩ (Ne.symm v2) (Ne.symm v3) (Ne.symm v7) (Ne.symm v1)).trans extE
@@ -543,6 +551,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
         exacts [a4k e, aib e, adb e, haI hx, (hr hx).1 rfl, n21 e.symm, n20 e.symm, n11 e.symm, (hfr _ hx).1 rfl, (hr hx).2.1 rfl,
           n5 e, n4 e, n1 e, hcI hx, (hr hx).2.2.1 rfl, v6 e.symm, v5 e.symm, v2 e.symm, hxI hx, (hr hx).2.2.2 rfl]
     ext := ⟨os, sc, extJ.trans hx0, hos⟩
+    scr := .refl _
     litJ := Or.inl rfl
     lit := litJ }
   have jv : w.JV (.ptr db 0) (some doc) := World.JV.of S ⟨db, 0, ids, rfl, hVj, Or.inr (Or.inr (Or.inl rfl)), fun x hx => Or.inr (Or.inr (Or.inr (Or.inl hx)))⟩
@@ -587,7 +596,6 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
       read := ⟨_, f8 hB.read⟩
       free := ⟨_, f8 hB.free⟩
       maxSize := by obtain ⟨v, h⟩ := hB.maxSize; exact ⟨v, f8 h⟩
-      zeroCopy := by obtain ⟨v, h⟩ := hB.zeroCopy; exact ⟨v, f4 h⟩
       isBin := ⟨isb, g280.fld32 hc0 B1, by rcases B3 with ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, _⟩ | ⟨_, rfl, rfl, _⟩ <;> simp⟩
       chunk := by
         rintro n rfl
@@ -596,7 +604,9 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
         · cases h
         · cases h
           have : bo < 4294967296 := by omega
-          exact ⟨ib, inp, Or.inr (Or.inl rfl), hibl, inpJ, bo, h1, this, g264.fld hc0 (ptrPack_lt2 hibl this), g272.fld hc0 B2⟩
+          have hl : (chunkAt ib inp P.borrow bo bsz).bytes.length = bsz := by simp only [chunkAt, List.length_take, List.length_drop]; omega
+          exact ⟨ib, inp, Or.inr (Or.inl rfl), hibl, inpJ, bo, by omega, this, g264.fld hc0 (ptrPack_lt2 hibl this), by rw [hl]; exact g272.fld hc0 B2,
+            by rw [hl]; rfl, by omega, _, f4 hB.borrow, rfl⟩
       noChunk := by
         rintro rfl
         rcases B3 with ⟨h, _⟩ | ⟨_, _, rfl⟩ | ⟨_, h, _⟩
@@ -613,12 +623,12 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     (EvArgs.cons (EvE.var b0) (EvArgs.cons (EvE.var b1) (EvArgs.cons (EvE.var b3) EvArgs.nil)))
   refine World.Goal.seq x11 ?_
   have hR' : ∃ mk, s'.mem = mk ∧ v < 4294967296 ∧ ∃ A' c', w.To mj A c0 mk A' c' (Reg q qo 536) ∧
-      (v = 0 → ∃ mo, ParsesP P bin doc mo ∧ Validate.validate P.vo mo = .ok ∧
+      (v = 0 → ∃ mo, ParsesP P sc bin doc mo ∧ Validate.validate P.vo mo = .ok ∧
         Holds w.ap w.cb mk A' (World.Rest mj A q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ World.ModelC q qo mo m)) := by
     rcases hR with ⟨v', A', c', h1, h2, h3, h4, _⟩ | ⟨mo, A', c', h1, h2, h3, _, h4⟩
     · cases h3; exact ⟨_, rfl, h1, A', c', h4, fun h => absurd h h2⟩
     · cases h1
-      refine ⟨_, rfl, Nat.lt_trans World.code_ok (by omega), A', c', h3, fun h => ⟨mo, (by obtain ⟨files, g1, g2⟩ := h2; exact ⟨files, fun h => g1 (h ▸ f8 hB.read), g2⟩), ?_, h4⟩⟩
+      refine ⟨_, rfl, Nat.lt_trans World.code_ok (by omega), A', c', h3, fun h => ⟨mo, (by obtain ⟨files, g1, g3, g2⟩ := h2; exact ⟨files, fun h => g1 (h ▸ f8 hB.read), fun i d hd => g3 i d hd sc ⟨os, 0, extJ.trans hx0, hos⟩, g2⟩), ?_, h4⟩⟩
       revert h
       cases Validate.validate P.vo mo <;> simp [Code.toC]
   obtain ⟨mk, e, hv32, A', c', T, hok⟩ := hR'
@@ -725,9 +735,9 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     exact ⟨doc, mo, ap, A', mblk, hp, h1, h2, hAl, g1, g2, hL⟩
   · -- the callbacks
     have hfre : P.free ≠ 0 → w.freeSet := fun h hf => h (World.Fld.inj (f8 hB.free) hf)
-    intro o1 s1 e1 l1
-    obtain ⟨l, s', g1, g2, g3⟩ := T.ext o1 s1 (extJ.trans e1) l1
     have he : ∃ b, me extBlockId = some b := ⟨_, extE.trans hx0⟩
+    refine ⟨((World.Keeps.same extJ).trans T.ext.1).trans (.same (kl _ (Ne.symm v2) hxI)), fun o1 s1 e1 l1 => ?_⟩
+    obtain ⟨l, s', g1, g2, g3⟩ := T.ext.2 o1 s1 (extJ.trans e1) l1
     exact ⟨l, s', (kl _ (Ne.symm v2) hxI).trans g1, g2, fun h => g3 (hfre h)⟩
 
 end GlTF.C.Proofs

@@ -122,16 +122,28 @@ def accessor (o : Value) : Option Accessor := do
            maxValues := ← doubles o "max"
            sparse := ← sparse o }
 
-/-- The BIN chunk of the container: `none` for a `.gltf` file, `some none` for
-    a GLB file without one, `some (some n)` for a chunk of `n` bytes. -/
-abbrev Bin := Option (Option Nat)
+/-- A BIN chunk. With `borrow_input_buffers` the model points at the chunk
+    itself, whose address is `loan`; otherwise it gets a copy. -/
+structure Chunk where
+  bytes : Bytes
+  loan : Option (Nat × Nat) := none
 
-/-- Number of bytes in a base64 data URI, `none` if it cannot be decoded. -/
-def dataUriCount (uri : Bytes) : Option Nat :=
+/-- The BIN chunk of the container: `none` for a `.gltf` file, `some none` for
+    a GLB file without one. -/
+abbrev Bin := Option (Option Chunk)
+
+/-- The data of buffer 0 if it is the first `n` bytes of the chunk. -/
+def Chunk.data (ck : Chunk) (n : Nat) : BufData :=
+  match ck.loan with
+  | none => .bytes (ck.bytes.take n)
+  | some (b, o) => .borrowed b o
+
+/-- The bytes of a base64 data URI, `none` if it cannot be decoded. -/
+def dataUriBytes (uri : Bytes) : Option Bytes :=
   match B64.parseDataUri uri uri.length with
   | .ok _ ds dl =>
     let payload := (uri.drop ds).take dl
-    if payload = [] then none else some (B64.decode (B64.trimPad payload)).length
+    if payload = [] then none else some (B64.decode (B64.trimPad payload))
   | _ => none
 
 def isSep (c : UInt8) : Prop := c = 47 ∨ c = 92
@@ -147,13 +159,13 @@ def uriSafe (u : Bytes) : Prop :=
     (i = 0 ∨ isSep (u.getD (i - 1) 0)) ∧ (i + 2 = u.length ∨ isSep (u.getD (i + 2) 0)))
 instance (u : Bytes) : Decidable (uriSafe u) := by unfold uriSafe; infer_instance
 
-/-- The files outside the document: size of the file that was read for each
+/-- The files outside the document: contents of the file that was read for each
     entry of `buffers`, `none` if there is no such file. -/
-abbrev Files := Nat → Option Nat
+abbrev Files := Nat → Option Bytes
 
-/-- `idx` is the position in the `buffers` array, `file` the size of the file
-    for this buffer. As in the C code, the size need not match `byteLength`. -/
-def buffer (bin : Bin) (file : Option Nat) (idx : Nat) (o : Value) : Option Buffer := do
+/-- `idx` is the position in the `buffers` array, `file` the contents of the
+    file for this buffer. As in the C code, its size need not match `byteLength`. -/
+def buffer (bin : Bin) (file : Option Bytes) (idx : Nat) (o : Value) : Option Buffer := do
   let _ ← string o "name"
   let uri ← string o "uri"
   let byteLength ← uint64 o "byteLength" true
@@ -161,16 +173,17 @@ def buffer (bin : Bin) (file : Option Nat) (idx : Nat) (o : Value) : Option Buff
     match bin, idx with
     | some chunk, 0 =>
       match chunk with
-      | some n => if n < byteLength.toNat then none else return { byteLength, dataCount := byteLength }
+      | some ck => if ck.bytes.length < byteLength.toNat then none else
+        return { byteLength, dataCount := byteLength, data := ck.data byteLength.toNat }
       | none => none
     | _, _ => return { byteLength }
   else if B64.isDataUri uri = 1 then
-    match dataUriCount uri with
-    | some n => return { byteLength, dataCount := n.toUInt64 }
+    match dataUriBytes uri with
+    | some bs => return { byteLength, dataCount := bs.length.toUInt64, data := .bytes bs }
     | none => if 0 < byteLength.toNat then none else return { byteLength }
   else if uriSafe uri then
     match file with
-    | some n => return { byteLength, dataCount := n.toUInt64 }
+    | some bs => return { byteLength, dataCount := bs.length.toUInt64, data := .bytes bs }
     | none => none
   else none
 

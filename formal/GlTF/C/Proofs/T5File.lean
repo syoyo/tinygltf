@@ -199,7 +199,7 @@ theorem outs_p {c nv : Bytes} {v : Nat} (hl : 4416 ≤ c.length) (hv : v < 18446
 theorem Held.close {n : Nat} (H : w.Held m0 A0 c0 os .null n m A c) : w.To m0 A0 c0 m A c Nil := by
   obtain ⟨⟨s0, hs0⟩, hos⟩ := H.base
   obtain ⟨s, ⟨_, h⟩ | ⟨_, _, h, _⟩⟩ := H.opn
-  · exact H.qt.to (ExtTo.mk (l := []) hs0 hos h hos fun _ => rfl)
+  · exact H.qt.to (ExtTo.mk (l := []) hs0 hos h hos (fun _ => rfl) (H.scr.at hs0 hos h hos))
   · cases h
 
 theorem Held.size {p : Val} {n : Nat} (H : w.Held m0 A0 c0 os p n m A c) (h0 : lc 0 = some (.ptr w.cb 0)) :
@@ -284,27 +284,32 @@ theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c)
   have t4 : TE ⟨l4, m4, false⟩ (.var 4) (r ≠ 0) := ⟨_, _, EvE.var g4, truthy_i32 _, by simp⟩
   -- an open file, or none
   have key : (r = 0 ∧ ∃ c4, w.To m3 A c3 m4 A c4 Nil) ∨ (r ≠ 0 ∧ ∃ A4 c4 pp k, w.Held m3 A c3 os pp k m4 A4 c4) := by
-    rcases hres with ⟨pv, nv, s', h1, h2, h3, rfl⟩ | ⟨hr0, id, ma, data, s', hal, _, hdl, hol, rfl⟩
+    have scr : ∀ {mm : Mem} {s'}, mm extBlockId = m3 extBlockId → (∃ k, s' = s.drop k) → ∀ o1 s1, mm extBlockId = some (extMk o1 s1) → o1.length < 4294967296 → ∃ k, s' = s1.drop k :=
+      fun h hk o1 s1 e l => by rw [h, hx] at e; rw [← extMk_inj (Option.some.inj e) hos l]; exact hk
+    rcases hres with ⟨pv, nv, s', h1, h2, h3, rfl, hsk⟩ | ⟨hr0, id, ma, data, s', hal, hsd, hdl, hol, rfl, hsk⟩
     · obtain ⟨T, hlen⟩ := outs_step S3 h1 h2
-      have Q := T.qt.trans (ext_step T.st (s1 := s') hos)
+      have Q := T.qt.trans (ext_step T.st (s1 := s') hos (scr (by simp [Mem.upd, S3.env.cbExt]) hsk))
       have hxe : (((m3.upd w.cb (outs c3 304 pv nv)).upd extBlockId (extMk os s')) extBlockId) = some (extMk os s') := by simp [Mem.upd]
       by_cases hr0 : r = 0
-      · exact Or.inl ⟨hr0, _, Q.to (ExtTo.mk (l := []) hx hos hxe hos fun _ => rfl)⟩
+      · exact Or.inl ⟨hr0, _, Q.to (ExtTo.mk (l := []) hx hos hxe hos (fun _ => rfl) hsk)⟩
       · have h3 := h3.resolve_left hr0
         subst h3
         obtain ⟨k, _, hk⟩ := outs_n (c := c3) (pv := encodeLE 8 0) hcl h1 h2
-        exact Or.inr ⟨hr0, A, _, .null, k, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by omega) h2, hk, s', Or.inl ⟨rfl, hxe⟩⟩
-    · obtain ⟨A4, Q1, hn1, hin1, hno, hJ, hlt, _⟩ := appear_step S3 (data := data) hal
+        exact Or.inr ⟨hr0, A, _, .null, k, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by omega) h2, hk, ⟨s', Or.inl ⟨rfl, hxe⟩⟩, .mk hx hos hxe hos hsk, fun _ _ e => by cases e⟩
+    · obtain ⟨A4, Q1, hn1, hin1, hno, hJ, hlt, hka⟩ := appear_step S3 (data := data) hal
       have hcb : id ≠ w.cb := fun e => hno (Or.inr (Or.inr (Or.inl e)))
       have hext : id ≠ extBlockId := fun e => hno (Or.inr (Or.inr (Or.inr e)))
       have h1 : (encodeLE 8 (ptrPack (.ptr id 0))).length = 8 := by simp
       have h2 : (encodeLE 8 data.length).length = 8 := by simp
       obtain ⟨T, hlen⟩ := outs_step Q1.st h1 h2
-      have Q := (Q1.trans T.qt).trans (ext_step T.st (o1 := id :: os) (s1 := s') (by simpa using hol))
+      have Q := (Q1.trans T.qt).trans (ext_step T.st (o1 := id :: os) (s1 := s') (by simpa using hol)
+        (scr (by have := hka extBlockId (Ne.symm hext) (by decide); simp [Mem.upd, S3.env.cbExt, Ne.symm hext]; exact this) hsk))
       have hf1 : Fld (outs c3 304 (encodeLE 8 (ptrPack (.ptr id 0))) (encodeLE 8 data.length)) 312 data.length :=
         Fld.splice_same (by rw [splice_length _ _ _ (by omega)]; omega) (by omega)
-      exact Or.inr ⟨hr0, A4, _, .ptr id 0, data.length, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by simp only [ptrPack]; omega) h2, hf1, s',
-        Or.inr ⟨id, data, rfl, by simp [Mem.upd], by simpa using hol, by simp [Mem.upd, hcb, hext], rfl, hn1, hin1, hno, hJ, hlt⟩⟩
+      exact Or.inr ⟨hr0, A4, _, .ptr id 0, data.length, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by simp only [ptrPack]; omega) h2, hf1, ⟨s',
+        Or.inr ⟨id, data, rfl, by simp [Mem.upd], by simpa using hol, by simp [Mem.upd, hcb, hext], rfl, hn1, hin1, hno, hJ, hlt⟩⟩,
+        .mk hx hos (by simp [Mem.upd]; rfl) (by simpa using hol) hsk, fun x f e hf => by
+          cases e; simp [Mem.upd, hcb, hext] at hf; rw [← hf, hsd]; exact .mk hx hos⟩
   clear hres hstep
   rcases key with ⟨hr0, c4, T4⟩ | ⟨hr0, A4, c4, pp, k, H⟩
   · have T := T3.trans T4 fun _ _ _ _ h => h
@@ -352,11 +357,16 @@ theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c)
     exact Goal.seq x5 (Goal.seq x6 (ret0 (T3.trans T6 fun _ _ _ _ h => h) (e6.2 he)))
   · exact ⟨_, _, ExS.ret (EvE.const _), true, A4, c4, rfl, Or.inr ⟨rfl, hsafe, m3, A, c3, os, pp, k, T3, H, hnull⟩⟩
 
+theorem served_nil (m : Mem) : Served m [] := fun sc _ => ⟨sc.length, by simp [scriptData]⟩
+
+/-- The payload `x` is the contents of a file that `read_file` delivered. -/
+def FileP (m : Mem) (u : Bytes) (x : Pay) : Prop := uriSafe u ∧ ∃ f, Served m f ∧ x = ⟨f.length.toUInt64, .bytes f⟩
+
 /-- `tg3__parse_buffer_file(ctx, buf)`: the payload is a copy of the file, which is closed again. -/
 theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c) (O : w.Out m A q qo 128) {args : List Expr} {ub uo : Nat} {u : Bytes}
     (hz : U64 q (qo + 32) 0 m) (hub : ub < 4294967295) (huo : uo < 4294967296) (hul : u.length < 4294967296)
     (hp : At m q (qo + 40) (encodeLE 8 (ptrPack (.ptr ub uo)))) (hlen : At m q (qo + 48) (encodeLE 4 u.length)) (hu : At m ub uo u) (hne : ub ≠ w.cb)
-    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr q qo]) : w.PayOk m A c lc q qo (.call (some 4) 230 args) (fun _ => uriSafe u) := by
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr q qo]) : w.PayOk m A c lc q qo (.call (some 4) 230 args) (FileP m u) := by
   refine PayOk.of (fn := Gen.tg3__parse_buffer_file) ha rfl rfl ?_
   show Wp _ (frameLocals [0, 1] [.ptr w.cb 0, .ptr q qo]) m _
   generalize hl0 : frameLocals [0, 1] [.ptr w.cb 0, .ptr q qo] = l0
@@ -383,7 +393,7 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
   clear t3 hx
   -- leaving after an error closes the file
   have bail : ∀ {l' : Locals} {m' A' c'} {code msg : Nat}, l' 0 = some (.ptr w.cb 0) → w.Held m3 A3 c3 os p n m' A' c' → code < 2147483648 →
-      Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (fun _ => uriSafe u) o s) l' m'
+      Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (FileP m u) o s) l' m'
         (.seq (bufErr code msg) (.seq (.call none 228 [(.var 0)]) (.ret (some (.const (.int IntTy.i32 0)))))) := fun {l' m' A' c' code msg} h0 H hc => by
     obtain ⟨m5, c5, x5, H5, he⟩ := H.err (lc := l') h0 (args := [(.load .ptr (.field (.var 0) 8)), (.cast IntTy.u32 (.const (.int IntTy.i32 2))),
       (.cast IntTy.u32 (.const (.int IntTy.i32 code))), (.const (.ptr 4096 msg)), (.const .null), (.cast ⟨64, true⟩ (.un .neg IntTy.i32 (.const (.int IntTy.i32 1))))])
@@ -410,17 +420,20 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     | some x => rw [h] at g2; exact (TE.ptr (EvE.var g2)).congr (by simp)
   refine Goal.guardT (TE.land t2.lnot fun _ => te_u64gt (H5.size g0) ev0u64) (fun _ => bail g0 H5 (by omega)) fun hg => ?_
   -- copy, close, store
-  have fin : ∀ {m6 : Mem}, w.Held m3 A3 c3 os p n m6 (A2.alloc n).2 c2 → Wp (w.PayR m A c q qo (fun _ => uriSafe u)) l2 m6
+  have fin : ∀ {m6 : Mem} {f : Bytes}, Served m3 f → f.length = n →
+      (∀ m7 c7, w.St m7 (A2.alloc n).2 c7 → (∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → m7 x = m6 x) →
+        Holds w.ap w.cb m7 (A2.alloc n).2 (Old m A) (Points (resVal (A2.alloc n).1) (.bytes f))) → w.Held m3 A3 c3 os p n m6 (A2.alloc n).2 c2 → Wp (w.PayR m A c q qo (FileP m u)) l2 m6
       (.seq (.call none 228 [(.var 0)]) (.seq (.store .ptr (.field (.field (.var 1) 24) 0) (.var 2)) (.seq (.store (.int IntTy.u64) (.field (.field (.var 1) 24) 8) (.load (.int IntTy.u64) (.field (.var 0) 312)))
-        (.ret (some (.const (.int IntTy.i32 1))))))) := fun {m6} H6 => by
-    obtain ⟨m7, c7, x7, T7, _, f7⟩ := H6.free (lc := l2) (EvArgs.cons (EvE.var g0) EvArgs.nil)
-    refine Goal.seq x7 (pay_store (x := n.toUInt64) O (T3.trans T7 fun _ _ _ _ h => h) g1 (EvE.var g2) (fun mm Sm => ?_) fun _ => hsafe)
+        (.ret (some (.const (.int IntTy.i32 1))))))) := fun {m6 f} hS hfl hH H6 => by
+    obtain ⟨m7, c7, x7, T7, _, f7, k7⟩ := H6.free (lc := l2) (EvArgs.cons (EvE.var g0) EvArgs.nil)
+    refine Goal.seq x7 (pay_store (x := ⟨n.toUInt64, .bytes f⟩) O (T3.trans T7 fun _ _ _ _ h => h) g1 (EvE.var g2) (fun mm Sm => ?_)
+      (hH m7 c7 T7.st k7) fun _ => ⟨hsafe, f, hS.back T3.ext.1, by rw [hfl]⟩)
     have hl := Sm.env.ctxRoom
     rw [show n.toUInt64.toNat = n by simp; omega]
     exact evLoadFld (rr := false) (evFieldVar (o := 312) g0 Sm.env.ctx (by omega)) Sm.env.ctx (by rw [Nat.zero_add]; exact f7)
   by_cases h0 : 0 < n
   rotate_left
-  · exact Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st := .memcpy _ _ _) (fun h => absurd h h0) fun _ => ExS.skip) (fin H5)
+  · exact Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st := .memcpy _ _ _) (fun h => absurd h h0) fun _ => ExS.skip) (fin (served_nil _) (by simp; omega) (fun _ _ _ _ => points_nil) H5)
   have hsome : (A2.alloc n).1 ≠ none := fun h => hg ⟨fun h' => h' h, h0⟩
   obtain ⟨⟨b, o⟩, hbo⟩ := Option.ne_none_iff_exists'.1 hsome
   obtain ⟨OB, hb', ho', hnew⟩ := hr b o hbo
@@ -433,7 +446,7 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     obtain ⟨_, ⟨e, _⟩ | ⟨id', f', e, _, _, h, hl, _⟩⟩ := H5.opn
     · cases e
     · have := T5.step.same hno hin (fun _ h => h) hid; exact this
-  obtain ⟨blk1, e, hle, T6, _⟩ := T5.st.write (bs := f) OB (d := o) (Nat.le_refl _) (Nat.le_refl _) (fun h => by rw [h] at h0; simp at h0)
+  obtain ⟨blk1, e, hle, T6, a6⟩ := T5.st.write (bs := f) OB (d := o) (Nat.le_refl _) (Nat.le_refl _) (fun h => by rw [h] at h0; simp at h0)
   have T56 : w.To m4 A2 c2 _ (A2.alloc f.length).2 c2 Nil := T5.trans T6 fun x i hx hold h => by
     obtain ⟨rfl, h1, h2⟩ := h; exact hnew i h1 h2 hold
   have hbx : b ≠ extBlockId := fun e => (T5.st.env.nodup |> fun _ => OB.ex.choose_spec.own) (Or.inr (Or.inr (Or.inr e)))
@@ -442,7 +455,13 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     have hl := H5.qt.st.env.ctxRoom
     exact evLoadFldPtr' (rr := false) (evFieldVar (o := 304) g0 H5.qt.st.env.ctx (by omega)) H5.qt.st.env.ctx (by rw [Nat.zero_add]; exact H5.f0) (by omega) (by omega)
   rw [hbo] at g2
-  refine Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st' := .skip) (fun _ => ExS.memcpy (EvE.var g2) ep (H5.size g0) rfl ?_) fun h => absurd h0 h) (fin H6)
+  refine Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st' := .skip) (fun _ => ExS.memcpy (EvE.var g2) ep (H5.size g0) rfl ?_) fun h => absurd h0 h) (fin (H.dat _ _ rfl hid) rfl (fun m7 c7 S7 k7 => ?_) H6)
+  rotate_left
+  · have hbcb : b ≠ w.cb := fun e => OB.own (Or.inr (Or.inr (Or.inl e)))
+    have O7 := OB.next T6
+    rw [hbo]
+    exact (Holds.at (by obtain ⟨z, z1, z2⟩ := a6; exact ⟨z, (k7 b hbcb hbx fun e => hidb (by cases e; rfl)).trans z1, z2⟩) OB.own (fun i h1 h2 => (O7.old h1 h2).2) (fun i h1 h2 h =>
+      hnew i h1 h2 (H.qt.step.old H.qt.st.env.nodup OB.own (T3.step.old T3.st.env.nodup OB.own h))) h0).imp fun _ h => Or.inr ⟨b, o, rfl, hb', ho', h⟩
   show memcpyMem m5 (.ptr b o) (.ptr id 0) f.length = _
   simp only [memcpyMem, hidb, false_and, if_false, readBytes, hid5, Nat.zero_add, Nat.le_refl, if_true, List.drop_zero, List.take_length]
   exact writeBytes_eq m5 b o blk1 e _ hle

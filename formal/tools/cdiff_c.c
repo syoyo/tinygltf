@@ -259,12 +259,21 @@ static void md_cam(const tg3_camera *c) {
     md_str(c->type);
     for (i = 0; i < 8; ++i) { printf(" "); md_f(v[i]); }
 }
+/* The input, which may be freed already: data in it was borrowed. */
+static uintptr_t md_in, md_in_end;
+static void md_buffer(const tg3_buffer *b) {
+    uintptr_t p = (uintptr_t)b->data.data;
+    uint64_t i;
+    printf("%llu %llu ", (unsigned long long)b->byte_length, (unsigned long long)b->data.count);
+    if (p && p >= md_in && p <= md_in_end) printf("@%lu", (unsigned long)(p - md_in));
+    else for (i = 0; i < b->data.count; ++i) printf("%02x", b->data.data[i]);
+}
 static void md_model(const tg3_model *m) {
     printf("v "); md_str(m->asset.version); printf(" sc %d eu ", m->default_scene);
     md_strs(m->extensions_used, m->extensions_used_count); printf(" er ");
     md_strs(m->extensions_required, m->extensions_required_count); printf(" th ");
     md_ints(m->thumbnails, m->thumbnails_count);
-    printf(" bu "); MD_LIST(m->buffers_count, printf("%llu %llu", (unsigned long long)m->buffers[k_].byte_length, (unsigned long long)m->buffers[k_].data.count));
+    printf(" bu "); MD_LIST(m->buffers_count, md_buffer(&m->buffers[k_]));
     printf(" bv "); MD_LIST(m->buffer_views_count, printf("%d %llu %llu %u %d", m->buffer_views[k_].buffer, (unsigned long long)m->buffer_views[k_].byte_offset, (unsigned long long)m->buffer_views[k_].byte_length, m->buffer_views[k_].byte_stride, m->buffer_views[k_].target));
     printf(" ac "); MD_LIST(m->accessors_count, md_acc(&m->accessors[k_]));
     printf(" me "); MD_LIST(m->meshes_count, const tg3_mesh *x = &m->meshes[k_]; MD_LIST(x->primitives_count, md_prim(&x->primitives[k_])));
@@ -317,7 +326,7 @@ static void run_model(const char *bin, unsigned req, unsigned long long bud, con
         if (strcmp(bin, "n") != 0) {
             bn = strtoul(bin, NULL, 10);
             bd = (uint8_t *)malloc(bn ? bn : 1);
-            memset(bd, 7, bn);
+            for (i = 0; i < bn; ++i) bd[i] = (uint8_t)(i * 31 + 7);
             ctx.bin_data = bd;
             ctx.bin_size = bn;
         }
@@ -336,7 +345,8 @@ static void run_model(const char *bin, unsigned req, unsigned long long bud, con
 }
 
 /* The public entry points. kind: j tg3_parse, g tg3_parse_glb, a tg3_parse_auto;
- * opt: "n" for NULL or "required,strictness,indices,ranges,float32,budget".
+ * opt: "n" for NULL or
+ * "required,strictness,indices,ranges,float32,budget[,max_file_size,borrow]".
  * full: print the error code. */
 /* The error stack after a parse. A formatted message lives in the pool of the
  * stack; it is shown as "F", because the model does not compute its text. */
@@ -370,8 +380,9 @@ static void run_entry(char kind, const char *opt, const char *hex, int full) {
     for (i = 0; i < len; ++i) d[i] = (uint8_t)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
     if (strcmp(opt, "n") != 0) {
         unsigned req, st, vi, vr, f32;
-        unsigned long long bud;
-        if (sscanf(opt, "%u,%u,%u,%u,%u,%llu", &req, &st, &vi, &vr, &f32, &bud) != 6) { puts("BADLINE"); free(d); return; }
+        unsigned long long bud, mx = 0;
+        int bor = 0;
+        if (sscanf(opt, "%u,%u,%u,%u,%u,%llu,%llu,%d", &req, &st, &vi, &vr, &f32, &bud, &mx, &bor) < 6) { puts("BADLINE"); free(d); return; }
         tg3_parse_options_init(&o);
         o.required_sections = req;
         o.strictness = (tg3_strictness)st;
@@ -380,6 +391,8 @@ static void run_entry(char kind, const char *opt, const char *hex, int full) {
         o.parse_float32 = (int32_t)f32;
         o.memory.memory_budget = bud;
         o.memory.arena_block_size = 1;
+        o.max_external_file_size = mx;
+        o.borrow_input_buffers = bor;
         op = &o;
     }
     tg3_error_stack_init(&es);
@@ -387,7 +400,8 @@ static void run_entry(char kind, const char *opt, const char *hex, int full) {
     r = kind == 'j' ? (int)tg3_parse(&m, &es, d, len, "", 0, op)
       : kind == 'g' ? (int)tg3_parse_glb(&m, &es, d, len, "", 0, op)
                     : (int)tg3_parse_auto(&m, &es, d, len, "", 0, op);
-    free(d); /* the model must not point into the input */
+    md_in = (uintptr_t)d; md_in_end = md_in + len;
+    free(d); /* without borrowing, the model must not point into the input */
     if (full == 2) show_errors(&es, r);
     else if (r == 0) { printf("0 "); md_model(&m); }
     else if (full) printf("E%d", r);
@@ -479,8 +493,8 @@ static void run_cbf(char kind, unsigned flags, const char *opt, const char *dirh
     tg3_model m;
     unsigned req, sn, vi, vr, f32;
     unsigned long long bud, mx = 0;
-    int r;
-    if (sscanf(opt, "%u,%u,%u,%u,%u,%llu,%llu", &req, &sn, &vi, &vr, &f32, &bud, &mx) < 6) { puts("BADLINE"); return; }
+    int r, bor = 0;
+    if (sscanf(opt, "%u,%u,%u,%u,%u,%llu,%llu,%d", &req, &sn, &vi, &vr, &f32, &bud, &mx, &bor) < 6) { puts("BADLINE"); return; }
     tg3_parse_options_init(&o);
     o.required_sections = req;
     o.strictness = (tg3_strictness)sn;
@@ -490,6 +504,7 @@ static void run_cbf(char kind, unsigned flags, const char *opt, const char *dirh
     o.memory.memory_budget = bud;
     o.memory.arena_block_size = 1;
     o.max_external_file_size = mx;
+    o.borrow_input_buffers = bor;
     if (flags & 1) o.fs.read_file = cb_read;
     if (flags & 2) o.fs.free_file = cb_free;
     if (flags & 4) o.stream = &st;
@@ -500,6 +515,7 @@ static void run_cbf(char kind, unsigned flags, const char *opt, const char *dirh
       : kind == 'g' ? (int)tg3_parse_glb(&m, &es, d, len, dir, (uint32_t)dl, &o)
       : kind == 'f' ? (int)tg3_parse_file(&m, &es, dir, (uint32_t)dl, &o)
                     : (int)tg3_parse_auto(&m, &es, d, len, dir, (uint32_t)dl, &o);
+    md_in = (uintptr_t)d; md_in_end = md_in + len;
     free(d);
     free(dir);
     if (errs) show_errors(&es, r);
