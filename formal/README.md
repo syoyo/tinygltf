@@ -19,6 +19,30 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-23** -- the error stack (`tg3_error_stack`) is verified.
+  * `StackAt` (`ErrPool`) describes a stack in memory: the entry array, the
+    blocks of the message pool and the counters. `Mv` says what an operation
+    may change: only the struct and blocks the stack owns; blocks it gives up
+    are released; stored messages never move or change.
+  * `record_ok` (`tg3__error_record`): the counters always move; the entry is
+    appended unless the 67,108,864-entry limit is reached or the allocator
+    refuses. `record_text_ok` (`tg3__error_record_text`): for every buffer and
+    every `vsnprintf` result, the message is a NUL-terminated copy of the
+    (truncated) text, or a fixed text if there is no memory for it.
+  * `init_ok`, `free_ok` (each block released exactly once, the stack is empty
+    and usable again), `no_leak`, `has_error_ok`, `count_ok`, `get_ok`, and the
+    `*_null` theorems for a null stack.
+  * C changes: the entry array grows by allocate, copy and free instead of
+    `realloc`; its capacity no longer wraps at 2^32; an error that cannot be
+    stored still sets `has_error` and `error_count`. `tg3__error_push` and
+    `tg3__error_pushf` are wrappers around the two verified functions, and the
+    compiler now checks their format strings.
+  * Not proved: `vsnprintf`; that the `json_path` and literal message pointers
+    stay valid (they are string literals in the current source); and the step
+    from these theorems to the `Stmt.sink` used in the parser proofs, see "What
+    is trusted".
+  * `cdiff.py` has `errs` cases: operations with allocation failures, contents,
+    frees and leaks.
 - **2026-12-23** -- T6 complete: `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`.
   * `json_core_ok`, `glb_core_ok`, `auto_core_ok` (`T6Parse`): for any input
     bytes below 4 GiB the parse terminates without UB. Among the blocks of the
@@ -1217,6 +1241,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | **done**: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. `tg3json__parse_impl` and the public wrappers are verified in the same sense (`parse_impl_call`, `parse_n_opts_correct`, `parse_n_correct`, `parse_correct`). Valid input is accepted unless the depth limit or a resource limit is reached (`DocPost.accept`) |
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | without file, stream and original-JSON callbacks: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
 | T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5; `tg3_parse_file` is not covered |
+| -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`); `vsnprintf` is outside |
 | T7 | serializer | `parse (write m) ≈ m` | optional |
 
 ## Layout
@@ -1239,7 +1264,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | `GlTF/Arena.lean` | arena specification (`Arena.init`, `newBlock`, `alloc`, `allocMany`) |
 | `GlTF/DataUri.lean` | `tg3__decode_data_uri` specification over the arena (`DataUri.decode`, `mimeOut`) |
 | `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
-| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`) |
+| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`), error stack (`ErrPool`, `ErrOps`, `ErrStack`) |
 | `CDiff.lean`, `tools/cdiff*.{py,c}` | three-way differential testing driver |
 
 ## What is trusted
@@ -1263,10 +1288,15 @@ the trusted base is:
 * **the target**: proofs assume an LP64, little-endian ABI (x86-64,
   AArch64, RISC-V 64 in practice) — the layout the probe measured;
 * **the C compiler**: there is no link to compiled machine code;
-* **the diagnostic sink**: `tg3__error_push` / `tg3__error_pushf` are
-  translated as `Stmt.sink` (arguments evaluated, no modelled effect). Their
-  C bodies (formatting, message pool, error-stack growth) and the message
-  text are outside the proof;
+* **the diagnostic sink**: inside the parser proofs, `tg3__error_push` /
+  `tg3__error_pushf` are `Stmt.sink` (arguments evaluated, no modelled
+  effect). The functions behind them are verified separately (`ErrPool`,
+  `ErrOps`, `ErrStack`): `Mv` shows that they change nothing the parser reads.
+  That the two fit together is an argument, not a theorem: a real push also
+  takes memory from the allocator, so in the parser proofs the allocator state
+  does not move at a push. `vsnprintf`, the wrappers that call it, and
+  `tg3__sys_alloc` / `tg3__sys_free` (`TINYGLTF3_MALLOC` / `TINYGLTF3_FREE`, as
+  `Stmt.alloc` / `Stmt.freeAny`) are trusted;
 * **the user allocator**: the arena's callbacks `alloc.alloc` / `alloc.free`
   are modelled by `Stmt.alloc` (fresh ids from the allocator metadata
   block, failure once its byte budget is spent) and `Stmt.free` (the block
@@ -1294,8 +1324,8 @@ allocation results, copied bytes, and free sizes checked by a counting
 allocator), plus the JSON lexer (`i64span`, and `jstr` for
 `tg3json__parse_string_raw`: decoded bytes, end position and leaks; on a
 reject the error position is compared between C and MiniC only, since the
-spec has none), the model builder (`mdl`, `mdlspec`) and the public parse
-functions (`entry`, `entryspec`).
+spec has none), the model builder (`mdl`, `mdlspec`), the public parse
+functions (`entry`, `entryspec`) and the error stack (`errs`).
 
 ## Spec ↔ C mapping
 

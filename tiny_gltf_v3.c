@@ -98,6 +98,15 @@ static double tg3__fabs(double v) {
     return v;
 }
 
+/* Let the compiler check format strings against their arguments. */
+#if defined(__MINGW32__)
+#define TG3__PRINTF_FORMAT(fmt_index, first_arg) __attribute__((format(gnu_printf, fmt_index, first_arg)))
+#elif defined(__GNUC__) || defined(__clang__)
+#define TG3__PRINTF_FORMAT(fmt_index, first_arg) __attribute__((format(printf, fmt_index, first_arg)))
+#else
+#define TG3__PRINTF_FORMAT(fmt_index, first_arg)
+#endif
+
 static int tg3__vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
 #ifndef TINYGLTF3_NO_STDLIB
     return vsnprintf(buf, size, fmt, ap);
@@ -312,13 +321,20 @@ static void tg3__arena_destroy(tg3_arena *arena) {
     arena->alloc.free(arena, sizeof(*arena), arena->alloc.user_data);
 }
 
+/* Allocation of the error stack's own memory: the formal model treats these two
+ * as allocator primitives. */
+static void *tg3__sys_alloc(size_t size) { return TINYGLTF3_MALLOC(size); }
+static void tg3__sys_free(void *ptr) { TINYGLTF3_FREE(ptr); }
+
 /* Message blocks owned by an error stack: every formatted message is copied
  * here, so it outlives both the parse and tg3_model_free(). Blocks are never
  * moved, so the pointers stored in tg3_error_entry::message stay valid
  * until tg3_error_stack_free(). */
 #define TG3__MSG_BLOCK_SIZE 4096u
 
-static const char tg3__msg_unavailable[] = "(error message unavailable)";
+/* Entries kept at most: the entry array stays below 4 GiB and its capacity
+ * never wraps. Later errors still set has_error and error_count. */
+#define TG3__MAX_ERROR_ENTRIES 67108864u
 
 typedef struct tg3__msg_block {
     struct tg3__msg_block *next;
@@ -330,15 +346,13 @@ typedef struct tg3__msg_block {
 /* Copy `len` bytes of `s` into the stack's message pool. Returns the stable
  * pointer, or NULL when the allocation fails. */
 static char *tg3__error_store_msg(tg3_error_stack *es, const char *s, size_t len) {
-    tg3__msg_block *b;
+    tg3__msg_block *b = (tg3__msg_block *)es->owned_messages;
     char *dst;
-    if (!es) return NULL;
-    b = (tg3__msg_block *)es->owned_messages;
     if (!b || b->cap - b->used < len + 1u) {
         size_t cap = TG3__MSG_BLOCK_SIZE;
         tg3__msg_block *nb;
         if (len + 1u > cap) cap = len + 1u;
-        nb = (tg3__msg_block *)TINYGLTF3_MALLOC(sizeof(tg3__msg_block) + cap);
+        nb = (tg3__msg_block *)tg3__sys_alloc(sizeof(tg3__msg_block) + cap);
         if (!nb) return NULL;
         nb->next = b;
         nb->used = 0;
@@ -346,59 +360,88 @@ static char *tg3__error_store_msg(tg3_error_stack *es, const char *s, size_t len
         es->owned_messages = nb;
         b = nb;
     }
-    dst = b->data + b->used;
+    dst = &b->data[b->used];
     if (len > 0) TINYGLTF3_MEMCPY(dst, s, len);
     dst[len] = '\0';
     b->used += len + 1u;
     return dst;
 }
 
-static void tg3__error_push(tg3_error_stack *es, tg3_severity sev,
-                            tg3_error_code code, const char *msg,
-                            const char *json_path, int64_t byte_offset) {
-    tg3_error_entry *entry;
-    tg3_error_entry *new_entries;
+/* Make room for one more entry; 0 if there is none. */
+static int32_t tg3__error_reserve(tg3_error_stack *es) {
     uint32_t new_cap;
+    tg3_error_entry *new_entries;
+    if (es->count < es->capacity) return 1;
+    if (es->capacity >= TG3__MAX_ERROR_ENTRIES) return 0;
+    new_cap = es->capacity ? es->capacity * 2u : 16u;
+    new_entries = (tg3_error_entry *)tg3__sys_alloc((size_t)new_cap * sizeof(tg3_error_entry));
+    if (!new_entries) return 0;
+    if (es->count > 0) TINYGLTF3_MEMCPY(new_entries, es->entries, (size_t)es->count * sizeof(tg3_error_entry));
+    tg3__sys_free(es->entries);
+    es->entries = new_entries;
+    es->capacity = new_cap;
+    return 1;
+}
+
+/* Verified core of tg3__error_push. The pointers are stored, not followed. */
+static void tg3__error_record(tg3_error_stack *es, tg3_severity sev,
+                              tg3_error_code code, const char *msg,
+                              const char *json_path, int64_t byte_offset) {
+    tg3_error_entry *entry;
+    int32_t ok;
     if (!es) return;
-    if (es->count >= es->capacity) {
-        new_cap = es->capacity ? es->capacity * 2u : 16u;
-        new_entries = (tg3_error_entry *)TINYGLTF3_REALLOC(es->entries, new_cap * sizeof(tg3_error_entry));
-        if (!new_entries) return;
-        es->entries = new_entries;
-        es->capacity = new_cap;
+    if (sev == TG3_SEVERITY_ERROR) {
+        es->has_error = 1;
+        es->error_count += 1u;
     }
-    entry = &es->entries[es->count++];
+    ok = tg3__error_reserve(es);
+    if (!ok) return;
+    entry = &es->entries[es->count];
     entry->severity = sev;
     entry->code = code;
     entry->message = msg;
     entry->json_path = json_path;
     entry->byte_offset = byte_offset;
-    if (sev == TG3_SEVERITY_ERROR) {
-        es->has_error = 1;
-        es->error_count += 1u;
-    }
+    es->count += 1u;
 }
 
+/* Verified core of tg3__error_pushf: record the message that a vsnprintf call
+ * with result `n` left in buf[0 .. size). */
+static void tg3__error_record_text(tg3_error_stack *es, tg3_severity sev,
+                                   tg3_error_code code, const char *json_path,
+                                   const char *buf, size_t size, int32_t n) {
+    size_t len = 0;
+    const char *msg;
+    if (!es) return;
+    if (n > 0) len = (size_t)n;
+    if (len >= size) len = size - 1u;
+    msg = tg3__error_store_msg(es, buf, len);
+    if (!msg) msg = "(error message unavailable)";
+    tg3__error_record(es, sev, code, msg, json_path, -1);
+}
+
+static void tg3__error_push(tg3_error_stack *es, tg3_severity sev,
+                            tg3_error_code code, const char *msg,
+                            const char *json_path, int64_t byte_offset) {
+    tg3__error_record(es, sev, code, msg, json_path, byte_offset);
+}
+
+TG3__PRINTF_FORMAT(6, 7)
 static void tg3__error_pushf(tg3_error_stack *es, tg3_arena *arena,
                              tg3_severity sev, tg3_error_code code,
                              const char *json_path, const char *fmt, ...) {
     char buf[1024];
     int n;
     va_list ap;
-    const char *msg;
+    /* The message goes to the error stack's own pool, never into the arena:
+     * diagnostics must not change the memory the model is built in (the formal
+     * model treats this function as having no effect on it). */
+    (void)arena;
     if (!es) return;
     va_start(ap, fmt);
     n = tg3__vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    if (n < 0) n = 0;
-    if ((size_t)n >= sizeof(buf)) n = (int)(sizeof(buf) - 1u);
-    /* Copy into the error stack's own message pool, never into the arena:
-     * diagnostics must not change the memory the model is built in (the formal
-     * model treats this function as having no effect on it). */
-    (void)arena;
-    msg = tg3__error_store_msg(es, buf, (size_t)n);
-    if (!msg) msg = tg3__msg_unavailable;
-    tg3__error_push(es, sev, code, msg, json_path, -1);
+    tg3__error_record_text(es, sev, code, json_path, buf, sizeof(buf), n);
 }
 
 TINYGLTF3_API int32_t tg3_errors_has_error(const tg3_error_stack *es) { return es ? es->has_error : 0; }
@@ -407,18 +450,21 @@ TINYGLTF3_API const tg3_error_entry *tg3_errors_get(const tg3_error_stack *es, u
     if (!es || index >= es->count) return NULL;
     return &es->entries[index];
 }
-TINYGLTF3_API void tg3_error_stack_init(tg3_error_stack *es) { if (es) TINYGLTF3_MEMSET(es, 0, sizeof(*es)); }
+TINYGLTF3_API void tg3_error_stack_init(tg3_error_stack *es) {
+    if (!es) return;
+    tg3__zero(es, sizeof(*es));
+}
 TINYGLTF3_API void tg3_error_stack_free(tg3_error_stack *es) {
     tg3__msg_block *b;
     if (!es) return;
     b = (tg3__msg_block *)es->owned_messages;
     while (b) {
         tg3__msg_block *next = b->next;
-        TINYGLTF3_FREE(b);
+        tg3__sys_free(b);
         b = next;
     }
-    TINYGLTF3_FREE(es->entries);
-    TINYGLTF3_MEMSET(es, 0, sizeof(*es));
+    tg3__sys_free(es->entries);
+    tg3__zero(es, sizeof(*es));
 }
 
 TINYGLTF3_API void tg3_parse_options_init(tg3_parse_options *options) {
