@@ -9,12 +9,14 @@
 
   Scope (anything else is rejected by the translator):
   * integer types of width 8/16/32/64, signed and unsigned; `double`
-    (as IEEE bit patterns, comparisons only); pointers to objects;
+    (as IEEE bit patterns: comparisons and
+    conversions from and to integers, no arithmetic); pointers to objects;
     structs/arrays through computed byte offsets (from clang's record layout)
   * locals whose address is never taken (they live in a register file)
   * `if`, `while`, `for` (desugared), `break`, `continue`, `return`,
     calls to other translated functions
-  * no `goto`, `switch`, varargs, function pointers, `malloc`, libc calls
+  * no `goto`, varargs (except the diagnostic sink), function pointers,
+    `malloc`, libc calls
 
   Undefined behaviour is explicit: every operation that is UB in ISO C11
   (signed overflow, division by zero, oversized shifts, out-of-bounds or
@@ -121,6 +123,10 @@ abbrev Mem := Nat → Option Block
 def Mem.upd (m : Mem) (b : Nat) (blk : Block) : Mem :=
   fun b' => if b' = b then some blk else m b'
 
+/-- Remove block `b` (it becomes dead). -/
+def Mem.erase (m : Mem) (b : Nat) : Mem :=
+  fun b' => if b' = b then none else m b'
+
 def decodeLE : List UInt8 → Nat
   | [] => 0
   | x :: xs => x.toNat + 256 * decodeLE xs
@@ -165,6 +171,16 @@ def load (m : Mem) (ty : Ty) (p : Val) : Res Val :=
     | .ptr => pure (ptrUnpack (decodeLE bs))
   | _ => .ub
 
+/-- `memcpy` on memory: UB unless both ranges are in bounds and disjoint. -/
+def memcpyMem (m : Mem) (pd ps : Val) (n : Nat) : Res Mem :=
+  match pd, ps with
+  | .ptr bd od, .ptr bs os =>
+    if bd = bs ∧ od < os + n ∧ os < od + n then .ub
+    else match readBytes m bs os n with
+      | .ok bytes => writeBytes m bd od bytes
+      | _ => .ub
+  | _, _ => .ub
+
 def store (m : Mem) (ty : Ty) (p v : Val) : Res Mem :=
   match p, ty, v with
   | .ptr b o, .int t, .int t' n => if t = t' then writeBytes m b o (encodeLE t.bytes n) else .ub
@@ -208,6 +224,15 @@ inductive Expr where
   | memcmp (p q n : Expr)
   /-- C `strlen(p)`: number of bytes before the first NUL. -/
   | strlen (p : Expr)
+  /-- Reinterpret the low 64 bits of a `u64` as an IEEE binary64. -/
+  | f64FromBits (a : Expr)
+  /-- Reinterpret an IEEE binary64 as its exact `u64` bit pattern. -/
+  | f64ToBits (a : Expr)
+  /-- Integer to `double` conversion (round to nearest, ties to even). -/
+  | f64OfInt (a : Expr)
+  /-- `double` to integer conversion: truncation toward zero, UB when the
+      truncated value is not representable (C11 6.3.1.4p1). -/
+  | f64ToInt (t : IntTy) (a : Expr)
   deriving Repr, Inhabited
 
 inductive Stmt where
@@ -217,6 +242,31 @@ inductive Stmt where
   | eval (e : Expr)
   /-- Statement-level call; may write memory; result optionally assigned. -/
   | call (dst : Option Nat) (f : Nat) (args : List Expr)
+  /-- Allocate `size` bytes through the abstract allocator model.
+      The allocator metadata block is a reserved block; absence of a valid
+      metadata block means allocation failure (null result). -/
+  | alloc (dst : Option Nat) (size : Expr)
+  /-- External diagnostic sink (`tg3__error_push`/`tg3__error_pushf`).
+      The arguments are evaluated (any UB in them is UB here), the call is
+      only allowed in a writable context, and it has no effect on the
+      modelled state: its real effect (an error-stack entry and a pooled
+      copy of the message) lives in memory disjoint from everything the
+      verified core reads, and the message text is outside the proof. -/
+  | sink (args : List Expr)
+  /-- Release a block through the allocator callback (`arena->alloc.free`).
+      `p` must be the start `(b, 0)` of a live block other than the
+      allocator metadata, and `size` must equal that block's length (the
+      size the callback receives).  Anything else is UB; afterwards the
+      block is gone, so any later access to it is UB. -/
+  | free (p : Expr) (size : Expr)
+  /-- Release a block through the allocator callback without a size argument
+      (`free(ptr)` semantics): `p` is null (no-op) or the start `(b, 0)` of a
+      live block other than the allocator metadata; afterwards the block is
+      gone. -/
+  | freeAny (p : Expr)
+  /-- C `memcpy(dst, src, n)`: both ranges in bounds, not overlapping
+      (overlap is UB in C), writable context. -/
+  | memcpy (dst src n : Expr)
   | seq (a b : Stmt)
   | ite (c : Expr) (a b : Stmt)
   /-- `loop body`: runs `body` until `break`/`return`; `continue` re-enters.
@@ -384,6 +434,46 @@ def evalUn (op : UnOp) (t : IntTy) (v : Val) : Res Val :=
   | .neg => do let a ← intOf t v; arith t (-(t.toInt a))
   | .bnot => do let a ← intOf t v; pure (.int t (t.modulus - 1 - a))
 
+/-- Binary64 bits of the double nearest to `n`, ties to even. Used for 64-bit
+    integers only, so the exponent never overflows. -/
+def f64OfNat (n : Nat) : Nat :=
+  if n = 0 then 0
+  else
+    let k := n.log2
+    if k ≤ 52 then (1023 + k) * 2 ^ 52 + (n * 2 ^ (52 - k) - 2 ^ 52)
+    else
+      let d := 2 ^ (k - 52)
+      let q := n / d
+      let r := n % d
+      -- a carry out of the 53-bit significand moves into the exponent field
+      let q' := if 2 * r > d ∨ (2 * r = d ∧ q % 2 = 1) then q + 1 else q
+      (1023 + k) * 2 ^ 52 + (q' - 2 ^ 52)
+
+def f64OfInt (z : Int) : Nat :=
+  if z < 0 then 2 ^ 63 + f64OfNat z.natAbs else f64OfNat z.natAbs
+
+/-- Truncation toward zero; `none` for infinities and NaN. -/
+def f64Trunc (bits : Nat) : Option Int :=
+  let e := bits / 2 ^ 52 % 2048
+  let m := bits % 2 ^ 52
+  if e = 2047 then none
+  else
+    let a : Nat := if e < 1023 then 0
+      else if e < 1075 then (2 ^ 52 + m) / 2 ^ (1075 - e)
+      else (2 ^ 52 + m) * 2 ^ (e - 1075)
+    some (if bits / 2 ^ 63 % 2 = 1 then -(a : Int) else a)
+
+def castToF64 : Val → Res Val
+  | .int t n => .ok (.f64 (f64OfInt (t.toInt n)))
+  | _ => .ub
+
+def castF64ToInt (t : IntTy) : Val → Res Val
+  | .f64 b =>
+    match f64Trunc b with
+    | some z => if t.inRange z then .ok (.int t (t.wrap z)) else .ub
+    | none => .ub
+  | _ => .ub
+
 def evalCast (t : IntTy) : Val → Res Val
   | .int t' n =>
     if t'.signed then .ok (.int t (t.wrap (t'.toInt n)))
@@ -402,12 +492,37 @@ def ptrAdd (m : Mem) (p : Val) (delta : Int) : Res Val :=
       if 0 ≤ o' ∧ o' ≤ blk.length then .ok (.ptr b o'.toNat) else .ub
   | _ => .ub
 
+/-- Relational comparison of two non-null pointers into the same block. -/
+def ptrRel (op : BinOp) (va vb : Val) : Res Val :=
+  match va, vb with
+  | .ptr ba oa, .ptr bb ob =>
+      if ba = bb then
+        match op with
+        | .lt => .ok (boolVal (decide (oa < ob)))
+        | .le => .ok (boolVal (decide (oa ≤ ob)))
+        | .gt => .ok (boolVal (decide (oa > ob)))
+        | .ge => .ok (boolVal (decide (oa ≥ ob)))
+        | _ => .ub
+      else .ub
+  | _, _ => .ub
+
+/-- Pointer difference `a - b` of two pointers into the same object, as a
+    `ptrdiff_t` (`long`). Offsets are bytes, so this is only the C value for
+    byte-sized pointees; the translator emits it only for those. -/
+def ptrDiff (va vb : Val) : Res Val :=
+  match va, vb with
+  | .ptr ba oa, .ptr bb ob =>
+      if ba = bb then .ok (.int IntTy.i64 (IntTy.i64.wrap ((oa : Int) - ob))) else .ub
+  | _, _ => .ub
+
 /-- Non-negative pointer offset (unsigned index, member offset). -/
 def evalBin (op : BinOp) (t : Option IntTy) (va vb : Val) : Res Val :=
   if isPtr va && isPtr vb then
     match op with
     | .eq => .ok (boolVal (ptrEq va vb))
     | .ne => .ok (boolVal (!ptrEq va vb))
+    | .lt | .le | .gt | .ge => ptrRel op va vb
+    | .sub => ptrDiff va vb
     | _ => .ub
   else evalBinInt op t va vb
 
@@ -462,6 +577,34 @@ def strlenAt (m : Mem) (p : Val) : Res Val :=
       | some e => .ok (.int IntTy.u64 (e - o))
       | none => .ub
   | _ => .ub
+
+/-- Reserved block storing allocator metadata: next block id and remaining
+    byte budget, each as an 8-byte little-endian value. -/
+def allocMetaBlockId : Nat := 4294967295
+
+def readAllocMeta (m : Mem) : Option (Nat × Nat) :=
+  match m allocMetaBlockId with
+  | some blk =>
+      if 16 ≤ blk.length then
+        some (decodeLE (blk.take 8), decodeLE ((blk.drop 8).take 8))
+      else none
+  | none => none
+
+def writeAllocMeta (m : Mem) (next rem : Nat) : Mem :=
+  m.upd allocMetaBlockId (encodeLE 8 next ++ encodeLE 8 rem)
+
+/-- Deterministic constrained allocation step.  Failure (or an absent/invalid
+    metadata block) returns `(none, m)` unchanged. -/
+def allocStep (m : Mem) (size : Nat) : Res (Option Nat × Mem) :=
+  match readAllocMeta m with
+  | none => .ok (none, m)
+  | some (next, rem) =>
+      if size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨ (m next).isSome then
+        .ok (none, m)
+      else
+        let m1 := (writeAllocMeta m (next + 1) (rem - size)).upd next
+          (List.replicate size 0)
+        .ok (some next, m1)
 
 mutual
 def evalExpr (p : Prog) : Nat → State → Expr → Res Val
@@ -524,6 +667,22 @@ def evalExpr (p : Prog) : Nat → State → Expr → Res Val
     | .strlen pa => do
       let va ← evalExpr p fuel s pa
       strlenAt s.mem va
+    | .f64FromBits a => do
+      let va ← evalExpr p fuel s a
+      match va with
+      | .int t n => if t = IntTy.u64 then .ok (.f64 (n % 2 ^ 64)) else .ub
+      | _ => .ub
+    | .f64ToBits a => do
+      let va ← evalExpr p fuel s a
+      match va with
+      | .f64 n => .ok (.int .u64 n)
+      | _ => .ub
+    | .f64OfInt a => do
+      let va ← evalExpr p fuel s a
+      castToF64 va
+    | .f64ToInt t a => do
+      let va ← evalExpr p fuel s a
+      castF64ToInt t va
     | .call f args => do
       let vs ← evalArgs p fuel s args
       match p f with
@@ -575,6 +734,56 @@ def execStmt (p : Prog) : Nat → State → Stmt → Res (Outcome × State)
           | .normal, none => pure (.normal, s2)
           | _, _ => .ub
         else .ub
+    | .alloc dst e => do
+      let v ← evalExpr p fuel s e
+      match v with
+      | .int _ n => do
+        let (oid, m') ← allocStep s.mem n
+        let pv : Val := match oid with
+          | some id => .ptr id 0
+          | none => .null
+        let s2 : State := { s with mem := m' }
+        match dst with
+        | some d => pure (.normal, { s2 with locals := s2.locals.upd d pv })
+        | none => pure (.normal, s2)
+      | _ => .ub
+    | .sink args => do
+      let _ ← evalArgs p fuel s args
+      guard (!s.ro)
+      pure (.normal, s)
+    | .memcpy de se ne => do
+      let dv ← evalExpr p fuel s de
+      let sv ← evalExpr p fuel s se
+      let nv ← evalExpr p fuel s ne
+      guard (!s.ro)
+      match nv with
+      | .int _ n => do
+        let m' ← memcpyMem s.mem dv sv n
+        pure (.normal, { s with mem := m' })
+      | _ => .ub
+    | .free pe se => do
+      let pv ← evalExpr p fuel s pe
+      let sv ← evalExpr p fuel s se
+      guard (!s.ro)
+      match pv, sv with
+      | .ptr b 0, .int _ n =>
+        if b = allocMetaBlockId then .ub
+        else match s.mem b with
+          | some blk => if blk.length = n then pure (.normal, { s with mem := s.mem.erase b })
+                        else .ub
+          | none => .ub
+      | _, _ => .ub
+    | .freeAny pe => do
+      let pv ← evalExpr p fuel s pe
+      guard (!s.ro)
+      match pv with
+      | .null => pure (.normal, s)
+      | .ptr b 0 =>
+        if b = allocMetaBlockId then .ub
+        else match s.mem b with
+          | some _ => pure (.normal, { s with mem := s.mem.erase b })
+          | none => .ub
+      | _ => .ub
     | .seq a b => do
       let (o, s1) ← execStmt p fuel s a
       match o with

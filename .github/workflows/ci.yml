@@ -86,7 +86,7 @@ jobs:
 
   # macOS ARM64 Apple Silicon
   macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-latest
     name: macOS ARM64 Apple Silicon (Clang)
     steps:
       - name: Checkout

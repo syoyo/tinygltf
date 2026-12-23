@@ -119,6 +119,50 @@ theorem EvArgs.cons {e es v vs} (h : EvE p s e v) (hs : EvArgs p s es vs) :
   exact ⟨max K1 K2 + 1, shift fun n hn => by
     simp only [evalArgs, h1 n (by omega), h2 n (by omega), Res.bind_eq, Res.bind_ok]; rfl⟩
 
+theorem EvE.memcmp {a b n va vb t k v} (ha : EvE p s a va) (hb : EvE p s b vb)
+    (hn : EvE p s n (.int t k)) (hm : memcmpAt s.mem va vb k = .ok v) :
+    EvE p s (.memcmp a b n) v := by
+  obtain ⟨K1, h1⟩ := ha
+  obtain ⟨K2, h2⟩ := hb
+  obtain ⟨K3, h3⟩ := hn
+  exact ⟨max (max K1 K2) K3 + 1, shift fun m hf => by
+    simp only [evalExpr, h1 m (by omega), h2 m (by omega), h3 m (by omega),
+      Res.bind_eq, Res.bind_ok]
+    exact hm⟩
+
+theorem EvE.strlen {a va v} (ha : EvE p s a va) (hs : strlenAt s.mem va = .ok v) :
+    EvE p s (.strlen a) v := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), Res.bind_eq, Res.bind_ok, hs]⟩
+
+theorem EvE.f64FromBits {a va n} (ha : EvE p s a va)
+    (hva : va = .int .u64 n) :
+    EvE p s (.f64FromBits a) (.f64 (n % 2 ^ 64)) := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), hva, Res.bind_eq, Res.bind_ok]
+    simp [IntTy.u64]⟩
+
+theorem EvE.f64ToBits {a va n} (ha : EvE p s a va)
+    (hva : va = .f64 n) :
+    EvE p s (.f64ToBits a) (.int .u64 n) := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), hva, Res.bind_eq, Res.bind_ok]⟩
+
+theorem EvE.f64OfInt {a va v} (ha : EvE p s a va) (hv : castToF64 va = .ok v) :
+    EvE p s (.f64OfInt a) v := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), Res.bind_eq, Res.bind_ok, hv]⟩
+
+theorem EvE.f64ToInt {t a va v} (ha : EvE p s a va) (hv : castF64ToInt t va = .ok v) :
+    EvE p s (.f64ToInt t a) v := by
+  obtain ⟨K1, h1⟩ := ha
+  exact ⟨K1 + 1, shift fun m hm => by
+    simp only [evalExpr, h1 m (by omega), Res.bind_eq, Res.bind_ok, hv]⟩
+
 theorem EvE.call {f args vs fn v s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
     (hlen : fn.params.length = vs.length)
     (hbody : ExS p ⟨frameLocals fn.params vs, s.mem, true⟩ fn.body (.ret (some v)) s') :
@@ -146,6 +190,49 @@ theorem ExS.store {ty a e pa v m'} (ha : EvE p s a pa) (he : EvE p s e v) (hro :
   exact ⟨max K1 K2 + 1, shift fun n hn => by
     simp only [execStmt, h1 n (by omega), h2 n (by omega), Res.bind_eq, Res.bind_ok, hro, hm,
       guard, Bool.not_false, ite_true]; rfl⟩
+
+/-- The diagnostic sink: arguments evaluate, writable context, no effect. -/
+theorem ExS.sink {args vs} (h : EvArgs p s args vs) (hro : s.ro = false) :
+    ExS p s (.sink args) .normal s := by
+  obtain ⟨K1, h1⟩ := h
+  exact ⟨K1 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n hn, Res.bind_eq, Res.bind_ok, hro, guard, Bool.not_false,
+      ite_true]; rfl⟩
+
+theorem ExS.memcpy {de se ne vd vs n m'} (hd : EvE p s de vd) (hs : EvE p s se vs)
+    (hn : EvE p s ne (.int t n)) (hro : s.ro = false) (hm : memcpyMem s.mem vd vs n = .ok m') :
+    ExS p s (.memcpy de se ne) .normal { s with mem := m' } := by
+  obtain ⟨K1, h1⟩ := hd
+  obtain ⟨K2, h2⟩ := hs
+  obtain ⟨K3, h3⟩ := hn
+  exact ⟨max (max K1 K2) K3 + 1, shift fun k hk => by
+    simp only [execStmt, h1 k (by omega), h2 k (by omega), h3 k (by omega), Res.bind_eq,
+      Res.bind_ok, hro]
+    simp [guard, hm, pure, bind, Res.bind]⟩
+
+theorem ExS.free {pe se b n blk} (hp : EvE p s pe (.ptr b 0)) (hs : EvE p s se (.int t n))
+    (hro : s.ro = false) (hmeta : b ≠ allocMetaBlockId) (hm : s.mem b = some blk)
+    (hl : blk.length = n) : ExS p s (.free pe se) .normal { s with mem := s.mem.erase b } := by
+  obtain ⟨K1, h1⟩ := hp
+  obtain ⟨K2, h2⟩ := hs
+  exact ⟨max K1 K2 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), h2 n (by omega), Res.bind_eq, Res.bind_ok, hro]
+    simp [guard, hmeta, hm, hl, pure, bind, Res.bind]⟩
+
+theorem ExS.freeAny {pe b blk} (hp : EvE p s pe (.ptr b 0))
+    (hro : s.ro = false) (hmeta : b ≠ allocMetaBlockId) (hm : s.mem b = some blk) :
+    ExS p s (.freeAny pe) .normal { s with mem := s.mem.erase b } := by
+  obtain ⟨K1, h1⟩ := hp
+  exact ⟨K1 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hro]
+    simp [guard, hmeta, hm, pure, bind, Res.bind]⟩
+
+theorem ExS.freeAny_null {pe} (hp : EvE p s pe .null) (hro : s.ro = false) :
+    ExS p s (.freeAny pe) .normal s := by
+  obtain ⟨K1, h1⟩ := hp
+  exact ⟨K1 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hro]
+    simp [guard, pure, bind, Res.bind]⟩
 
 theorem ExS.seq {a b s1 r s2} (ha : ExS p s a .normal s1) (hb : ExS p s1 b r s2) :
     ExS p s (.seq a b) r s2 := by
@@ -216,6 +303,18 @@ theorem ExS.call {f args vs fn o s'} (hargs : EvArgs p s args vs) (hf : p f = so
   exact ⟨max K1 K2 + 1, shift fun n hn => by
     simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hf, hlen, ite_true]
     rcases ho with rfl | rfl <;> simp only [h2 n (by omega), Res.bind_ok] <;> rfl⟩
+
+/-- Call whose result, if any, is discarded. -/
+theorem ExS.call_any {f args vs fn o s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
+    (hlen : fn.params.length = vs.length)
+    (hbody : ExS p ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body o s')
+    (ho : o = .normal ∨ ∃ v, o = .ret v) :
+    ExS p s (.call none f args) .normal { s with mem := s'.mem } := by
+  obtain ⟨K1, h1⟩ := hargs
+  obtain ⟨K2, h2⟩ := hbody
+  exact ⟨max K1 K2 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hf, hlen, ite_true]
+    rcases ho with rfl | ⟨v, rfl⟩ <;> simp only [h2 n (by omega), Res.bind_ok] <;> rfl⟩
 
 theorem ExS.call_dst {d f args vs fn v s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
     (hlen : fn.params.length = vs.length)

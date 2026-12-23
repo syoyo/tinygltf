@@ -18,6 +18,7 @@ INCLUDES  = -I../../..
 
 FUZZER    = fuzz_gltf_v3
 FUZZER_C  = fuzz_gltf_v3_c
+FUZZER_V  = fuzz_validate_c
 CORPUS    = corpus
 ARTIFACTS = artifacts
 
@@ -29,13 +30,24 @@ FUZZ_ENV  ?= LSAN_OPTIONS=detect_leaks=0
 
 .PHONY: all run run-cpp seed clean
 
-all: $(FUZZER) $(FUZZER_C)
+all: $(FUZZER) $(FUZZER_C) $(FUZZER_V)
 
 $(FUZZER): fuzz_gltf_v3.cc ../../../tiny_gltf_v3.h ../../../tiny_gltf_v3.c ../../../tinygltf_json_c.h
 	$(CXX) $(CXXFLAGS) $(SANITIZE) $(INCLUDES) -o $@ $<
 
 $(FUZZER_C): fuzz_gltf_v3_c.c ../../../tiny_gltf_v3.h ../../../tiny_gltf_v3.c ../../../tinygltf_json_c.h
 	$(CC) $(CCFLAGS) $(SANITIZE) $(INCLUDES) -o $@ $< ../../../tiny_gltf_v3.c
+
+$(FUZZER_V): fuzz_validate_c.c ../../../tiny_gltf_v3.h ../../../tiny_gltf_v3.c ../../../tinygltf_json_c.h
+	$(CC) $(CCFLAGS) $(SANITIZE) $(INCLUDES) -o $@ $<
+
+run-validate: $(FUZZER_V) | $(CORPUS) $(ARTIFACTS)
+	$(FUZZ_ENV) ./$(FUZZER_V) $(CORPUS) \
+		-artifact_prefix=$(ARTIFACTS)/ \
+		-max_len=$(MAX_LEN) \
+		-jobs=$(JOBS) \
+		-workers=$(JOBS) \
+		$(if $(filter-out 0,$(MAX_TIME)),-max_total_time=$(MAX_TIME))
 
 run: $(FUZZER_C) | $(CORPUS) $(ARTIFACTS)
 	$(FUZZ_ENV) ./$(FUZZER_C) $(CORPUS) \
@@ -79,5 +91,5 @@ $(ARTIFACTS):
 	mkdir -p $(ARTIFACTS)
 
 clean:
-	rm -f $(FUZZER) $(FUZZER_C)
+	rm -f $(FUZZER) $(FUZZER_C) $(FUZZER_V)
 	rm -rf $(CORPUS) $(ARTIFACTS)

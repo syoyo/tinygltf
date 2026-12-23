@@ -49,7 +49,14 @@ FUNCTIONS = [
     "tg3__b64_decoded_len",
     "tg3__b64_decode_into",
     "tg3_is_data_uri",
-    # T2: string comparison and spec masks
+    # T2: string comparison, spec masks and the index/range predicates
+    "tg3__idx_ok",
+    "tg3__opt_idx_ok",
+    "tg3__range_fits",
+    "tg3__ct_ok_for_accessor",
+    "tg3__ct_ok_for_sparse_index",
+    "tg3__indices_ok",
+    "tg3__ranges_ok",
     "tg3__str_eq",
     "tg3__str_eq_cstr",
     "tg3__unit_interval",
@@ -64,7 +71,220 @@ FUNCTIONS = [
     "tg3__spec_light_mask",
     "tg3__spec_animation_mask",
     "tg3__spec_model_mask",
+    # T3: data-URI parsing (rewritten with byte indices for MiniC)
+    "tg3__parse_data_uri",
+    # T2: range-validation helpers (split for modular refinement)
+    "tg3__buffer_ok",
+    "tg3__buffer_view_ok",
+    "tg3__accessor_bv_ok",
+    "tg3__accessor_span_ok",
+    "tg3__accessor_sparse_ok",
+    "tg3__sparse_count_ok",
+    "tg3__sparse_indices_ok",
+    "tg3__sparse_values_ok",
+    "tg3__accessor_ok",
+    # T3: base64 padding trim (split out of tg3__b64_decode)
+    "tg3__b64_trim_len",
+    # T2: pure validation verdicts
+    "tg3__spec_ok",
+    "tg3__validate_code",
+    # T3: allocation glue
+    "tg3__b64_decode",
+    "tg3__decode_data_uri",
+    # T4: JSON parser helpers
+    "tg3json__hex4",
+    "tg3json__skip_ws",
+    # T2: spec-rule reporting pass (diagnostics go to the `.sink`)
+    "tg3__spec_rule_msg",
+    "tg3__spec_report",
+    "tg3__validate_spec",
+    # T2: index reporting pass (verdicts from tg3__idx_ok / tg3__opt_idx_ok)
+    "tg3__idx_rep0",
+    "tg3__idx_rep1",
+    "tg3__idx_rep2",
+    "tg3__idx_rep3",
+    "tg3__idx_rep4",
+    "tg3__validate_indices",
+    "tg3__rep_range",
+    "tg3__validate_resources",
+    "tg3__validate_model",
+    # T3: the arena (user allocator callbacks are the `.alloc`/`.free` primitives)
+    "tg3__arena_init",
+    "tg3__arena_new_block",
+    "tg3__arena_alloc",
+    "tg3__arena_strdup",
+    "tg3__arena_destroy",
+    # T4: JSON lexer pieces
+    "tg3json__parse_int64_span",
+    "tg3json__set_error",
+    "tg3json__sbuf_reserve",
+    "tg3json__sbuf_append",
+    "tg3json__sbuf_put",
+    "tg3json__sbuf_utf8",
+    "tg3json__str_escape",
+    "tg3json__str_fail",
+    "tg3json__parse_string_raw",
+    # T4: exact decimal to binary64 conversion
+    "tg3json__bn_zero",
+    "tg3json__bn_norm",
+    "tg3json__bn_copy",
+    "tg3json__bn_mul_small",
+    "tg3json__bn_add_small",
+    "tg3json__bn_bitlen",
+    "tg3json__bn_cmp",
+    "tg3json__bn_shl",
+    "tg3json__bn_cmp_shl",
+    "tg3json__bn_sub_shl",
+    "tg3json__bn_bitlen_u64",
+    "tg3json__bn_bits",
+    "tg3json__bn_div_rem64",
+    "tg3json__bn_div_rem",
+    "tg3json__bn_round",
+    "tg3json__f64_scan",
+    "tg3json__f64_dec_exp",
+    "tg3json__f64_round",
+    "tg3json__parse_f64_c",
+    # T4: JSON tree/value parser and parse_float32
+    "tg3json__f64_to_f32_widen_bits",
+    "tg3json__init_value",
+    "tg3json__parser_alloc",
+    "tg3json__grow_cap",
+    "tg3json__grow_parser",
+    "tg3json__parse_number",
+    "tg3json__parse_array",
+    "tg3json__parse_object",
+    "tg3json__parse_value",
+    "tg3json_value_free",
+    "tg3json__parse_impl",
+    "tg3json_parse_n_opts",
+    "tg3json_parse_n",
+    "tg3json_parse",
+    # T5: JSON value queries and number narrowing
+    "tg3__isfinite",
+    "tg3__json_is_number",
+    "tg3__json_number_to_int32",
+    "tg3__json_number_to_uint64",
+    "tg3__json_number_to_double",
+    "tg3__json_is_object",
+    "tg3__json_is_array",
+    "tg3json_array_size",
+    "tg3json_array_get",
+    "tg3json_object_get_n",
+    "tg3json_object_get",
+    "tg3__json_get",
+    # T5: field parsers
+    "tg3__json_has",
+    "tg3__parse_int",
+    "tg3__parse_uint64",
+    "tg3__parse_double",
+    "tg3__parse_bool",
+    # T5: model strings and allocations
+    "tg3__ctx_out_of_memory",
+    "tg3__ctx_alloc",
+    "tg3__ctx_str",
+    "tg3__parse_string",
+    "tg3__array_count_ok",
+    "tg3__parse_number_array",
+    "tg3__parse_int_array",
+    "tg3__parse_number_to_fixed",
+    "tg3__parse_string_array",
+    # T5: object parsers
+    "tg3__zero",
+    "tg3__model_init",
+    "tg3json_object_size",
+    "tg3json_object_at",
+    "tg3__json_to_value",
+    "tg3__parse_extensions",
+    "tg3__parse_extras_and_extensions",
+    "tg3__init_texture_info",
+    "tg3__init_normal_texture_info",
+    "tg3__init_occlusion_texture_info",
+    "tg3__init_pbr",
+    "tg3__init_node",
+    "tg3_gltf_version_supported",
+    "tg3__parse_asset",
+    "tg3__parse_texture_info",
+    "tg3__parse_normal_texture_info",
+    "tg3__parse_occlusion_texture_info",
+    "tg3__accessor_type_from_string",
+    "tg3__parse_accessor_sparse",
+    "tg3__parse_accessor_type",
+    "tg3__parse_accessor",
+    "tg3__u64_fits_size",
+    "tg3__parse_buffer_bin",
+    "tg3__parse_buffer_data_uri",
+    "tg3__parse_buffer",
+    "tg3__parse_buffer_view",
+    "tg3__parse_image",
+    "tg3__parse_sampler",
+    "tg3__parse_texture",
+    "tg3__parse_material",
+    "tg3__parse_attributes",
+    "tg3__parse_targets",
+    "tg3__parse_primitive",
+    "tg3__parse_primitives",
+    "tg3__parse_mesh",
+    "tg3__parse_node",
+    "tg3__parse_skin",
+    "tg3__parse_animation_channel",
+    "tg3__parse_animation_sampler",
+    "tg3__parse_animation_channels",
+    "tg3__parse_animation_samplers",
+    "tg3__parse_animation",
+    "tg3__parse_camera",
+    "tg3__parse_scene",
+    "tg3__parse_light",
+    "tg3__parse_audio_source",
+    "tg3__parse_file",
+    "tg3__parse_audio_emitter",
+    "tg3__parse_files",
+    "tg3__parse_buffers",
+    "tg3__parse_buffer_views",
+    "tg3__parse_accessors",
+    "tg3__parse_meshes",
+    "tg3__parse_nodes",
+    "tg3__parse_materials",
+    "tg3__parse_textures",
+    "tg3__parse_samplers",
+    "tg3__parse_images",
+    "tg3__parse_skins",
+    "tg3__parse_animations",
+    "tg3__parse_cameras",
+    "tg3__parse_scenes",
+    "tg3__parse_lights",
+    "tg3__parse_audio_sources",
+    "tg3__parse_audio_emitters",
+    "tg3__parse_khr_extensions",
+    "tg3__parse_from_json",
+    # T6: the public parse functions without their stack objects
+    "tg3_parse_options_init",
+    "tg3__arena_create",
+    "tg3__json_parse_options_from_tg3",
+    "tg3__glb_frame_error",
+    "tg3__parse_ctx_init",
+    "tg3__parse_text",
+    "tg3__parse_json_core",
+    "tg3__parse_glb_core",
+    "tg3__parse_auto_core",
 ]
+
+# Functions outside the proof: the JSON writer, and code that runs user
+# callbacks. They get ids that are not in `Gen.prog`, and calling an unknown
+# function is UB in MiniC, so every theorem has to show that they are not
+# reached. Only plain statement-level calls to them are accepted.
+EXTERNAL = {"tg3__store_original_json": 1000000,
+            "tg3__parse_buffer_file": 1000001,
+            "tg3__stream_section": 1000002}
+
+# External diagnostic functions: statement-level calls become MiniC `.sink`
+# (arguments evaluated, no modelled effect). Anything else that is not
+# translated is still rejected.
+SINKS = ("tg3__error_push", "tg3__error_pushf")
+
+# The JSON lexer's allocator wrappers: MiniC `.alloc` / `.free` primitives
+# (their bodies are the trust boundary, like the arena's user callbacks).
+JSON_ALLOC = {"tg3json__mem_alloc": "alloc", "tg3json__mem_free": "free",
+              "tg3json__mem_free_any": "freeAny"}
 
 # String literals live in one read-only block at this index.
 LIT_BLOCK = 4096
@@ -185,6 +405,8 @@ def scalar_ty(t, node=None):
         return ".f64"
     if t.endswith("*"):
         return ".ptr"
+    if "(*)(" in t:
+        return ".ptr"  # function pointer: may be loaded and tested, never called
     w, s = int_ty(t, node)
     return f"(.int {lean_intty(w, s)})"
 
@@ -227,6 +449,11 @@ class FnTranslator:
             die(f"unsupported lvalue ref kind {ref['kind']}", n)
         if k == "MemberExpr":
             base = n["inner"][0]
+            if base["kind"] == "MemberExpr" and not base.get("name"):
+                # member of an anonymous struct/union: C11 6.7.2.1p13 makes it
+                # a member of the enclosing record, so measure it there
+                n = dict(base, name=n["name"], type=n["type"])
+                base = n["inner"][0]
             off = self.member_offset(n)
             if n["isArrow"]:
                 return ("mem", f"(.field {self.rvalue(base)} {off})", ctype(n))
@@ -252,6 +479,10 @@ class FnTranslator:
             if not bt.endswith("*"):
                 die("arrow on non-pointer", n)
             bt = strip_quals(bt[:-1])
+        elif bt.startswith("union"):
+            # Every member of a union starts at offset 0.  Anonymous union
+            # type spellings from clang cannot be named in offsetof probes.
+            return 0
         return self.ctx.layout.offsetof(bt, n["name"], n)
 
     # ---- rvalues -------------------------------------------------------
@@ -286,8 +517,22 @@ class FnTranslator:
             if ck == "IntegralCast":
                 w, s = int_ty(ctype(n), n)
                 return f"(.cast {lean_intty(w, s)} {self.rvalue(inner)})"
+            if ck == "IntegralToFloating":
+                if strip_quals(ctype(n)) != "double":
+                    die("integer conversion to a non-double type", n)
+                int_ty(ctype(inner), inner)  # reject anything but integers
+                return f"(.f64OfInt {self.rvalue(inner)})"
+            if ck == "FloatingToIntegral":
+                if strip_quals(ctype(inner)) != "double":
+                    die("conversion from a non-double type", n)
+                if strip_quals(ctype(n)) == "_Bool":
+                    die("conversion to _Bool", n)
+                w, s = int_ty(ctype(n), n)
+                return f"(.f64ToInt {lean_intty(w, s)} {self.rvalue(inner)})"
             if ck in ("NoOp", "BitCast"):
                 return self.rvalue(inner)
+            if ck == "NullToPointer":
+                return "(.const .null)"
             if ck == "ArrayToPointerDecay":
                 if inner["kind"] == "StringLiteral":
                     return self.string_literal(inner)
@@ -298,6 +543,15 @@ class FnTranslator:
             if ck == "FunctionToPointerDecay":
                 die("function pointer", n)
             die(f"unsupported cast {ck}", n)
+        if k == "UnaryExprOrTypeTraitExpr" and n.get("name") == "sizeof":
+            if "argType" in n:
+                tt = n["argType"].get("desugaredQualType", n["argType"].get("qualType"))
+            else:
+                tt = ctype(n["inner"][0])
+            sz = self.ctx.layout.sizeof(tt, n)
+            w, sgn = int_ty(ctype(n), n)
+            v = sz if isinstance(sz, str) else sz % (1 << w)
+            return f"(.const (.int {lean_intty(w, sgn)} {v}))"
         if k == "BinaryOperator":
             op = n["opcode"]
             a, b = n["inner"]
@@ -313,8 +567,17 @@ class FnTranslator:
             if op in ("<", "<=", ">", ">=", "==", "!="):
                 ot = strip_quals(ctype(a))
                 if is_ptr(ot):
-                    die("pointer comparison", n)
-                t = "none" if ot == "double" else f"(some {lean_intty(*int_ty(ot, n))})"
+                    t = "none"
+                else:
+                    t = "none" if ot == "double" else f"(some {lean_intty(*int_ty(ot, n))})"
+            elif op == "-" and is_ptr(strip_quals(ctype(a))) and is_ptr(strip_quals(ctype(b))):
+                # pointer difference: MiniC offsets are bytes, so only for
+                # byte-sized pointees
+                for side in (a, b):
+                    pt = strip_quals(strip_quals(ctype(side))[:-1].strip())
+                    if pt not in ("char", "unsigned char", "signed char", "uint8_t", "int8_t"):
+                        die(f"pointer difference on {pt} *", n)
+                t = "none"
             else:
                 rt = strip_quals(ctype(n))
                 if is_ptr(rt):
@@ -357,7 +620,44 @@ class FnTranslator:
         die(f"unsupported expression {k}", n)
 
     def string_literal(self, n):
-        data = n["value"].encode("utf-8")
+        """Emit a pointer to the literal's bytes in the literal block.
+
+        clang's `-ast-dump=json` spells `value` with the surrounding quotes
+        and escapes still present, so they must be stripped/decoded here:
+        otherwise every C string literal in MiniC would carry two extra '"'
+        bytes and every strcmp against it would be wrong."""
+        raw = n["value"]
+        if len(raw) < 2 or raw[0] != '"' or raw[-1] != '"':
+            die(f"unexpected string literal spelling {raw!r}", n)
+        body = raw[1:-1]
+        out = bytearray()
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch != "\\":
+                out.extend(ch.encode("utf-8"))
+                i += 1
+                continue
+            i += 1
+            if i >= len(body):
+                die(f"truncated escape in literal {raw!r}", n)
+            esc = body[i]
+            simple = {"n": 10, "t": 9, "r": 13, "0": 0, "\\": 92, '"': 34, "'": 39,
+                      "a": 7, "b": 8, "f": 12, "v": 11, "?": 63}
+            if esc in simple:
+                out.append(simple[esc])
+                i += 1
+            elif esc == "x":
+                j = i + 1
+                while j < len(body) and body[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                if j == i + 1:
+                    die(f"bad \\x escape in literal {raw!r}", n)
+                out.append(int(body[i + 1:j], 16) & 0xFF)
+                i = j
+            else:
+                die(f"unsupported escape \\{esc} in literal {raw!r}", n)
+        data = bytes(out)
         off = self.ctx.literal(data)
         return f"(.const (.ptr {LIT_BLOCK} {off}))"
 
@@ -378,7 +678,73 @@ class FnTranslator:
             if len(args) != 1:
                 die("strlen arity", n)
             return f"(.strlen {args[0]})"
+        if name == "tg3json__double_from_bits":
+            if len(args) != 1:
+                die("double_from_bits arity", n)
+            return f"(.f64FromBits {args[0]})"
+        if name == "tg3json__double_bits":
+            if len(args) != 1:
+                die("double_bits arity", n)
+            return f"(.f64ToBits {args[0]})"
         return None
+
+    def alloc_callback(self, n):
+        """`X->alloc.alloc(size, ud)` / `X->alloc.free(ptr, size, ud)` on a
+        `tg3_arena *X`: the user allocator callbacks, modelled by the MiniC
+        allocator primitives (`.alloc` / `.free`).  `user_data` is only
+        passed through to the callback, so it is not evaluated.  Returns
+        (kind, args) or None."""
+        callee = n["inner"][0]
+        while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+            callee = callee["inner"][0]
+        if callee["kind"] == "DeclRefExpr":
+            # the JSON lexer's allocator boundary (tinygltf_json_c.h)
+            name = callee["referencedDecl"].get("name")
+            if name not in JSON_ALLOC:
+                return None
+            args = [self.rvalue(x) for x in n["inner"][1:]]
+            kind = JSON_ALLOC[name]
+            want = 1 if kind in ("alloc", "freeAny") else 2
+            if len(args) != want:
+                die(f"{name} arity", n)
+            return kind, args
+        if callee["kind"] != "MemberExpr" or callee.get("name") not in ("alloc", "free"):
+            return None
+        base = callee["inner"][0]
+        while base["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+            base = base["inner"][0]
+        if (base["kind"] == "DeclRefExpr" and callee.get("isArrow")
+                and strip_quals(ctype(base)) == "tg3_allocator*"):
+            # `alloc->alloc(size, ud)`: the same callbacks, before they are
+            # copied into the arena that is being allocated
+            pass
+        elif base["kind"] != "MemberExpr" or base.get("name") != "alloc" or not base.get("isArrow"):
+            die("call through a function pointer other than arena->alloc", n)
+        elif "tg3_arena" not in ctype(base["inner"][0]):
+            die("allocator callback on a non-arena object", n)
+        args = [self.rvalue(x) for x in n["inner"][1:]]
+        kind = callee["name"]
+        if kind == "alloc" and len(args) != 2:
+            die("alloc callback arity", n)
+        if kind == "free" and len(args) != 3:
+            die("free callback arity", n)
+        return kind, args[:-1]
+
+    def sink_call(self, n):
+        callee = n["inner"][0]
+        while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+            callee = callee["inner"][0]
+        if callee["kind"] != "DeclRefExpr":
+            return None
+        if callee["referencedDecl"].get("name") in ("memcpy", "__builtin_memcpy", "tg3__memcpy"):
+            args = [self.rvalue(x) for x in n["inner"][1:]]
+            if len(args) != 3:
+                die("memcpy arity", n)
+            return f"(.memcpy {args[0]} {args[1]} {args[2]})"
+        if callee["referencedDecl"].get("name") not in SINKS:
+            return None
+        args = [self.rvalue(x) for x in n["inner"][1:]]
+        return f"(.sink [{', '.join(args)}])"
 
     def call_parts(self, n):
         callee = n["inner"][0]
@@ -387,6 +753,8 @@ class FnTranslator:
         if callee["kind"] != "DeclRefExpr" or callee["referencedDecl"]["kind"] != "FunctionDecl":
             die("indirect call", n)
         name = callee["referencedDecl"]["name"]
+        if name in EXTERNAL:
+            return EXTERNAL[name], [self.rvalue(x) for x in n["inner"][1:]]
         if name not in self.fids:
             die(f"call to untranslated function {name}", n)
         return self.fids[name], [self.rvalue(x) for x in n["inner"][1:]]
@@ -430,6 +798,16 @@ class FnTranslator:
             a = self.stmt(inner[1])
             b = self.stmt(inner[2]) if n.get("hasElse") else ".skip"
             return f"(.ite {c} {a} {b})"
+        if k == "DoStmt":
+            # only the macro idiom `do { ... } while (0)`: one pass over the body
+            body, cond = n["inner"]
+            while cond["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+                cond = cond["inner"][0]
+            if cond["kind"] != "IntegerLiteral" or int(cond["value"]) != 0:
+                die("do-while loop other than do { ... } while (0)", n)
+            if exits_enclosing(body):
+                die("break/continue inside do { ... } while (0)", n)
+            return self.stmt(body)
         if k == "WhileStmt":
             c, body = n["inner"]
             return self.hoist(f"(.loop (.ite {self.rvalue(c)} {self.stmt(body)} .brk) .skip)")
@@ -448,8 +826,30 @@ class FnTranslator:
             r = rhs
             while r["kind"] == "ParenExpr" or (r["kind"] == "ImplicitCastExpr" and r["castKind"] == "NoOp"):
                 r = r["inner"][0]
-            if r["kind"] == "CallExpr" and lv[0] == "var" and ctype(r) == ctype(lhs):
-                fid, args = self.call_parts(r)
+            rr = r
+            while rr["kind"] in ("ParenExpr", "ImplicitCastExpr", "CStyleCastExpr"):
+                rr = rr["inner"][0]
+            if rr["kind"] == "CallExpr" and lv[0] == "var":
+                callee = rr["inner"][0]
+                while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+                    callee = callee["inner"][0]
+                cname = (callee["referencedDecl"].get("name")
+                         if callee["kind"] == "DeclRefExpr" else None)
+                cb = self.alloc_callback(rr)
+                if cb is not None:
+                    if cb[0] != "alloc":
+                        die("free callback has no result", rr)
+                    return f"(.alloc (some {lv[1]}) {cb[1][0]})"
+            if r["kind"] == "CallExpr":
+                bc = self.builtin_call(r)
+                if bc is not None:
+                    return self.assign(lv, bc, n)
+            if lv[0] == "var" and rr["kind"] == "CallExpr" and (
+                    (r is rr and ctype(r) == ctype(lhs))
+                    or (is_ptr(ctype(rr)) and is_ptr(ctype(lhs)))):
+                # pointer-to-pointer casts are no-ops on MiniC pointers, so
+                # `p = (T *)f(...)` is still a statement-level call
+                fid, args = self.call_parts(rr)
                 return f"(.call (some {lv[1]}) {fid} [{', '.join(args)}])"
             return self.assign(lv, self.rvalue(rhs), n)
         if k == "CompoundAssignOperator":
@@ -465,6 +865,13 @@ class FnTranslator:
             val = f"(.cast {lean_intty(*lt)} (.bin .{op} (some {lean_intty(*ct)}) (.cast {lean_intty(*ct)} {cur}) {rhs_c}))"
             return self.assign(lv, val, n)
         if k == "UnaryOperator" and n["opcode"] in ("++", "--"):
+            nt = strip_quals(ctype(n))
+            if is_ptr(nt):
+                if n["opcode"] != "++":
+                    die("pointer decrement", n)
+                lv = self.lvalue(n["inner"][0])
+                cur = f"(.var {lv[1]})" if lv[0] == "var" else f"(.load .ptr {lv[1]})"
+                return self.assign(lv, f"(.field {cur} 1)", n)
             lv = self.lvalue(n["inner"][0])
             w, s = int_ty(ctype(n), n)
             # integer promotion: types narrower than int are promoted to int
@@ -475,10 +882,30 @@ class FnTranslator:
                    f"(.cast {lean_intty(pw, ps)} {cur}) (.const (.int {lean_intty(pw, ps)} 1))))")
             return self.assign(lv, val, n)
         if k == "CallExpr":
+            sink = self.sink_call(n)
+            if sink is not None:
+                return sink
+            cb = self.alloc_callback(n)
+            if cb is not None:
+                if cb[0] == "free":
+                    return f"(.free {cb[1][0]} {cb[1][1]})"
+                if cb[0] == "freeAny":
+                    return f"(.freeAny {cb[1][0]})"
+                die("alloc callback result discarded", n)
             fid, args = self.call_parts(n)
             return f"(.call none {fid} [{', '.join(args)}])"
         if k in ("CStyleCastExpr",) and n["castKind"] == "ToVoid":
-            return ".skip"
+            inner = n["inner"][0]
+            while inner["kind"] in ("ParenExpr",):
+                inner = inner["inner"][0]
+            if inner["kind"] == "CallExpr":
+                return self.stmt(inner)
+            if inner["kind"] == "ImplicitCastExpr" and inner["castKind"] == "LValueToRValue":
+                inner = inner["inner"][0]
+            if (inner["kind"] == "DeclRefExpr"
+                    and inner["referencedDecl"]["kind"] == "ParmVarDecl"):
+                return ".skip"  # `(void)param;`: parameters are always initialised
+            die("(void) cast of a non-call expression", n)
         die(f"unsupported statement {k}", n)
 
     def hoist(self, term):
@@ -613,6 +1040,19 @@ class Layout:
         self.results = dict(zip(self.queries, (int(v) for v in vals)))
 
 
+def exits_enclosing(n):
+    """Does `n` contain a break/continue that binds to a statement around it?"""
+    if not isinstance(n, dict):
+        return False
+    k = n.get("kind")
+    if k in ("BreakStmt", "ContinueStmt"):
+        return True
+    if k in ("ForStmt", "WhileStmt", "DoStmt"):
+        return False
+    # a switch binds `break` but not `continue`; reject both to stay simple
+    return any(exits_enclosing(x) for x in n.get("inner", []))
+
+
 def load_ast():
     out = subprocess.check_output(
         [CLANG, "-Xclang", "-ast-dump=json", "-fsyntax-only", "-std=c11",
@@ -653,6 +1093,32 @@ def collect_records(ast):
     walk(ast)
 
 
+def check_expr_calls(out):
+    """Expression-level calls run read-only in MiniC (a write is UB there), so
+    a call to a function that writes, allocates or frees must be a statement
+    `f(...);` or `local = f(...);`. Reject anything else instead of emitting a
+    term that is always UB."""
+    texts = [" ".join([body] + [t for _, t in loops]) for _, _, body, _, loops in out]
+    write_op = re.compile(r"\(\.(?:store|alloc|free|freeAny|memcpy|sink)\b")
+    callee = re.compile(r"\(\.call (?:none |\(some \d+\) )?(\d+) \[")
+    expr_call = re.compile(r"\(\.call (\d+) \[")
+    writers = {i for i, t in enumerate(texts) if write_op.search(t)}
+    while True:
+        more = {i for i, t in enumerate(texts) if i not in writers
+                and any(int(c) in writers for c in callee.findall(t))}
+        if not more:
+            break
+        writers |= more
+    names = {i: o[0] for i, o in enumerate(out)}
+    names.update({i: name for name, i in EXTERNAL.items()})
+    writers |= set(EXTERNAL.values())
+    for i, t in enumerate(texts):
+        for c in expr_call.findall(t):
+            if int(c) in writers:
+                die(f"{out[i][0]}: call to {names[int(c)]}, which writes memory, "
+                    "inside an expression; assign its result to a local first")
+
+
 def generate():
     ast = load_ast()
     collect_records(ast)
@@ -677,6 +1143,7 @@ def generate():
             out.append((name, pids, body, tr.names, tr.loops))
         if layout.results is None:
             layout.probe()
+    check_expr_calls(out)
     lines = [
         "/-",
         "  GENERATED by formal/tools/c2lean.py from tiny_gltf_v3.c — DO NOT EDIT.",

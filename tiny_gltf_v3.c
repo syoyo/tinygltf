@@ -87,9 +87,7 @@ static void *tg3__memchr(const void *s, int c, size_t size) {
 }
 
 static int tg3__isfinite(double v) {
-    uint64_t bits = 0;
-    tg3__memcpy(&bits, &v, sizeof(bits));
-    return (bits & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
+    return (tg3json__double_bits(v) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
 
 static double tg3__fabs(double v) {
@@ -163,6 +161,14 @@ typedef struct tg3__parse_ctx {
     const uint8_t *bin_data;
     uint64_t bin_size;
     int32_t is_binary;
+    /* Set once an error is raised while building the model. Kept here, not read
+     * back from `errors`, so the result is the same without an error stack. */
+    int32_t has_error;
+    /* Set once a string or array of the model could not be allocated: the parse
+     * then returns TG3_ERR_OUT_OF_MEMORY instead of an incomplete model. */
+    int32_t out_of_memory;
+    /* Out-parameter of tg3__decode_data_uri while a buffer is parsed. */
+    size_t decoded_len;
 } tg3__parse_ctx;
 
 struct tg3_writer {
@@ -193,31 +199,44 @@ static void tg3__default_free(void *ptr, size_t size, void *ud) {
     TINYGLTF3_FREE(ptr);
 }
 
-static tg3_arena *tg3__arena_create(const tg3_memory_config *config) {
-    tg3_allocator alloc;
-    tg3_arena *arena;
-    if (config && config->allocator.alloc) {
-        alloc = config->allocator;
-    } else {
-        alloc.alloc = tg3__default_alloc;
-        alloc.realloc = tg3__default_realloc;
-        alloc.free = tg3__default_free;
-        alloc.user_data = NULL;
-    }
+/* Field initialisation of a freshly allocated arena (verified core: the
+ * allocator callbacks are set by tg3__arena_create). */
+static void tg3__arena_init(tg3_arena *arena, uint64_t memory_budget,
+                            uint64_t max_single_alloc, uint32_t block_size) {
+    arena->head = NULL;
+    arena->current = NULL;
+    arena->total_allocated = 0;
+    arena->block_size = block_size > 0 ? (size_t)block_size
+                                       : (size_t)TG3__ARENA_DEFAULT_BLOCK_SIZE;
+    arena->memory_budget = memory_budget > 0 ? (size_t)memory_budget
+                                             : (size_t)TINYGLTF3_MAX_MEMORY_BYTES;
+    arena->max_single_alloc = (size_t)max_single_alloc;
+}
 
-    arena = (tg3_arena *)alloc.alloc(sizeof(tg3_arena), alloc.user_data);
+/* The allocator callbacks of a parse: the user's, or malloc/realloc/free.
+ * Outside the verified core, which only calls through the result. */
+static void tg3__select_allocator(const tg3_parse_options *options, tg3_allocator *out) {
+    if (options && options->memory.allocator.alloc) {
+        *out = options->memory.allocator;
+    } else {
+        out->alloc = tg3__default_alloc;
+        out->realloc = tg3__default_realloc;
+        out->free = tg3__default_free;
+        out->user_data = NULL;
+    }
+}
+
+static void tg3__zero(void *p, size_t n);
+
+/* Verified core: allocates and initialises an arena. */
+static tg3_arena *tg3__arena_create(const tg3_memory_config *config, const tg3_allocator *alloc) {
+    tg3_arena *arena;
+    arena = (tg3_arena *)alloc->alloc(sizeof(tg3_arena), alloc->user_data);
     if (!arena) return NULL;
-    TINYGLTF3_MEMSET(arena, 0, sizeof(*arena));
-    arena->alloc = alloc;
-    arena->block_size = (config && config->arena_block_size > 0)
-                            ? (size_t)config->arena_block_size
-                            : (size_t)TG3__ARENA_DEFAULT_BLOCK_SIZE;
-    arena->memory_budget = (config && config->memory_budget > 0)
-                               ? (size_t)config->memory_budget
-                               : (size_t)TINYGLTF3_MAX_MEMORY_BYTES;
-    arena->max_single_alloc = (config && config->max_single_alloc > 0)
-                                  ? (size_t)config->max_single_alloc
-                                  : 0;
+    tg3__zero(arena, sizeof(*arena));
+    TINYGLTF3_MEMCPY(&arena->alloc, alloc, sizeof(*alloc));
+    tg3__arena_init(arena, config->memory_budget, config->max_single_alloc,
+                    config->arena_block_size);
     return arena;
 }
 
@@ -227,13 +246,21 @@ static tg3__arena_block *tg3__arena_new_block(tg3_arena *arena, size_t min_size)
     tg3__arena_block *block;
     if (cap < min_size) cap = min_size;
     if (arena->max_single_alloc && cap > arena->max_single_alloc) return NULL;
-    if (arena->total_allocated + sizeof(tg3__arena_block) + cap > arena->memory_budget) return NULL;
+    /* Budget check without wrapping: cap can be attacker-influenced (array
+     * counts), so every addition is done as a guarded subtraction. */
+    {
+        const size_t hdr = sizeof(tg3__arena_block);
+        if (arena->memory_budget < hdr) return NULL;
+        if (cap > arena->memory_budget - hdr) return NULL;
+        if (arena->total_allocated > arena->memory_budget - hdr - cap) return NULL;
+    }
+    if (sizeof(tg3__arena_block) > SIZE_MAX - cap) return NULL;
 
     raw = arena->alloc.alloc(sizeof(tg3__arena_block) + cap, arena->alloc.user_data);
     if (!raw) return NULL;
     block = (tg3__arena_block *)raw;
     block->next = NULL;
-    block->base = (uint8_t *)raw + sizeof(tg3__arena_block);
+    block->base = &((uint8_t *)raw)[sizeof(tg3__arena_block)];
     block->used = 0;
     block->capacity = cap;
     arena->total_allocated += sizeof(tg3__arena_block) + cap;
@@ -249,13 +276,14 @@ static void *tg3__arena_alloc(tg3_arena *arena, size_t size) {
     void *ptr;
     if (!arena || size == 0) return NULL;
     if (arena->max_single_alloc && size > arena->max_single_alloc) return NULL;
+    if (size > SIZE_MAX - (TG3__ARENA_ALIGNMENT - 1u)) return NULL;
     size = (size + (TG3__ARENA_ALIGNMENT - 1u)) & ~(size_t)(TG3__ARENA_ALIGNMENT - 1u);
     block = arena->current;
-    if (!block || (block->used + size > block->capacity)) {
+    if (!block || block->used > block->capacity || size > block->capacity - block->used) {
         block = tg3__arena_new_block(arena, size);
         if (!block) return NULL;
     }
-    ptr = block->base + block->used;
+    ptr = &block->base[block->used];
     block->used += size;
     return ptr;
 }
@@ -270,25 +298,59 @@ static char *tg3__arena_strdup(tg3_arena *arena, const char *s, size_t len) {
     return dst;
 }
 
-static tg3_str tg3__arena_str(tg3_arena *arena, const char *s, uint32_t len) {
-    tg3_str out;
-    out.data = tg3__arena_strdup(arena, s, len);
-    out.len = out.data ? len : 0;
-    return out;
-}
-
 static void tg3__arena_destroy(tg3_arena *arena) {
-    tg3_allocator alloc;
     tg3__arena_block *block;
+    tg3__arena_block *next;
     if (!arena) return;
-    alloc = arena->alloc;
     block = arena->head;
     while (block) {
-        tg3__arena_block *next = block->next;
-        alloc.free(block, sizeof(tg3__arena_block) + block->capacity, alloc.user_data);
+        next = block->next;
+        arena->alloc.free(block, sizeof(tg3__arena_block) + block->capacity,
+                          arena->alloc.user_data);
         block = next;
     }
-    alloc.free(arena, sizeof(*arena), alloc.user_data);
+    arena->alloc.free(arena, sizeof(*arena), arena->alloc.user_data);
+}
+
+/* Message blocks owned by an error stack: every formatted message is copied
+ * here, so it outlives both the parse and tg3_model_free(). Blocks are never
+ * moved, so the pointers stored in tg3_error_entry::message stay valid
+ * until tg3_error_stack_free(). */
+#define TG3__MSG_BLOCK_SIZE 4096u
+
+static const char tg3__msg_unavailable[] = "(error message unavailable)";
+
+typedef struct tg3__msg_block {
+    struct tg3__msg_block *next;
+    size_t                 used;
+    size_t                 cap;
+    char                   data[];
+} tg3__msg_block;
+
+/* Copy `len` bytes of `s` into the stack's message pool. Returns the stable
+ * pointer, or NULL when the allocation fails. */
+static char *tg3__error_store_msg(tg3_error_stack *es, const char *s, size_t len) {
+    tg3__msg_block *b;
+    char *dst;
+    if (!es) return NULL;
+    b = (tg3__msg_block *)es->owned_messages;
+    if (!b || b->cap - b->used < len + 1u) {
+        size_t cap = TG3__MSG_BLOCK_SIZE;
+        tg3__msg_block *nb;
+        if (len + 1u > cap) cap = len + 1u;
+        nb = (tg3__msg_block *)TINYGLTF3_MALLOC(sizeof(tg3__msg_block) + cap);
+        if (!nb) return NULL;
+        nb->next = b;
+        nb->used = 0;
+        nb->cap = cap;
+        es->owned_messages = nb;
+        b = nb;
+    }
+    dst = b->data + b->used;
+    if (len > 0) TINYGLTF3_MEMCPY(dst, s, len);
+    dst[len] = '\0';
+    b->used += len + 1u;
+    return dst;
 }
 
 static void tg3__error_push(tg3_error_stack *es, tg3_severity sev,
@@ -311,7 +373,10 @@ static void tg3__error_push(tg3_error_stack *es, tg3_severity sev,
     entry->message = msg;
     entry->json_path = json_path;
     entry->byte_offset = byte_offset;
-    if (sev == TG3_SEVERITY_ERROR) es->has_error = 1;
+    if (sev == TG3_SEVERITY_ERROR) {
+        es->has_error = 1;
+        es->error_count += 1u;
+    }
 }
 
 static void tg3__error_pushf(tg3_error_stack *es, tg3_arena *arena,
@@ -320,17 +385,19 @@ static void tg3__error_pushf(tg3_error_stack *es, tg3_arena *arena,
     char buf[1024];
     int n;
     va_list ap;
-    const char *msg = buf;
+    const char *msg;
     if (!es) return;
     va_start(ap, fmt);
     n = tg3__vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof(buf)) n = (int)(sizeof(buf) - 1u);
-    if (arena) {
-        char *dup = tg3__arena_strdup(arena, buf, (size_t)n);
-        if (dup) msg = dup;
-    }
+    /* Copy into the error stack's own message pool, never into the arena:
+     * diagnostics must not change the memory the model is built in (the formal
+     * model treats this function as having no effect on it). */
+    (void)arena;
+    msg = tg3__error_store_msg(es, buf, (size_t)n);
+    if (!msg) msg = tg3__msg_unavailable;
     tg3__error_push(es, sev, code, msg, json_path, -1);
 }
 
@@ -342,14 +409,21 @@ TINYGLTF3_API const tg3_error_entry *tg3_errors_get(const tg3_error_stack *es, u
 }
 TINYGLTF3_API void tg3_error_stack_init(tg3_error_stack *es) { if (es) TINYGLTF3_MEMSET(es, 0, sizeof(*es)); }
 TINYGLTF3_API void tg3_error_stack_free(tg3_error_stack *es) {
+    tg3__msg_block *b;
     if (!es) return;
+    b = (tg3__msg_block *)es->owned_messages;
+    while (b) {
+        tg3__msg_block *next = b->next;
+        TINYGLTF3_FREE(b);
+        b = next;
+    }
     TINYGLTF3_FREE(es->entries);
     TINYGLTF3_MEMSET(es, 0, sizeof(*es));
 }
 
 TINYGLTF3_API void tg3_parse_options_init(tg3_parse_options *options) {
     if (!options) return;
-    TINYGLTF3_MEMSET(options, 0, sizeof(*options));
+    tg3__zero(options, sizeof(*options));
     options->required_sections = TG3_REQUIRE_VERSION;
     options->strictness = TG3_PERMISSIVE;
     options->memory.memory_budget = TINYGLTF3_MAX_MEMORY_BYTES;
@@ -480,21 +554,30 @@ static size_t tg3__b64_decode_into(const char *input, size_t input_len,
     return j;
 }
 
+/* Length of `input` without trailing '=' padding (verified core). */
+static size_t tg3__b64_trim_len(const char *input, size_t input_len) {
+    size_t n = input_len;
+    while (n > 0u && input[n - 1u] == '=') n = n - 1u;
+    return n;
+}
+
 static uint8_t *tg3__b64_decode(const char *input, size_t input_len, size_t *out_len, tg3_arena *arena) {
     uint8_t *out;
     size_t decoded_len;
+    size_t decoded;
     if (input_len == 0) {
         *out_len = 0;
         return NULL;
     }
-    while (input_len > 0 && input[input_len - 1] == '=') --input_len;
+    input_len = tg3__b64_trim_len(input, input_len);
     decoded_len = tg3__b64_decoded_len(input_len);
     out = (uint8_t *)tg3__arena_alloc(arena, decoded_len + 1u);
     if (!out) {
         *out_len = 0;
         return NULL;
     }
-    *out_len = tg3__b64_decode_into(input, input_len, out, decoded_len);
+    decoded = tg3__b64_decode_into(input, input_len, out, decoded_len);
+    *out_len = decoded;
     return out;
 }
 
@@ -509,43 +592,54 @@ typedef struct tg3__data_uri_result {
 } tg3__data_uri_result;
 
 static int tg3__parse_data_uri(const char *uri, uint32_t uri_len, tg3__data_uri_result *result) {
-    const char *p;
-    const char *end;
-    const char *semi;
+    size_t p;
+    size_t end;
+    size_t semi;
     size_t mime_len;
+    size_t i;
     if (!uri || uri_len < 5u || TINYGLTF3_MEMCMP(uri, "data:", 5) != 0) return 0;
-    p = uri + 5;
-    end = uri + uri_len;
+    p = 5u;
+    end = (size_t)uri_len;
     semi = p;
-    while (semi < end && *semi != ';') ++semi;
+    while (semi < end && uri[semi] != ';') ++semi;
     if (semi >= end) return 0;
-    mime_len = (size_t)(semi - p);
-    if (mime_len >= sizeof(result->mime_type)) mime_len = sizeof(result->mime_type) - 1u;
-    TINYGLTF3_MEMCPY(result->mime_type, p, mime_len);
+    mime_len = semi - p;
+    if (mime_len >= 64u) mime_len = 63u;
+    for (i = 0; i < mime_len; ++i) result->mime_type[i] = uri[p + i];
     result->mime_type[mime_len] = '\0';
-    p = semi + 1;
-    if ((size_t)(end - p) < 7u || TINYGLTF3_MEMCMP(p, "base64,", 7) != 0) return 0;
-    p += 7;
-    result->data_start = p;
-    result->data_len = (size_t)(end - p);
+    p = semi + 1u;
+    if (end - p < 7u || TINYGLTF3_MEMCMP(&uri[p], "base64,", 7) != 0) return 0;
+    p += 7u;
+    result->data_start = &uri[p];
+    result->data_len = end - p;
     return 1;
 }
 
 static uint8_t *tg3__decode_data_uri(tg3_arena *arena, const char *uri, uint32_t uri_len,
                                      size_t *out_len, char *out_mime, size_t out_mime_cap) {
-    tg3__data_uri_result dr;
+    tg3__data_uri_result *dr;
     size_t mlen;
-    if (!tg3__parse_data_uri(uri, uri_len, &dr)) {
+    size_t i;
+    int parsed;
+    uint8_t *decoded;
+    dr = (tg3__data_uri_result *)tg3__arena_alloc(arena, sizeof(tg3__data_uri_result));
+    if (!dr) {
+        *out_len = 0;
+        return NULL;
+    }
+    parsed = tg3__parse_data_uri(uri, uri_len, dr);
+    if (!parsed) {
         *out_len = 0;
         return NULL;
     }
     if (out_mime && out_mime_cap > 0) {
-        mlen = TINYGLTF3_STRLEN(dr.mime_type);
+        mlen = TINYGLTF3_STRLEN(dr->mime_type);
         if (mlen >= out_mime_cap) mlen = out_mime_cap - 1u;
-        TINYGLTF3_MEMCPY(out_mime, dr.mime_type, mlen);
+        for (i = 0; i < mlen; ++i) out_mime[i] = dr->mime_type[i];
         out_mime[mlen] = '\0';
     }
-    return tg3__b64_decode(dr.data_start, dr.data_len, out_len, arena);
+    decoded = tg3__b64_decode(dr->data_start, dr->data_len, out_len, arena);
+    return decoded;
 }
 
 #if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
@@ -607,8 +701,16 @@ static void tg3__set_default_fs(tg3_fs_callbacks *fs) {
 }
 #endif
 
+/* Verified core: clears an object of the model. Compilers turn the loop back
+ * into a memset. */
+static void tg3__zero(void *p, size_t n) {
+    uint8_t *b = (uint8_t *)p;
+    size_t i;
+    for (i = 0; i < n; ++i) b[i] = 0;
+}
+
 static void tg3__model_init(tg3_model *model) {
-    TINYGLTF3_MEMSET(model, 0, sizeof(*model));
+    tg3__zero(model, sizeof(*model));
     model->default_scene = -1;
 }
 
@@ -641,7 +743,7 @@ static int tg3__json_number_to_uint64(const tg3json_value *v, uint64_t *out) {
     /* Doubles have a 53-bit mantissa, so 2^64 itself rounds up and would be UB
        on cast to uint64_t. Cap at the largest representable value strictly
        below 2^64 (== 2^64 - 2^11). */
-    const double max_safe_uint64_real = 18446744073709547520.0;
+    const double max_safe_uint64_real = 18446744073709549568.0;
     if (!tg3__json_is_number(v) || !out) return 0;
     if (v->type == TG3JSON_INT) {
         if (v->u.integer < 0) return 0;
@@ -668,18 +770,6 @@ static double tg3__json_number_to_double(const tg3json_value *v) {
 static int tg3__json_is_object(const tg3json_value *v) { return v && v->type == TG3JSON_OBJECT; }
 static int tg3__json_is_array(const tg3json_value *v) { return v && v->type == TG3JSON_ARRAY; }
 
-static int tg3__u64_add_overflow(uint64_t a, uint64_t b, uint64_t *out) {
-    if (a > UINT64_MAX - b) return 1;
-    *out = a + b;
-    return 0;
-}
-
-static int tg3__u64_mul_overflow(uint64_t a, uint64_t b, uint64_t *out) {
-    if (a != 0 && b > UINT64_MAX / a) return 1;
-    *out = a * b;
-    return 0;
-}
-
 static int tg3__u64_fits_size(uint64_t v) {
 #if SIZE_MAX < UINT64_MAX
     return v <= (uint64_t)SIZE_MAX;
@@ -697,13 +787,73 @@ static const tg3json_value *tg3__json_get(const tg3json_value *o, const char *ke
     return tg3json_object_get(o, key);
 }
 
+/* Report an error found while building the model, and record it in the context. */
+#define TG3__CTX_ERROR(ctx, code, msg, json_path) \
+    do { \
+        (ctx)->has_error = 1; \
+        tg3__error_push((ctx)->errors, TG3_SEVERITY_ERROR, (code), (msg), (json_path), -1); \
+    } while (0)
+#define TG3__CTX_ERRORF(ctx, code, json_path, ...) \
+    do { \
+        (ctx)->has_error = 1; \
+        tg3__error_pushf((ctx)->errors, (ctx)->arena, TG3_SEVERITY_ERROR, (code), \
+                         (json_path), __VA_ARGS__); \
+    } while (0)
+
+/* Array element counts are stored in uint32_t fields and multiplied by the
+ * element size before allocation: reject counts that cannot be represented or
+ * whose byte size would overflow size_t. */
+static int tg3__array_count_ok(tg3__parse_ctx *ctx, size_t count, size_t elem_size,
+                               const char *what) {
+    if (count > (size_t)UINT32_MAX || (elem_size > 0u && count > SIZE_MAX / elem_size)) {
+        TG3__CTX_ERRORF(ctx, TG3_ERR_OUT_OF_MEMORY,
+                        NULL, "'%s' array has too many elements", what);
+        return 0;
+    }
+    return 1;
+}
+
+/* Record that part of the model could not be allocated. Reported once: later
+ * allocations are likely to fail as well. */
+static void tg3__ctx_out_of_memory(tg3__parse_ctx *ctx, const char *json_path) {
+    if (ctx->out_of_memory) return;
+    ctx->out_of_memory = 1;
+    TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY, "Out of memory while building the model", json_path);
+}
+
+/* Arena allocation for model data; a failure is recorded in the context.
+ * NULL without a recorded failure means size == 0. */
+static void *tg3__ctx_alloc(tg3__parse_ctx *ctx, size_t size, const char *json_path) {
+    void *ptr;
+    if (size == 0) return NULL;
+    ptr = tg3__arena_alloc(ctx->arena, size);
+    if (!ptr) tg3__ctx_out_of_memory(ctx, json_path);
+    return ptr;
+}
+
+/* Store an arena copy of a string in *out (empty when s is NULL); a failure is
+ * recorded in the context and leaves *out empty. */
+static void tg3__ctx_str(tg3__parse_ctx *ctx, const char *s, uint32_t len, tg3_str *out) {
+    const char *dst;
+    out->data = NULL;
+    out->len = 0;
+    if (!s) return;
+    dst = tg3__arena_strdup(ctx->arena, s, len);
+    if (!dst) {
+        tg3__ctx_out_of_memory(ctx, NULL);
+        return;
+    }
+    out->data = dst;
+    out->len = len;
+}
+
 static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key,
                              tg3_str *out, int required, const char *parent) {
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         out->data = NULL;
@@ -711,33 +861,35 @@ static int tg3__parse_string(tg3__parse_ctx *ctx, const tg3json_value *o, const 
         return 1;
     }
     if (it->type != TG3JSON_STRING) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a string", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a string", key);
         return 0;
     }
-    *out = tg3__arena_str(ctx->arena, it->u.string.ptr, (uint32_t)it->u.string.len);
+    tg3__ctx_str(ctx, it->u.string.ptr, (uint32_t)it->u.string.len, out);
     return out->data != NULL || it->u.string.len == 0;
 }
 
 static int tg3__parse_int(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key,
                           int32_t *out, int required, const char *parent) {
     const tg3json_value *it = tg3__json_get(o, key);
+    int converted;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (!tg3__json_is_number(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a number", key);
         return 0;
     }
-    if (!tg3__json_number_to_int32(it, out)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a finite int32-valued number", key);
+    converted = tg3__json_number_to_int32(it, out);
+    if (!converted) {
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a finite int32-valued number", key);
         return 0;
     }
     return 1;
@@ -746,22 +898,24 @@ static int tg3__parse_int(tg3__parse_ctx *ctx, const tg3json_value *o, const cha
 static int tg3__parse_uint64(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key,
                              uint64_t *out, int required, const char *parent) {
     const tg3json_value *it = tg3__json_get(o, key);
+    int converted;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (!tg3__json_is_number(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a number", key);
         return 0;
     }
-    if (!tg3__json_number_to_uint64(it, out)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a finite uint64-valued number", key);
+    converted = tg3__json_number_to_uint64(it, out);
+    if (!converted) {
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a finite uint64-valued number", key);
         return 0;
     }
     return 1;
@@ -772,15 +926,15 @@ static int tg3__parse_double(tg3__parse_ctx *ctx, const tg3json_value *o, const 
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (!tg3__json_is_number(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a number", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a number", key);
         return 0;
     }
     *out = tg3__json_number_to_double(it);
@@ -792,15 +946,15 @@ static int tg3__parse_bool(tg3__parse_ctx *ctx, const tg3json_value *o, const ch
     const tg3json_value *it = tg3__json_get(o, key);
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         return 1;
     }
     if (it->type != TG3JSON_BOOL) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be a boolean", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be a boolean", key);
         return 0;
     }
     *out = it->u.boolean ? 1 : 0;
@@ -814,10 +968,11 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
     size_t count;
     size_t i;
     double *arr;
+    int ok;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         *out = NULL;
@@ -825,8 +980,8 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
         return 1;
     }
     if (!tg3__json_is_array(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be an array", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be an array", key);
         return 0;
     }
     count = tg3json_array_size(it);
@@ -835,14 +990,19 @@ static int tg3__parse_number_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
         *out_count = 0;
         return 1;
     }
-    arr = (double *)tg3__arena_alloc(ctx->arena, count * sizeof(double));
-    if (!arr) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                        "OOM allocating number array", parent, -1);
-        return 0;
-    }
+    ok = tg3__array_count_ok(ctx, count, sizeof(double), key);
+    if (!ok) return 0;
+    arr = (double *)tg3__ctx_alloc(ctx, count * sizeof(double), parent);
+    if (!arr) return 0;
     for (i = 0; i < count; ++i) {
-        arr[i] = tg3__json_number_to_double(tg3json_array_get(it, i));
+        const tg3json_value *item = tg3json_array_get(it, i);
+        if (!tg3__json_is_number(item)) {
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, parent,
+                            "Field '%s' element %u must be a number",
+                            key, (unsigned)i);
+            return 0;
+        }
+        arr[i] = tg3__json_number_to_double(item);
     }
     *out = arr;
     *out_count = (uint32_t)count;
@@ -856,10 +1016,11 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
     size_t count;
     size_t i;
     int32_t *arr;
+    int ok;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         *out = NULL;
@@ -867,8 +1028,8 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
         return 1;
     }
     if (!tg3__json_is_array(it)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH,
-                         parent, "Field '%s' must be an array", key);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        parent, "Field '%s' must be an array", key);
         return 0;
     }
     count = tg3json_array_size(it);
@@ -877,19 +1038,17 @@ static int tg3__parse_int_array(tg3__parse_ctx *ctx, const tg3json_value *o, con
         *out_count = 0;
         return 1;
     }
-    arr = (int32_t *)tg3__arena_alloc(ctx->arena, count * sizeof(int32_t));
-    if (!arr) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                        "OOM allocating int array", parent, -1);
-        return 0;
-    }
+    ok = tg3__array_count_ok(ctx, count, sizeof(int32_t), key);
+    if (!ok) return 0;
+    arr = (int32_t *)tg3__ctx_alloc(ctx, count * sizeof(int32_t), parent);
+    if (!arr) return 0;
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
-        if (!item || !tg3__json_number_to_int32(item, &arr[i])) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                             TG3_ERR_JSON_TYPE_MISMATCH, parent,
-                             "Field '%s' element %u must be a finite int32-valued number",
-                             key, (unsigned)i);
+        ok = tg3__json_number_to_int32(item, &arr[i]); /* 0 when item is NULL */
+        if (!ok) {
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, parent,
+                            "Field '%s' element %u must be a finite int32-valued number",
+                            key, (unsigned)i);
             return 0;
         }
     }
@@ -920,10 +1079,11 @@ static int tg3__parse_string_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
     size_t count;
     size_t i;
     tg3_str *arr;
+    int ok;
     if (!it) {
         if (required) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_MISSING_FIELD,
-                             parent, "Missing required field '%s'", key);
+            TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                            parent, "Missing required field '%s'", key);
             return 0;
         }
         *out = NULL;
@@ -937,7 +1097,9 @@ static int tg3__parse_string_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
         *out_count = 0;
         return 1;
     }
-    arr = (tg3_str *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_str));
+    ok = tg3__array_count_ok(ctx, count, sizeof(tg3_str), key);
+    if (!ok) return 0;
+    arr = (tg3_str *)tg3__ctx_alloc(ctx, count * sizeof(tg3_str), parent);
     if (!arr) return 0;
     for (i = 0; i < count; ++i) {
         const tg3json_value *item = tg3json_array_get(it, i);
@@ -946,135 +1108,128 @@ static int tg3__parse_string_array(tg3__parse_ctx *ctx, const tg3json_value *o, 
             arr[i].len = 0;
             continue;
         }
-        arr[i] = tg3__arena_str(ctx->arena, item->u.string.ptr, (uint32_t)item->u.string.len);
+        tg3__ctx_str(ctx, item->u.string.ptr, (uint32_t)item->u.string.len, &arr[i]);
     }
     *out = arr;
     *out_count = (uint32_t)count;
     return 1;
 }
 
-static tg3_value tg3__json_to_value(tg3__parse_ctx *ctx, const tg3json_value *j) {
-    tg3_value v;
+static void tg3__json_to_value(tg3__parse_ctx *ctx, const tg3json_value *j, tg3_value *out) {
+    size_t count;
     size_t i;
-    TINYGLTF3_MEMSET(&v, 0, sizeof(v));
-    if (!j) return v;
-    switch (j->type) {
-        case TG3JSON_NULL:
-            v.type = TG3_VALUE_NULL;
-            break;
-        case TG3JSON_BOOL:
-            v.type = TG3_VALUE_BOOL;
-            v.bool_val = j->u.boolean ? 1 : 0;
-            break;
-        case TG3JSON_INT:
-            v.type = TG3_VALUE_INT;
-            v.int_val = j->u.integer;
-            break;
-        case TG3JSON_REAL:
-            v.type = TG3_VALUE_REAL;
-            v.real_val = j->u.real;
-            break;
-        case TG3JSON_STRING:
-            v.type = TG3_VALUE_STRING;
-            v.string_val = tg3__arena_str(ctx->arena, j->u.string.ptr, (uint32_t)j->u.string.len);
-            break;
-        case TG3JSON_ARRAY:
-            v.type = TG3_VALUE_ARRAY;
-            if (j->u.array.count > 0) {
-                tg3_value *arr = (tg3_value *)tg3__arena_alloc(ctx->arena, j->u.array.count * sizeof(tg3_value));
-                if (arr) {
-                    for (i = 0; i < j->u.array.count; ++i) arr[i] = tg3__json_to_value(ctx, &j->u.array.items[i]);
-                    v.array_data = arr;
-                    v.array_count = (uint32_t)j->u.array.count;
-                }
-            }
-            break;
-        case TG3JSON_OBJECT:
-            v.type = TG3_VALUE_OBJECT;
-            if (j->u.object.count > 0) {
-                tg3_kv_pair *pairs = (tg3_kv_pair *)tg3__arena_alloc(ctx->arena, j->u.object.count * sizeof(tg3_kv_pair));
-                if (pairs) {
-                    for (i = 0; i < j->u.object.count; ++i) {
-                        pairs[i].key = tg3__arena_str(ctx->arena, j->u.object.items[i].key,
-                                                      (uint32_t)j->u.object.items[i].key_len);
-                        pairs[i].value = tg3__json_to_value(ctx, j->u.object.items[i].value);
-                    }
-                    v.object_data = pairs;
-                    v.object_count = (uint32_t)j->u.object.count;
-                }
-            }
-            break;
+    int ok;
+    tg3__zero(out, sizeof(*out)); /* TG3_VALUE_NULL */
+    if (!j) return;
+    if (j->type == TG3JSON_BOOL) {
+        out->type = TG3_VALUE_BOOL;
+        out->bool_val = j->u.boolean ? 1 : 0;
+    } else if (j->type == TG3JSON_INT) {
+        out->type = TG3_VALUE_INT;
+        out->int_val = j->u.integer;
+    } else if (j->type == TG3JSON_REAL) {
+        out->type = TG3_VALUE_REAL;
+        out->real_val = j->u.real;
+    } else if (j->type == TG3JSON_STRING) {
+        out->type = TG3_VALUE_STRING;
+        tg3__ctx_str(ctx, j->u.string.ptr, (uint32_t)j->u.string.len, &out->string_val);
+    } else if (j->type == TG3JSON_ARRAY) {
+        tg3_value *arr;
+        out->type = TG3_VALUE_ARRAY;
+        count = tg3json_array_size(j);
+        if (count == 0) return;
+        ok = tg3__array_count_ok(ctx, count, sizeof(tg3_value), "extras");
+        if (!ok) return;
+        arr = (tg3_value *)tg3__ctx_alloc(ctx, count * sizeof(tg3_value), "extras");
+        if (!arr) return;
+        for (i = 0; i < count; ++i) tg3__json_to_value(ctx, tg3json_array_get(j, i), &arr[i]);
+        out->array_data = arr;
+        out->array_count = (uint32_t)count;
+    } else if (j->type == TG3JSON_OBJECT) {
+        tg3_kv_pair *pairs;
+        out->type = TG3_VALUE_OBJECT;
+        count = tg3json_object_size(j);
+        if (count == 0) return;
+        ok = tg3__array_count_ok(ctx, count, sizeof(tg3_kv_pair), "extras");
+        if (!ok) return;
+        pairs = (tg3_kv_pair *)tg3__ctx_alloc(ctx, count * sizeof(tg3_kv_pair), "extras");
+        if (!pairs) return;
+        for (i = 0; i < count; ++i) {
+            const tg3json_object_entry *entry = tg3json_object_at(j, i);
+            tg3__ctx_str(ctx, entry->key, (uint32_t)entry->key_len, &pairs[i].key);
+            tg3__json_to_value(ctx, entry->value, &pairs[i].value);
+        }
+        out->object_data = pairs;
+        out->object_count = (uint32_t)count;
     }
-    return v;
+}
+
+/* Not verified (JSON writer): keeps the source text of an extras or extensions
+ * member. Only called with opts.store_original_json. */
+static void tg3__store_original_json(tg3__parse_ctx *ctx, const tg3json_value *v, tg3_str *out) {
+    size_t raw_len = 0;
+    char *raw = tg3json_stringify(v, &raw_len);
+    if (raw) {
+        tg3__ctx_str(ctx, raw, (uint32_t)raw_len, out);
+        TINYGLTF3_FREE(raw);
+    } else {
+        /* stringify only fails when it cannot allocate */
+        tg3__ctx_out_of_memory(ctx, NULL);
+    }
+}
+
+static void tg3__parse_extensions(tg3__parse_ctx *ctx, const tg3json_value *ext_it,
+                                  tg3_extras_ext *ee) {
+    size_t count = tg3json_object_size(ext_it);
+    size_t i;
+    tg3_extension *exts;
+    int ok;
+    if (count == 0) return;
+    ok = tg3__array_count_ok(ctx, count, sizeof(tg3_extension), "extensions");
+    if (!ok) return;
+    exts = (tg3_extension *)tg3__ctx_alloc(ctx, count * sizeof(tg3_extension), "extensions");
+    if (!exts) return;
+    for (i = 0; i < count; ++i) {
+        const tg3json_object_entry *entry = tg3json_object_at(ext_it, i);
+        tg3__zero(&exts[i], sizeof(exts[i])); /* value: TG3_VALUE_NULL */
+        tg3__ctx_str(ctx, entry->key, (uint32_t)entry->key_len, &exts[i].name);
+        if (!ctx->opts.skip_extras_values) tg3__json_to_value(ctx, entry->value, &exts[i].value);
+    }
+    ee->extensions = exts;
+    ee->extensions_count = (uint32_t)count;
 }
 
 static void tg3__parse_extras_and_extensions(tg3__parse_ctx *ctx, const tg3json_value *o,
                                              tg3_extras_ext *ee) {
-    const tg3json_value *extras_it;
-    const tg3json_value *ext_it;
-    TINYGLTF3_MEMSET(ee, 0, sizeof(*ee));
-    extras_it = tg3__json_get(o, "extras");
+    const tg3json_value *extras_it = tg3__json_get(o, "extras");
+    const tg3json_value *ext_it = tg3__json_get(o, "extensions");
+    const tg3json_value *idv = tg3__json_get(o, "id"); /* glTF 2.1 unique id */
+    tg3__zero(ee, sizeof(*ee));
     if (extras_it) {
         if (!ctx->opts.skip_extras_values) {
-            tg3_value *ev = (tg3_value *)tg3__arena_alloc(ctx->arena, sizeof(tg3_value));
+            tg3_value *ev;
+            ev = (tg3_value *)tg3__ctx_alloc(ctx, sizeof(tg3_value), "extras");
             if (ev) {
-                *ev = tg3__json_to_value(ctx, extras_it);
+                tg3__json_to_value(ctx, extras_it, ev);
                 ee->extras = ev;
             }
         }
-        if (ctx->opts.store_original_json) {
-            size_t raw_len = 0;
-            char *raw = tg3json_stringify(extras_it, &raw_len);
-            if (raw) {
-                ee->extras_json = tg3__arena_str(ctx->arena, raw, (uint32_t)raw_len);
-                TINYGLTF3_FREE(raw);
-            }
-        }
+        if (ctx->opts.store_original_json) tg3__store_original_json(ctx, extras_it, &ee->extras_json);
     }
-    ext_it = tg3__json_get(o, "extensions");
     if (tg3__json_is_object(ext_it)) {
-        size_t count = tg3json_object_size(ext_it);
-        size_t i;
-        if (count > 0) {
-            tg3_extension *exts = (tg3_extension *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_extension));
-            if (exts) {
-                for (i = 0; i < count; ++i) {
-                    const tg3json_object_entry *entry = tg3json_object_at(ext_it, i);
-                    TINYGLTF3_MEMSET(&exts[i], 0, sizeof(exts[i]));
-                    exts[i].name = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
-                    if (!ctx->opts.skip_extras_values) {
-                        exts[i].value = tg3__json_to_value(ctx, entry->value);
-                    } else {
-                        exts[i].value.type = TG3_VALUE_NULL;
-                    }
-                }
-                ee->extensions = exts;
-                ee->extensions_count = (uint32_t)count;
-            }
-        }
-        if (ctx->opts.store_original_json) {
-            size_t raw_len = 0;
-            char *raw = tg3json_stringify(ext_it, &raw_len);
-            if (raw) {
-                ee->extensions_json = tg3__arena_str(ctx->arena, raw, (uint32_t)raw_len);
-                TINYGLTF3_FREE(raw);
-            }
-        }
+        tg3__parse_extensions(ctx, ext_it, ee);
+        if (ctx->opts.store_original_json) tg3__store_original_json(ctx, ext_it, &ee->extensions_json);
     }
-    /* glTF 2.1 unique id */
-    {
-        const tg3json_value *idv = tg3__json_get(o, "id");
-        if (idv && idv->type == TG3JSON_STRING) {
-            ee->id = tg3__arena_str(ctx->arena, idv->u.string.ptr, (uint32_t)idv->u.string.len);
-        }
+    if (idv && idv->type == TG3JSON_STRING) {
+        tg3__ctx_str(ctx, idv->u.string.ptr, (uint32_t)idv->u.string.len, &ee->id);
     }
 }
 
-static void tg3__init_texture_info(tg3_texture_info *ti) { TINYGLTF3_MEMSET(ti, 0, sizeof(*ti)); ti->index = -1; }
-static void tg3__init_normal_texture_info(tg3_normal_texture_info *ti) { TINYGLTF3_MEMSET(ti, 0, sizeof(*ti)); ti->index = -1; ti->scale = 1.0; }
-static void tg3__init_occlusion_texture_info(tg3_occlusion_texture_info *ti) { TINYGLTF3_MEMSET(ti, 0, sizeof(*ti)); ti->index = -1; ti->strength = 1.0; }
+static void tg3__init_texture_info(tg3_texture_info *ti) { tg3__zero(ti, sizeof(*ti)); ti->index = -1; }
+static void tg3__init_normal_texture_info(tg3_normal_texture_info *ti) { tg3__zero(ti, sizeof(*ti)); ti->index = -1; ti->scale = 1.0; }
+static void tg3__init_occlusion_texture_info(tg3_occlusion_texture_info *ti) { tg3__zero(ti, sizeof(*ti)); ti->index = -1; ti->strength = 1.0; }
 static void tg3__init_pbr(tg3_pbr_metallic_roughness *pbr) {
-    TINYGLTF3_MEMSET(pbr, 0, sizeof(*pbr));
+    tg3__zero(pbr, sizeof(*pbr));
     pbr->base_color_factor[0] = 1.0; pbr->base_color_factor[1] = 1.0;
     pbr->base_color_factor[2] = 1.0; pbr->base_color_factor[3] = 1.0;
     pbr->metallic_factor = 1.0; pbr->roughness_factor = 1.0;
@@ -1082,14 +1237,14 @@ static void tg3__init_pbr(tg3_pbr_metallic_roughness *pbr) {
     tg3__init_texture_info(&pbr->metallic_roughness_texture);
 }
 static void tg3__init_node(tg3_node *n) {
-    TINYGLTF3_MEMSET(n, 0, sizeof(*n));
+    tg3__zero(n, sizeof(*n));
     n->camera = -1; n->skin = -1; n->mesh = -1; n->light = -1; n->emitter = -1;
     n->rotation[3] = 1.0; n->scale[0] = 1.0; n->scale[1] = 1.0; n->scale[2] = 1.0;
     n->matrix[0] = 1.0; n->matrix[5] = 1.0; n->matrix[10] = 1.0; n->matrix[15] = 1.0;
 }
 
 static int tg3__parse_asset(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_asset *asset) {
-    TINYGLTF3_MEMSET(asset, 0, sizeof(*asset));
+    tg3__zero(asset, sizeof(*asset));
     tg3__parse_string(ctx, o, "version", &asset->version, 0, "/asset");
     tg3__parse_string(ctx, o, "generator", &asset->generator, 0, "/asset");
     tg3__parse_string(ctx, o, "minVersion", &asset->min_version, 0, "/asset");
@@ -1098,8 +1253,7 @@ static int tg3__parse_asset(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_ass
     /* version validation */
     if (asset->version.data && asset->version.len > 0) {
         if (!tg3_gltf_version_supported(asset->version.data, asset->version.len)) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                            TG3_ERR_INVALID_VALUE, "/asset",
+            TG3__CTX_ERRORF(ctx, TG3_ERR_INVALID_VALUE, "/asset",
                             "Unsupported glTF version '%.*s' (expected 2.x)",
                             (int)asset->version.len, asset->version.data);
             return 0;
@@ -1160,7 +1314,7 @@ static int tg3__accessor_type_from_string(const char *s, size_t len) {
 static int tg3__parse_accessor_sparse(tg3__parse_ctx *ctx, const tg3json_value *o,
                                       tg3_accessor_sparse *sparse) {
     const tg3json_value *it = tg3__json_get(o, "sparse");
-    TINYGLTF3_MEMSET(sparse, 0, sizeof(*sparse));
+    tg3__zero(sparse, sizeof(*sparse));
     sparse->indices.buffer_view = -1;
     sparse->values.buffer_view = -1;
     if (!it) return 1;
@@ -1170,21 +1324,17 @@ static int tg3__parse_accessor_sparse(tg3__parse_ctx *ctx, const tg3json_value *
     {
         const tg3json_value *idx_it = tg3__json_get(it, "indices");
         if (tg3__json_is_object(idx_it)) {
-            uint64_t bo = 0;
             tg3__parse_int(ctx, idx_it, "bufferView", &sparse->indices.buffer_view, 1, "/sparse/indices");
             tg3__parse_int(ctx, idx_it, "componentType", &sparse->indices.component_type, 1, "/sparse/indices");
-            tg3__parse_uint64(ctx, idx_it, "byteOffset", &bo, 0, "/sparse/indices");
-            sparse->indices.byte_offset = bo;
+            tg3__parse_uint64(ctx, idx_it, "byteOffset", &sparse->indices.byte_offset, 0, "/sparse/indices");
             tg3__parse_extras_and_extensions(ctx, idx_it, &sparse->indices.ext);
         }
     }
     {
         const tg3json_value *val_it = tg3__json_get(it, "values");
         if (tg3__json_is_object(val_it)) {
-            uint64_t bo = 0;
             tg3__parse_int(ctx, val_it, "bufferView", &sparse->values.buffer_view, 1, "/sparse/values");
-            tg3__parse_uint64(ctx, val_it, "byteOffset", &bo, 0, "/sparse/values");
-            sparse->values.byte_offset = bo;
+            tg3__parse_uint64(ctx, val_it, "byteOffset", &sparse->values.byte_offset, 0, "/sparse/values");
             tg3__parse_extras_and_extensions(ctx, val_it, &sparse->values.ext);
         }
     }
@@ -1192,25 +1342,35 @@ static int tg3__parse_accessor_sparse(tg3__parse_ctx *ctx, const tg3json_value *
     return 1;
 }
 
+/* "type": compared in the JSON tree, so no copy is made. */
+static int tg3__parse_accessor_type(tg3__parse_ctx *ctx, const tg3json_value *o, int32_t *out) {
+    const tg3json_value *it = tg3__json_get(o, "type");
+    if (!it) {
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_MISSING_FIELD,
+                        "/accessor", "Missing required field '%s'", "type");
+        return 0;
+    }
+    if (it->type != TG3JSON_STRING) {
+        TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH,
+                        "/accessor", "Field '%s' must be a string", "type");
+        return 0;
+    }
+    if (it->u.string.ptr) *out = tg3__accessor_type_from_string(it->u.string.ptr, it->u.string.len);
+    return 1;
+}
+
 static int tg3__parse_accessor(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_accessor *acc) {
-    tg3_str type_str;
-    uint64_t bo = 0;
-    uint64_t cnt = 0;
-    TINYGLTF3_MEMSET(acc, 0, sizeof(*acc));
+    tg3__zero(acc, sizeof(*acc));
     acc->buffer_view = -1;
     acc->component_type = -1;
     acc->type = -1;
     tg3__parse_string(ctx, o, "name", &acc->name, 0, "/accessor");
     tg3__parse_int(ctx, o, "bufferView", &acc->buffer_view, 0, "/accessor");
-    tg3__parse_uint64(ctx, o, "byteOffset", &bo, 0, "/accessor");
-    acc->byte_offset = bo;
+    tg3__parse_uint64(ctx, o, "byteOffset", &acc->byte_offset, 0, "/accessor");
     tg3__parse_bool(ctx, o, "normalized", &acc->normalized, 0, "/accessor");
     tg3__parse_int(ctx, o, "componentType", &acc->component_type, 1, "/accessor");
-    tg3__parse_uint64(ctx, o, "count", &cnt, 1, "/accessor");
-    acc->count = cnt;
-    type_str.data = NULL; type_str.len = 0;
-    tg3__parse_string(ctx, o, "type", &type_str, 1, "/accessor");
-    if (type_str.data) acc->type = tg3__accessor_type_from_string(type_str.data, type_str.len);
+    tg3__parse_uint64(ctx, o, "count", &acc->count, 1, "/accessor");
+    tg3__parse_accessor_type(ctx, o, &acc->type);
     tg3__parse_number_array(ctx, o, "min", &acc->min_values, &acc->min_values_count, 0, "/accessor");
     tg3__parse_number_array(ctx, o, "max", &acc->max_values, &acc->max_values_count, 0, "/accessor");
     tg3__parse_accessor_sparse(ctx, o, &acc->sparse);
@@ -1249,15 +1409,10 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
     char path_buf[4096];
     uint32_t path_len = 0;
     int32_t ok;
-    if (!ctx->opts.fs.read_file) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_FS_NOT_AVAILABLE,
-                        "No filesystem callbacks available", NULL, -1);
-        return 0;
-    }
     if (!tg3__uri_is_safe(uri, uri_len)) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_VALUE,
-                        "External URI rejected (absolute path, '..' segment, or NUL byte)",
-                        NULL, -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_INVALID_VALUE,
+                       "External URI rejected (absolute path, '..' segment, or NUL byte)",
+                       NULL);
         return 0;
     }
     /* Saturating bounds check: path_buf is fixed-size; subtract instead of add
@@ -1277,8 +1432,8 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
     path_buf[path_len] = '\0';
     ok = ctx->opts.fs.read_file(out_data, out_size, path_buf, path_len, ctx->opts.fs.user_data);
     if (!ok) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, TG3_ERR_FILE_READ,
-                         NULL, "Failed to read file: %s", path_buf);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_FILE_READ,
+                        NULL, "Failed to read file: %s", path_buf);
         return 0;
     }
     if (ctx->opts.max_external_file_size > 0 &&
@@ -1286,11 +1441,10 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
         if (ctx->opts.fs.free_file) {
             ctx->opts.fs.free_file(*out_data, *out_size, ctx->opts.fs.user_data);
         }
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                         TG3_ERR_FILE_TOO_LARGE, NULL,
-                         "External file %s exceeds max_external_file_size (%llu > %llu)",
-                         path_buf, (unsigned long long)*out_size,
-                         (unsigned long long)ctx->opts.max_external_file_size);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_FILE_TOO_LARGE, NULL,
+                        "External file %s exceeds max_external_file_size (%llu > %llu)",
+                        path_buf, (unsigned long long)*out_size,
+                        (unsigned long long)ctx->opts.max_external_file_size);
         *out_data = NULL;
         *out_size = 0;
         return 0;
@@ -1298,78 +1452,112 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
     return 1;
 }
 
+/* Buffer 0 of a GLB file without a uri: its data is the BIN chunk. */
+static int tg3__parse_buffer_bin(tg3__parse_ctx *ctx, tg3_buffer *buf) {
+    uint64_t byte_length = buf->byte_length;
+    uint8_t *data;
+    if (!ctx->bin_data || ctx->bin_size < byte_length) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_BUFFER_SIZE_MISMATCH,
+                       "GLB BIN chunk missing or smaller than buffer.byteLength", NULL);
+        return 0;
+    }
+    if (ctx->opts.borrow_input_buffers) {
+        buf->data.data = ctx->bin_data;
+        buf->data.count = byte_length;
+        return 1;
+    }
+    if (!tg3__u64_fits_size(byte_length)) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "buffer.byteLength exceeds addressable size", NULL);
+        return 0;
+    }
+    data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)byte_length);
+    if (!data && byte_length > 0) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "OOM for buffer data", NULL);
+        return 0;
+    }
+    if (byte_length > 0) TINYGLTF3_MEMCPY(data, ctx->bin_data, (size_t)byte_length);
+    buf->data.data = data;
+    buf->data.count = byte_length;
+    return 1;
+}
+
+/* Buffer with a data URI. Decodes the string of the JSON tree (buf->uri is a
+ * copy of it), so the text is never in the arena block being written. */
+static int tg3__parse_buffer_data_uri(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_buffer *buf) {
+    const tg3json_value *uri_it = tg3__json_get(o, "uri");
+    uint8_t *decoded;
+    tg3__data_uri_result *parts;
+    int parsed;
+    ctx->decoded_len = 0;
+    decoded = tg3__decode_data_uri(ctx->arena, uri_it->u.string.ptr, buf->uri.len,
+                                   &ctx->decoded_len, NULL, 0);
+    if (!decoded && buf->byte_length > 0) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_DATA_URI_DECODE,
+                       "Failed to decode buffer data URI", NULL);
+        return 0;
+    }
+    if (!decoded) {
+        /* No bytes are declared, so an empty or malformed payload is fine. A
+         * payload that did not fit in the arena is not. */
+        parts = (tg3__data_uri_result *)tg3__ctx_alloc(ctx, sizeof(tg3__data_uri_result), NULL);
+        if (!parts) return 0;
+        parsed = tg3__parse_data_uri(uri_it->u.string.ptr, buf->uri.len, parts);
+        if (parsed && parts->data_len > 0) {
+            tg3__ctx_out_of_memory(ctx, NULL);
+            return 0;
+        }
+    }
+    buf->data.data = decoded;
+    buf->data.count = ctx->decoded_len;
+    return 1;
+}
+
+/* Not verified (file system callbacks): buffer in an external file. Only called
+ * with opts.fs.read_file. */
+static int tg3__parse_buffer_file(tg3__parse_ctx *ctx, tg3_buffer *buf) {
+    uint8_t *file_data = NULL;
+    uint64_t file_size = 0;
+    uint8_t *data = NULL;
+    if (!tg3__load_external_file(ctx, &file_data, &file_size, buf->uri.data, buf->uri.len)) return 0;
+    if (!tg3__u64_fits_size(file_size)) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "external buffer exceeds addressable size", NULL);
+    } else {
+        data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)file_size);
+        if (data) {
+            TINYGLTF3_MEMCPY(data, file_data, (size_t)file_size);
+            buf->data.data = data;
+            buf->data.count = file_size;
+        } else if (file_size > 0) {
+            TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                           "OOM for external buffer data", NULL);
+        }
+    }
+    if (ctx->opts.fs.free_file) ctx->opts.fs.free_file(file_data, file_size, ctx->opts.fs.user_data);
+    return 1;
+}
+
 static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
                              tg3_buffer *buf, int32_t buf_idx) {
-    uint64_t byte_length = 0;
-    TINYGLTF3_MEMSET(buf, 0, sizeof(*buf));
+    int ok;
+    tg3__zero(buf, sizeof(*buf));
     tg3__parse_string(ctx, o, "name", &buf->name, 0, "/buffer");
     tg3__parse_string(ctx, o, "uri", &buf->uri, 0, "/buffer");
-    tg3__parse_uint64(ctx, o, "byteLength", &byte_length, 1, "/buffer");
-    buf->byte_length = byte_length;
+    tg3__parse_uint64(ctx, o, "byteLength", &buf->byte_length, 1, "/buffer");
     if (ctx->is_binary && buf_idx == 0 && buf->uri.len == 0) {
-        uint8_t *data;
-        if (!ctx->bin_data || ctx->bin_size < byte_length) {
-            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_BUFFER_SIZE_MISMATCH,
-                            "GLB BIN chunk missing or smaller than buffer.byteLength", NULL, -1);
-            return 0;
-        }
-        if (ctx->opts.borrow_input_buffers) {
-            buf->data.data = ctx->bin_data;
-            buf->data.count = byte_length;
-            tg3__parse_extras_and_extensions(ctx, o, &buf->ext);
-            return 1;
-        }
-        if (!tg3__u64_fits_size(byte_length)) {
-            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                            "buffer.byteLength exceeds addressable size", NULL, -1);
-            return 0;
-        }
-        data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)byte_length);
-        if (!data && byte_length > 0) {
-            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                            "OOM for buffer data", NULL, -1);
-            return 0;
-        }
-        if (byte_length > 0) TINYGLTF3_MEMCPY(data, ctx->bin_data, (size_t)byte_length);
-        buf->data.data = data;
-        buf->data.count = byte_length;
+        ok = tg3__parse_buffer_bin(ctx, buf);
+        if (!ok) return 0;
     } else if (buf->uri.len > 0) {
         if (tg3_is_data_uri(buf->uri.data, buf->uri.len)) {
-            size_t decoded_len = 0;
-            char mime[64];
-            uint8_t *decoded;
-            TINYGLTF3_MEMSET(mime, 0, sizeof(mime));
-            decoded = tg3__decode_data_uri(ctx->arena, buf->uri.data, buf->uri.len, &decoded_len, mime, sizeof(mime));
-            if (!decoded && byte_length > 0) {
-                tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_DATA_URI_DECODE,
-                                "Failed to decode buffer data URI", NULL, -1);
-                return 0;
-            }
-            buf->data.data = decoded;
-            buf->data.count = decoded_len;
+            ok = tg3__parse_buffer_data_uri(ctx, o, buf);
+            if (!ok) return 0;
+        } else if (!ctx->opts.fs.read_file) {
+            TG3__CTX_ERROR(ctx, TG3_ERR_FS_NOT_AVAILABLE,
+                           "No filesystem callbacks available", NULL);
         } else {
-            uint8_t *file_data = NULL;
-            uint64_t file_size = 0;
-            if (tg3__load_external_file(ctx, &file_data, &file_size, buf->uri.data, buf->uri.len)) {
-                uint8_t *data = NULL;
-                if (!tg3__u64_fits_size(file_size)) {
-                    tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                                    "external buffer exceeds addressable size", NULL, -1);
-                    if (ctx->opts.fs.free_file) ctx->opts.fs.free_file(file_data, file_size, ctx->opts.fs.user_data);
-                    tg3__parse_extras_and_extensions(ctx, o, &buf->ext);
-                    return 0;
-                }
-                data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)file_size);
-                if (data) {
-                    TINYGLTF3_MEMCPY(data, file_data, (size_t)file_size);
-                    buf->data.data = data;
-                    buf->data.count = file_size;
-                } else if (file_size > 0) {
-                    tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
-                                    "OOM for external buffer data", NULL, -1);
-                }
-                if (ctx->opts.fs.free_file) ctx->opts.fs.free_file(file_data, file_size, ctx->opts.fs.user_data);
-            }
+            tg3__parse_buffer_file(ctx, buf);
         }
     }
     tg3__parse_extras_and_extensions(ctx, o, &buf->ext);
@@ -1377,38 +1565,33 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
 }
 
 static int tg3__parse_buffer_view(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_buffer_view *bv) {
-    uint64_t val = 0;
-    int32_t stride = 0;
-    TINYGLTF3_MEMSET(bv, 0, sizeof(*bv));
+    int32_t stride;
+    tg3__zero(bv, sizeof(*bv));
     bv->buffer = -1;
     tg3__parse_string(ctx, o, "name", &bv->name, 0, "/bufferView");
     tg3__parse_int(ctx, o, "buffer", &bv->buffer, 1, "/bufferView");
-    tg3__parse_uint64(ctx, o, "byteOffset", &val, 0, "/bufferView");
-    bv->byte_offset = val;
-    val = 0;
-    tg3__parse_uint64(ctx, o, "byteLength", &val, 1, "/bufferView");
-    bv->byte_length = val;
-    tg3__parse_int(ctx, o, "byteStride", &stride, 0, "/bufferView");
+    tg3__parse_uint64(ctx, o, "byteOffset", &bv->byte_offset, 0, "/bufferView");
+    tg3__parse_uint64(ctx, o, "byteLength", &bv->byte_length, 1, "/bufferView");
+    tg3__parse_int(ctx, o, "byteStride", (int32_t *)&bv->byte_stride, 0, "/bufferView");
+    stride = (int32_t)bv->byte_stride;
     /* glTF spec: byteStride is 0 (tightly packed) or in [4, 252]. Reject
      * negatives so the (uint32_t) cast cannot wrap to 2^32-1 and propagate
      * into downstream size math; reject 1..3 so consumers that pre-allocate
      * `count * stride` cannot underallocate against a spec-non-conforming
      * stride. */
     if (stride != 0 && (stride < 4 || stride > 252)) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                         TG3_ERR_INVALID_VALUE, "/bufferView",
-                         "byteStride %d must be 0 or in [4, 252]", stride);
+        TG3__CTX_ERRORF(ctx, TG3_ERR_INVALID_VALUE, "/bufferView",
+                        "byteStride %d must be 0 or in [4, 252]", stride);
+        bv->byte_stride = 0;
         return 0;
     }
-    bv->byte_stride = (uint32_t)stride;
     tg3__parse_int(ctx, o, "target", &bv->target, 0, "/bufferView");
     tg3__parse_extras_and_extensions(ctx, o, &bv->ext);
     return 1;
 }
 
-static int tg3__parse_image(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_image *img, int32_t img_idx) {
-    (void)img_idx;
-    TINYGLTF3_MEMSET(img, 0, sizeof(*img));
+static int tg3__parse_image(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_image *img) {
+    tg3__zero(img, sizeof(*img));
     img->width = -1; img->height = -1; img->component = -1; img->bits = -1; img->pixel_type = -1; img->buffer_view = -1;
     tg3__parse_string(ctx, o, "name", &img->name, 0, "/image");
     tg3__parse_string(ctx, o, "uri", &img->uri, 0, "/image");
@@ -1420,7 +1603,7 @@ static int tg3__parse_image(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_ima
 }
 
 static int tg3__parse_sampler(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_sampler *samp) {
-    TINYGLTF3_MEMSET(samp, 0, sizeof(*samp));
+    tg3__zero(samp, sizeof(*samp));
     samp->min_filter = -1; samp->mag_filter = -1;
     samp->wrap_s = TG3_TEXTURE_WRAP_REPEAT; samp->wrap_t = TG3_TEXTURE_WRAP_REPEAT;
     tg3__parse_string(ctx, o, "name", &samp->name, 0, "/sampler");
@@ -1433,7 +1616,7 @@ static int tg3__parse_sampler(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_s
 }
 
 static int tg3__parse_texture(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_texture *tex) {
-    TINYGLTF3_MEMSET(tex, 0, sizeof(*tex));
+    tg3__zero(tex, sizeof(*tex));
     tex->sampler = -1; tex->source = -1;
     tg3__parse_string(ctx, o, "name", &tex->name, 0, "/texture");
     tg3__parse_int(ctx, o, "sampler", &tex->sampler, 0, "/texture");
@@ -1445,7 +1628,7 @@ static int tg3__parse_texture(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_t
 static int tg3__parse_material(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_material *mat) {
     const tg3json_value *pbr_it;
     const tg3json_value *ext_it;
-    TINYGLTF3_MEMSET(mat, 0, sizeof(*mat));
+    tg3__zero(mat, sizeof(*mat));
     tg3__init_pbr(&mat->pbr_metallic_roughness);
     tg3__init_normal_texture_info(&mat->normal_texture);
     tg3__init_occlusion_texture_info(&mat->occlusion_texture);
@@ -1454,10 +1637,8 @@ static int tg3__parse_material(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_
     tg3__parse_string(ctx, o, "name", &mat->name, 0, "/material");
     tg3__parse_number_to_fixed(o, "emissiveFactor", mat->emissive_factor, 3);
     {
-        tg3_str alpha_mode;
-        alpha_mode.data = NULL; alpha_mode.len = 0;
-        tg3__parse_string(ctx, o, "alphaMode", &alpha_mode, 0, "/material");
-        mat->alpha_mode = alpha_mode.len > 0 ? alpha_mode : tg3__arena_str(ctx->arena, "OPAQUE", 6);
+        tg3__parse_string(ctx, o, "alphaMode", &mat->alpha_mode, 0, "/material");
+        if (mat->alpha_mode.len == 0) tg3__ctx_str(ctx, "OPAQUE", 6, &mat->alpha_mode);
     }
     tg3__parse_double(ctx, o, "alphaCutoff", &mat->alpha_cutoff, 0, "/material");
     tg3__parse_bool(ctx, o, "doubleSided", &mat->double_sided, 0, "/material");
@@ -1484,101 +1665,117 @@ static int tg3__parse_material(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_
     return 1;
 }
 
+/* Attribute map of a primitive or of one morph target: NULL if it is empty or
+ * could not be allocated (recorded in ctx). */
+static tg3_str_int_pair *tg3__parse_attributes(tg3__parse_ctx *ctx, const tg3json_value *o,
+                                               int is_target) {
+    size_t count = tg3json_object_size(o);
+    size_t i;
+    tg3_str_int_pair *attrs;
+    int ok;
+    if (count == 0) return NULL;
+    ok = tg3__array_count_ok(ctx, count, sizeof(tg3_str_int_pair), is_target ? "targets" : "attributes");
+    if (!ok) return NULL;
+    attrs = (tg3_str_int_pair *)tg3__ctx_alloc(ctx, count * sizeof(tg3_str_int_pair),
+                                               is_target ? "/primitive/targets" : "/primitive/attributes");
+    if (!attrs) return NULL;
+    for (i = 0; i < count; ++i) {
+        const tg3json_object_entry *entry = tg3json_object_at(o, i);
+        tg3__ctx_str(ctx, entry->key, (uint32_t)entry->key_len, &attrs[i].key);
+        ok = tg3__json_number_to_int32(entry->value, &attrs[i].value);
+        if (!ok) {
+            if (is_target) {
+                TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/targets",
+                                "Target attribute '%s' must be a finite int32-valued number",
+                                entry->key ? entry->key : "");
+            } else {
+                TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/attributes",
+                                "Attribute '%s' must be a finite int32-valued number",
+                                entry->key ? entry->key : "");
+            }
+            attrs[i].value = 0;
+        }
+    }
+    return attrs;
+}
+
+static void tg3__parse_targets(tg3__parse_ctx *ctx, const tg3json_value *targets_it,
+                               tg3_primitive *prim) {
+    size_t count = tg3json_array_size(targets_it);
+    size_t i;
+    const tg3_str_int_pair **arrays;
+    uint32_t *counts;
+    int ok;
+    if (count == 0) return;
+    ok = tg3__array_count_ok(ctx, count, sizeof(void *), "targets");
+    if (!ok) return;
+    arrays = (const tg3_str_int_pair **)tg3__ctx_alloc(ctx, count * sizeof(tg3_str_int_pair *), "/primitive/targets");
+    if (!arrays) return;
+    counts = (uint32_t *)tg3__ctx_alloc(ctx, count * sizeof(uint32_t), "/primitive/targets");
+    if (!counts) return;
+    for (i = 0; i < count; ++i) {
+        const tg3json_value *item = tg3json_array_get(targets_it, i);
+        tg3_str_int_pair *attrs = NULL;
+        if (tg3__json_is_object(item)) attrs = tg3__parse_attributes(ctx, item, 1);
+        arrays[i] = attrs;
+        counts[i] = attrs ? (uint32_t)tg3json_object_size(item) : 0u;
+    }
+    prim->targets = arrays;
+    prim->target_attribute_counts = counts;
+    prim->targets_count = (uint32_t)count;
+}
+
 static int tg3__parse_primitive(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_primitive *prim) {
     const tg3json_value *attr_it;
     const tg3json_value *targets_it;
-    TINYGLTF3_MEMSET(prim, 0, sizeof(*prim));
+    tg3__zero(prim, sizeof(*prim));
     prim->material = -1; prim->indices = -1; prim->mode = TG3_MODE_TRIANGLES;
     tg3__parse_int(ctx, o, "material", &prim->material, 0, "/primitive");
     tg3__parse_int(ctx, o, "indices", &prim->indices, 0, "/primitive");
     tg3__parse_int(ctx, o, "mode", &prim->mode, 0, "/primitive");
     attr_it = tg3__json_get(o, "attributes");
     if (tg3__json_is_object(attr_it)) {
-        size_t count = tg3json_object_size(attr_it);
-        if (count > 0) {
-            size_t i;
-            tg3_str_int_pair *attrs = (tg3_str_int_pair *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_str_int_pair));
-            if (attrs) {
-                for (i = 0; i < count; ++i) {
-                    const tg3json_object_entry *entry = tg3json_object_at(attr_it, i);
-                    attrs[i].key = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
-                    if (!tg3__json_number_to_int32(entry->value, &attrs[i].value)) {
-                        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                                         TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/attributes",
-                                         "Attribute '%s' must be a finite int32-valued number",
-                                         entry->key ? entry->key : "");
-                        attrs[i].value = 0;
-                    }
-                }
-                prim->attributes = attrs;
-                prim->attributes_count = (uint32_t)count;
-            }
+        tg3_str_int_pair *attrs;
+        attrs = tg3__parse_attributes(ctx, attr_it, 0);
+        if (attrs) {
+            prim->attributes = attrs;
+            prim->attributes_count = (uint32_t)tg3json_object_size(attr_it);
         }
     }
     targets_it = tg3__json_get(o, "targets");
-    if (tg3__json_is_array(targets_it)) {
-        size_t tcount = tg3json_array_size(targets_it);
-        if (tcount > 0) {
-            size_t ti;
-            const tg3_str_int_pair **target_arrays = (const tg3_str_int_pair **)tg3__arena_alloc(ctx->arena, tcount * sizeof(tg3_str_int_pair *));
-            uint32_t *target_counts = (uint32_t *)tg3__arena_alloc(ctx->arena, tcount * sizeof(uint32_t));
-            if (target_arrays && target_counts) {
-                for (ti = 0; ti < tcount; ++ti) {
-                    const tg3json_value *target_obj = tg3json_array_get(targets_it, ti);
-                    size_t acount;
-                    size_t ai;
-                    tg3_str_int_pair *tattrs;
-                    if (!tg3__json_is_object(target_obj)) {
-                        target_arrays[ti] = NULL;
-                        target_counts[ti] = 0;
-                        continue;
-                    }
-                    acount = tg3json_object_size(target_obj);
-                    tattrs = (tg3_str_int_pair *)tg3__arena_alloc(ctx->arena, acount * sizeof(tg3_str_int_pair));
-                    if (tattrs) {
-                        for (ai = 0; ai < acount; ++ai) {
-                            const tg3json_object_entry *entry = tg3json_object_at(target_obj, ai);
-                            tattrs[ai].key = tg3__arena_str(ctx->arena, entry->key, (uint32_t)entry->key_len);
-                            if (!tg3__json_number_to_int32(entry->value, &tattrs[ai].value)) {
-                                tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                                                 TG3_ERR_JSON_TYPE_MISMATCH, "/primitive/targets",
-                                                 "Target attribute '%s' must be a finite int32-valued number",
-                                                 entry->key ? entry->key : "");
-                                tattrs[ai].value = 0;
-                            }
-                        }
-                    }
-                    target_arrays[ti] = tattrs;
-                    /* On arena OOM tattrs may be NULL; keep count consistent so
-                     * the index validator and downstream consumers don't deref. */
-                    target_counts[ti] = tattrs ? (uint32_t)acount : 0u;
-                }
-                prim->targets = target_arrays;
-                prim->target_attribute_counts = target_counts;
-                prim->targets_count = (uint32_t)tcount;
-            }
-        }
-    }
+    if (tg3__json_is_array(targets_it)) tg3__parse_targets(ctx, targets_it, prim);
     tg3__parse_extras_and_extensions(ctx, o, &prim->ext);
     return 1;
 }
 
-static int tg3__parse_mesh(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_mesh *mesh) {
-    const tg3json_value *prim_it = tg3__json_get(o, "primitives");
-    TINYGLTF3_MEMSET(mesh, 0, sizeof(*mesh));
-    tg3__parse_string(ctx, o, "name", &mesh->name, 0, "/mesh");
-    if (tg3__json_is_array(prim_it)) {
-        size_t count = tg3json_array_size(prim_it);
-        if (count > 0) {
-            size_t i;
-            tg3_primitive *prims = (tg3_primitive *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_primitive));
-            if (prims) {
-                for (i = 0; i < count; ++i) tg3__parse_primitive(ctx, tg3json_array_get(prim_it, i), &prims[i]);
-                mesh->primitives = prims;
-                mesh->primitives_count = (uint32_t)count;
-            }
-        }
+/* Array member `key` of `o` whose elements are all kept, whatever their kind:
+ * the element parser reports missing fields. */
+#define TG3__DEFINE_PARSE_ITEMS(name, Type, parse_fn) \
+    static void name(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key, \
+                     const Type **out, uint32_t *out_count, const char *parent) { \
+        const tg3json_value *arr = tg3__json_get(o, key); \
+        size_t count; \
+        size_t i; \
+        Type *items; \
+        int ok; \
+        if (!tg3__json_is_array(arr)) return; \
+        count = tg3json_array_size(arr); \
+        if (count == 0) return; \
+        ok = tg3__array_count_ok(ctx, count, sizeof(Type), key); \
+        if (!ok) return; \
+        items = (Type *)tg3__ctx_alloc(ctx, count * sizeof(Type), parent); \
+        if (!items) return; \
+        for (i = 0; i < count; ++i) parse_fn(ctx, tg3json_array_get(arr, i), &items[i]); \
+        *out = items; \
+        *out_count = (uint32_t)count; \
     }
+
+TG3__DEFINE_PARSE_ITEMS(tg3__parse_primitives, tg3_primitive, tg3__parse_primitive)
+
+static int tg3__parse_mesh(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_mesh *mesh) {
+    tg3__zero(mesh, sizeof(*mesh));
+    tg3__parse_string(ctx, o, "name", &mesh->name, 0, "/mesh");
+    tg3__parse_primitives(ctx, o, "primitives", &mesh->primitives, &mesh->primitives_count, "/mesh/primitives");
     tg3__parse_number_array(ctx, o, "weights", &mesh->weights, &mesh->weights_count, 0, "/mesh");
     tg3__parse_extras_and_extensions(ctx, o, &mesh->ext);
     return 1;
@@ -1611,7 +1808,7 @@ static int tg3__parse_node(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_node
 }
 
 static int tg3__parse_skin(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_skin *skin) {
-    TINYGLTF3_MEMSET(skin, 0, sizeof(*skin));
+    tg3__zero(skin, sizeof(*skin));
     skin->inverse_bind_matrices = -1; skin->skeleton = -1;
     tg3__parse_string(ctx, o, "name", &skin->name, 0, "/skin");
     tg3__parse_int(ctx, o, "inverseBindMatrices", &skin->inverse_bind_matrices, 0, "/skin");
@@ -1621,70 +1818,53 @@ static int tg3__parse_skin(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_skin
     return 1;
 }
 
+static int tg3__parse_animation_channel(tg3__parse_ctx *ctx, const tg3json_value *o,
+                                        tg3_animation_channel *ch) {
+    const tg3json_value *tgt_it;
+    tg3__zero(ch, sizeof(*ch));
+    ch->sampler = -1;
+    ch->target.node = -1;
+    tg3__parse_int(ctx, o, "sampler", &ch->sampler, 1, "/animation/channel");
+    tgt_it = tg3__json_get(o, "target");
+    if (tg3__json_is_object(tgt_it)) {
+        tg3__parse_int(ctx, tgt_it, "node", &ch->target.node, 0, "/animation/channel/target");
+        tg3__parse_string(ctx, tgt_it, "path", &ch->target.path, 1, "/animation/channel/target");
+        tg3__parse_extras_and_extensions(ctx, tgt_it, &ch->target.ext);
+    }
+    tg3__parse_extras_and_extensions(ctx, o, &ch->ext);
+    return 1;
+}
+
+static int tg3__parse_animation_sampler(tg3__parse_ctx *ctx, const tg3json_value *o,
+                                        tg3_animation_sampler *samp) {
+    tg3__zero(samp, sizeof(*samp));
+    samp->input = -1; samp->output = -1;
+    tg3__parse_int(ctx, o, "input", &samp->input, 1, "/animation/sampler");
+    tg3__parse_int(ctx, o, "output", &samp->output, 1, "/animation/sampler");
+    tg3__parse_string(ctx, o, "interpolation", &samp->interpolation, 0, "/animation/sampler");
+    if (samp->interpolation.len == 0) tg3__ctx_str(ctx, "LINEAR", 6, &samp->interpolation);
+    tg3__parse_extras_and_extensions(ctx, o, &samp->ext);
+    return 1;
+}
+
+TG3__DEFINE_PARSE_ITEMS(tg3__parse_animation_channels, tg3_animation_channel, tg3__parse_animation_channel)
+TG3__DEFINE_PARSE_ITEMS(tg3__parse_animation_samplers, tg3_animation_sampler, tg3__parse_animation_sampler)
+
 static int tg3__parse_animation(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_animation *anim) {
-    const tg3json_value *ch_it = tg3__json_get(o, "channels");
-    const tg3json_value *samp_it = tg3__json_get(o, "samplers");
-    TINYGLTF3_MEMSET(anim, 0, sizeof(*anim));
+    tg3__zero(anim, sizeof(*anim));
     tg3__parse_string(ctx, o, "name", &anim->name, 0, "/animation");
-    if (tg3__json_is_array(ch_it)) {
-        size_t count = tg3json_array_size(ch_it);
-        if (count > 0) {
-            size_t i;
-            tg3_animation_channel *channels = (tg3_animation_channel *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_animation_channel));
-            if (channels) {
-                for (i = 0; i < count; ++i) {
-                    const tg3json_value *item = tg3json_array_get(ch_it, i);
-                    const tg3json_value *tgt_it;
-                    TINYGLTF3_MEMSET(&channels[i], 0, sizeof(channels[i]));
-                    channels[i].sampler = -1;
-                    channels[i].target.node = -1;
-                    tg3__parse_int(ctx, item, "sampler", &channels[i].sampler, 1, "/animation/channel");
-                    tgt_it = tg3__json_get(item, "target");
-                    if (tg3__json_is_object(tgt_it)) {
-                        tg3__parse_int(ctx, tgt_it, "node", &channels[i].target.node, 0, "/animation/channel/target");
-                        tg3__parse_string(ctx, tgt_it, "path", &channels[i].target.path, 1, "/animation/channel/target");
-                        tg3__parse_extras_and_extensions(ctx, tgt_it, &channels[i].target.ext);
-                    }
-                    tg3__parse_extras_and_extensions(ctx, item, &channels[i].ext);
-                }
-                anim->channels = channels;
-                anim->channels_count = (uint32_t)count;
-            }
-        }
-    }
-    if (tg3__json_is_array(samp_it)) {
-        size_t count = tg3json_array_size(samp_it);
-        if (count > 0) {
-            size_t i;
-            tg3_animation_sampler *samplers = (tg3_animation_sampler *)tg3__arena_alloc(ctx->arena, count * sizeof(tg3_animation_sampler));
-            if (samplers) {
-                for (i = 0; i < count; ++i) {
-                    const tg3json_value *item = tg3json_array_get(samp_it, i);
-                    tg3_str interp;
-                    TINYGLTF3_MEMSET(&samplers[i], 0, sizeof(samplers[i]));
-                    samplers[i].input = -1; samplers[i].output = -1;
-                    tg3__parse_int(ctx, item, "input", &samplers[i].input, 1, "/animation/sampler");
-                    tg3__parse_int(ctx, item, "output", &samplers[i].output, 1, "/animation/sampler");
-                    interp.data = NULL; interp.len = 0;
-                    tg3__parse_string(ctx, item, "interpolation", &interp, 0, "/animation/sampler");
-                    samplers[i].interpolation = interp.len > 0 ? interp : tg3__arena_str(ctx->arena, "LINEAR", 6);
-                    tg3__parse_extras_and_extensions(ctx, item, &samplers[i].ext);
-                }
-                anim->samplers = samplers;
-                anim->samplers_count = (uint32_t)count;
-            }
-        }
-    }
+    tg3__parse_animation_channels(ctx, o, "channels", &anim->channels, &anim->channels_count, "/animation/channels");
+    tg3__parse_animation_samplers(ctx, o, "samplers", &anim->samplers, &anim->samplers_count, "/animation/samplers");
     tg3__parse_extras_and_extensions(ctx, o, &anim->ext);
     return 1;
 }
 
 static int tg3__parse_camera(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_camera *cam) {
     const tg3json_value *it;
-    TINYGLTF3_MEMSET(cam, 0, sizeof(*cam));
+    tg3__zero(cam, sizeof(*cam));
     tg3__parse_string(ctx, o, "name", &cam->name, 0, "/camera");
     tg3__parse_string(ctx, o, "type", &cam->type, 1, "/camera");
-    if (cam->type.data && tg3_str_equals_cstr(cam->type, "perspective")) {
+    if (cam->type.data && tg3__str_eq_cstr(&cam->type, "perspective")) {
         it = tg3__json_get(o, "perspective");
         if (tg3__json_is_object(it)) {
             tg3__parse_double(ctx, it, "aspectRatio", &cam->perspective.aspect_ratio, 0, "/camera/perspective");
@@ -1693,7 +1873,7 @@ static int tg3__parse_camera(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_ca
             tg3__parse_double(ctx, it, "znear", &cam->perspective.znear, 1, "/camera/perspective");
             tg3__parse_extras_and_extensions(ctx, it, &cam->perspective.ext);
         }
-    } else if (cam->type.data && tg3_str_equals_cstr(cam->type, "orthographic")) {
+    } else if (cam->type.data && tg3__str_eq_cstr(&cam->type, "orthographic")) {
         it = tg3__json_get(o, "orthographic");
         if (tg3__json_is_object(it)) {
             tg3__parse_double(ctx, it, "xmag", &cam->orthographic.xmag, 1, "/camera/orthographic");
@@ -1709,7 +1889,7 @@ static int tg3__parse_camera(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_ca
 
 static int tg3__parse_scene(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_scene *scene) {
     const tg3json_value *ext_it;
-    TINYGLTF3_MEMSET(scene, 0, sizeof(*scene));
+    tg3__zero(scene, sizeof(*scene));
     tg3__parse_string(ctx, o, "name", &scene->name, 0, "/scene");
     tg3__parse_int_array(ctx, o, "nodes", &scene->nodes, &scene->nodes_count, 0, "/scene");
     ext_it = tg3__json_get(o, "extensions");
@@ -1725,7 +1905,7 @@ static int tg3__parse_scene(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_sce
 
 static int tg3__parse_light(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_light *light) {
     const tg3json_value *spot_it;
-    TINYGLTF3_MEMSET(light, 0, sizeof(*light));
+    tg3__zero(light, sizeof(*light));
     light->color[0] = 1.0; light->color[1] = 1.0; light->color[2] = 1.0;
     light->intensity = 1.0; light->spot.outer_cone_angle = 0.7853981634;
     tg3__parse_string(ctx, o, "name", &light->name, 0, "/light");
@@ -1744,7 +1924,7 @@ static int tg3__parse_light(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_lig
 }
 
 static int tg3__parse_audio_source(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_audio_source *src) {
-    TINYGLTF3_MEMSET(src, 0, sizeof(*src));
+    tg3__zero(src, sizeof(*src));
     src->buffer_view = -1;
     tg3__parse_string(ctx, o, "name", &src->name, 0, "/audioSource");
     tg3__parse_string(ctx, o, "uri", &src->uri, 0, "/audioSource");
@@ -1755,7 +1935,7 @@ static int tg3__parse_audio_source(tg3__parse_ctx *ctx, const tg3json_value *o, 
 }
 
 static int tg3__parse_file(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_file *f) {
-    TINYGLTF3_MEMSET(f, 0, sizeof(*f));
+    tg3__zero(f, sizeof(*f));
     tg3__parse_string(ctx, o, "uri", &f->uri, 0, "/files");
     tg3__parse_string(ctx, o, "mimeType", &f->mime_type, 0, "/files");
     tg3__parse_extras_and_extensions(ctx, o, &f->ext);
@@ -1764,7 +1944,7 @@ static int tg3__parse_file(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_file
 
 static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_audio_emitter *emitter) {
     const tg3json_value *pos_it;
-    TINYGLTF3_MEMSET(emitter, 0, sizeof(*emitter));
+    tg3__zero(emitter, sizeof(*emitter));
     emitter->gain = 1.0; emitter->source = -1;
     emitter->positional.cone_inner_angle = 6.283185307179586;
     emitter->positional.cone_outer_angle = 6.283185307179586;
@@ -1790,116 +1970,487 @@ static int tg3__parse_audio_emitter(tg3__parse_ctx *ctx, const tg3json_value *o,
     return 1;
 }
 
+/* Top-level array member `key` of `o`: an element that is not an object is an
+ * error and is left out, so every element of the model is safe to read. */
+#define TG3__DEFINE_PARSE_SECTION(name, Type, PARSE_ITEM) \
+    static tg3_error_code name(tg3__parse_ctx *ctx, const tg3json_value *o, const char *key, \
+                               const Type **out, uint32_t *out_count) { \
+        const tg3json_value *arr = tg3__json_get(o, key); \
+        size_t count; \
+        size_t i; \
+        size_t n = 0; \
+        Type *items; \
+        int ok; \
+        if (!tg3__json_is_array(arr)) return TG3_OK; \
+        count = tg3json_array_size(arr); \
+        if (count == 0) return TG3_OK; \
+        ok = tg3__array_count_ok(ctx, count, sizeof(Type), key); \
+        if (!ok) return TG3_OK; \
+        items = (Type *)tg3__ctx_alloc(ctx, count * sizeof(Type), key); \
+        if (!items) return TG3_ERR_OUT_OF_MEMORY; \
+        for (i = 0; i < count; ++i) { \
+            const tg3json_value *it = tg3json_array_get(arr, i); \
+            if (!tg3__json_is_object(it)) { \
+                TG3__CTX_ERRORF(ctx, TG3_ERR_JSON_TYPE_MISMATCH, key, "Element %u must be an object", (unsigned)i); \
+                continue; \
+            } \
+            PARSE_ITEM; \
+            ++n; \
+        } \
+        *out = items; \
+        *out_count = (uint32_t)n; \
+        /* never hand incomplete elements to stream callbacks */ \
+        return ctx->out_of_memory ? TG3_ERR_OUT_OF_MEMORY : TG3_OK; \
+    }
+
+TG3__DEFINE_PARSE_SECTION(tg3__parse_files, tg3_file, tg3__parse_file(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_buffers, tg3_buffer, tg3__parse_buffer(ctx, it, &items[n], (int32_t)i))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_buffer_views, tg3_buffer_view, tg3__parse_buffer_view(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_accessors, tg3_accessor, tg3__parse_accessor(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_meshes, tg3_mesh, tg3__parse_mesh(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_nodes, tg3_node, tg3__parse_node(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_materials, tg3_material, tg3__parse_material(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_textures, tg3_texture, tg3__parse_texture(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_samplers, tg3_sampler, tg3__parse_sampler(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_images, tg3_image, tg3__parse_image(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_skins, tg3_skin, tg3__parse_skin(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_animations, tg3_animation, tg3__parse_animation(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_cameras, tg3_camera, tg3__parse_camera(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_scenes, tg3_scene, tg3__parse_scene(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_lights, tg3_light, tg3__parse_light(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_audio_sources, tg3_audio_source, tg3__parse_audio_source(ctx, it, &items[n]))
+TG3__DEFINE_PARSE_SECTION(tg3__parse_audio_emitters, tg3_audio_emitter, tg3__parse_audio_emitter(ctx, it, &items[n]))
+
+typedef enum tg3__section {
+    TG3__SECTION_ASSET = 0,
+    TG3__SECTION_BUFFERS = 1,
+    TG3__SECTION_BUFFER_VIEWS = 2,
+    TG3__SECTION_ACCESSORS = 3,
+    TG3__SECTION_MESHES = 4,
+    TG3__SECTION_NODES = 5,
+    TG3__SECTION_MATERIALS = 6,
+    TG3__SECTION_TEXTURES = 7,
+    TG3__SECTION_SAMPLERS = 8,
+    TG3__SECTION_IMAGES = 9,
+    TG3__SECTION_SKINS = 10,
+    TG3__SECTION_ANIMATIONS = 11,
+    TG3__SECTION_CAMERAS = 12,
+    TG3__SECTION_SCENES = 13,
+    TG3__SECTION_LIGHTS = 14
+} tg3__section;
+
 #define TG3__STREAM_CB(cb_name, model_arr, model_cnt) \
     do { \
-        if ((ctx)->opts.stream && (ctx)->opts.stream->cb_name) { \
-            uint32_t _si; \
-            for (_si = 0; _si < (model_cnt); ++_si) { \
-                tg3_stream_action _sa = (ctx)->opts.stream->cb_name(&(model_arr)[_si], (int32_t)_si, (ctx)->opts.stream->user_data); \
-                if (_sa == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED; \
+        if (cbs->cb_name) { \
+            uint32_t si; \
+            for (si = 0; si < (model_cnt); ++si) { \
+                tg3_stream_action sa = cbs->cb_name(&(model_arr)[si], (int32_t)si, cbs->user_data); \
+                if (sa == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED; \
             } \
         } \
     } while (0)
 
-#define TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, json_key, Type, model_field, count_field, parse_fn) \
-    do { \
-        const tg3json_value *_arr = tg3json_object_get((json_doc), (json_key)); \
-        if (tg3__json_is_array(_arr)) { \
-            size_t _count = tg3json_array_size(_arr); \
-            if (_count > 0) { \
-                size_t _i; \
-                Type *_items = (Type *)tg3__arena_alloc((ctx)->arena, _count * sizeof(Type)); \
-                if (_items) { \
-                    for (_i = 0; _i < _count; ++_i) { \
-                        const tg3json_value *_it = tg3json_array_get(_arr, _i); \
-                        if (!tg3__json_is_object(_it)) { \
-                            tg3__error_pushf((ctx)->errors, (ctx)->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH, (json_key), "Element %u must be an object", (unsigned)_i); \
-                            continue; \
-                        } \
-                        parse_fn((ctx), _it, &_items[_i]); \
-                    } \
-                    (model_field) = _items; \
-                    (count_field) = (uint32_t)_count; \
-                } \
-            } \
-        } \
-    } while (0)
+/* Not verified (user callbacks): hands a finished section of the model to the
+ * stream callbacks. Only called with opts.stream. */
+static tg3_error_code tg3__stream_section(tg3__parse_ctx *ctx, const tg3_model *model,
+                                          tg3__section section) {
+    const tg3_stream_callbacks *cbs = ctx->opts.stream;
+    switch (section) {
+        case TG3__SECTION_ASSET:
+            if (cbs->on_asset && cbs->on_asset(&model->asset, cbs->user_data) == TG3_STREAM_ABORT) {
+                return TG3_ERR_STREAM_ABORTED;
+            }
+            break;
+        case TG3__SECTION_BUFFERS: TG3__STREAM_CB(on_buffer, model->buffers, model->buffers_count); break;
+        case TG3__SECTION_BUFFER_VIEWS: TG3__STREAM_CB(on_buffer_view, model->buffer_views, model->buffer_views_count); break;
+        case TG3__SECTION_ACCESSORS: TG3__STREAM_CB(on_accessor, model->accessors, model->accessors_count); break;
+        case TG3__SECTION_MESHES: TG3__STREAM_CB(on_mesh, model->meshes, model->meshes_count); break;
+        case TG3__SECTION_NODES: TG3__STREAM_CB(on_node, model->nodes, model->nodes_count); break;
+        case TG3__SECTION_MATERIALS: TG3__STREAM_CB(on_material, model->materials, model->materials_count); break;
+        case TG3__SECTION_TEXTURES: TG3__STREAM_CB(on_texture, model->textures, model->textures_count); break;
+        case TG3__SECTION_SAMPLERS: TG3__STREAM_CB(on_sampler, model->samplers, model->samplers_count); break;
+        case TG3__SECTION_IMAGES: TG3__STREAM_CB(on_image, model->images, model->images_count); break;
+        case TG3__SECTION_SKINS: TG3__STREAM_CB(on_skin, model->skins, model->skins_count); break;
+        case TG3__SECTION_ANIMATIONS: TG3__STREAM_CB(on_animation, model->animations, model->animations_count); break;
+        case TG3__SECTION_CAMERAS: TG3__STREAM_CB(on_camera, model->cameras, model->cameras_count); break;
+        case TG3__SECTION_SCENES: TG3__STREAM_CB(on_scene, model->scenes, model->scenes_count); break;
+        case TG3__SECTION_LIGHTS: TG3__STREAM_CB(on_light, model->lights, model->lights_count); break;
+    }
+    return TG3_OK;
+}
 
-#define TG3__PARSE_ARRAY_IDX(ctx, json_doc, json_key, Type, model_field, count_field, parse_fn) \
-    do { \
-        const tg3json_value *_arr = tg3json_object_get((json_doc), (json_key)); \
-        if (tg3__json_is_array(_arr)) { \
-            size_t _count = tg3json_array_size(_arr); \
-            if (_count > 0) { \
-                size_t _i; \
-                Type *_items = (Type *)tg3__arena_alloc((ctx)->arena, _count * sizeof(Type)); \
-                if (_items) { \
-                    for (_i = 0; _i < _count; ++_i) { \
-                        const tg3json_value *_it = tg3json_array_get(_arr, _i); \
-                        if (!tg3__json_is_object(_it)) { \
-                            tg3__error_pushf((ctx)->errors, (ctx)->arena, TG3_SEVERITY_ERROR, TG3_ERR_JSON_TYPE_MISMATCH, (json_key), "Element %u must be an object", (unsigned)_i); \
-                            continue; \
-                        } \
-                        parse_fn((ctx), _it, &_items[_i], (int32_t)_i); \
-                    } \
-                    (model_field) = _items; \
-                    (count_field) = (uint32_t)_count; \
-                } \
-            } \
-        } \
-    } while (0)
+/* ---- Verified core: index and range predicates ----------------------------
+ * tg3__indices_ok / tg3__ranges_ok are pure (no allocation, no error pushes,
+ * no globals) and are the functions the Lean specification refines:
+ *   tg3__indices_ok  <->  GlTF.Validate.indicesOk
+ *   tg3__ranges_ok   <->  GlTF.Validate.rangesOk
+ * The reporting wrappers below take their verdict from these predicates, so a
+ * bug in the message-producing loops can never change whether a model is
+ * accepted. */
+
+static int32_t tg3__idx_ok(int32_t idx, uint32_t count) {
+    return idx >= 0 && (uint32_t)idx < count;
+}
+
+static int32_t tg3__opt_idx_ok(int32_t idx, uint32_t count) {
+    return idx == -1 || (idx >= 0 && (uint32_t)idx < count);
+}
+
+/* 1 when every int32_t index field of `m` addresses an existing object. */
+static int32_t tg3__indices_ok(const tg3_model *m) {
+    uint32_t i, j;
+    uint32_t n_acc = m->accessors_count;
+    uint32_t n_bv = m->buffer_views_count;
+    uint32_t n_nodes = m->nodes_count;
+    uint32_t n_tex = m->textures_count;
+
+    if (m->default_scene != -1 && !tg3__opt_idx_ok(m->default_scene, m->scenes_count)) return 0;
+    for (i = 0; i < m->buffer_views_count; ++i) {
+        if (!tg3__idx_ok(m->buffer_views[i].buffer, m->buffers_count)) return 0;
+    }
+    for (i = 0; i < m->accessors_count; ++i) {
+        const tg3_accessor *a = &m->accessors[i];
+        if (!tg3__opt_idx_ok(a->buffer_view, n_bv)) return 0;
+        if (a->sparse.is_sparse) {
+            if (!tg3__idx_ok(a->sparse.indices.buffer_view, n_bv)) return 0;
+            if (!tg3__idx_ok(a->sparse.values.buffer_view, n_bv)) return 0;
+        }
+    }
+    for (i = 0; i < m->meshes_count; ++i) {
+        const tg3_mesh *me = &m->meshes[i];
+        for (j = 0; j < me->primitives_count; ++j) {
+            const tg3_primitive *p = &me->primitives[j];
+            uint32_t ai;
+            uint32_t ti;
+            if (!tg3__opt_idx_ok(p->indices, n_acc)) return 0;
+            if (!tg3__opt_idx_ok(p->material, m->materials_count)) return 0;
+            for (ai = 0; ai < p->attributes_count; ++ai) {
+                if (!tg3__idx_ok(p->attributes[ai].value, n_acc)) return 0;
+            }
+            for (ti = 0; ti < p->targets_count; ++ti) {
+                uint32_t tcount;
+                uint32_t tk;
+                if (!p->targets) continue;
+                if (!p->targets[ti]) continue;
+                tcount = p->target_attribute_counts ? p->target_attribute_counts[ti] : 0;
+                for (tk = 0; tk < tcount; ++tk) {
+                    if (!tg3__idx_ok(p->targets[ti][tk].value, n_acc)) return 0;
+                }
+            }
+        }
+    }
+    for (i = 0; i < m->nodes_count; ++i) {
+        const tg3_node *n = &m->nodes[i];
+        uint32_t k;
+        if (!tg3__opt_idx_ok(n->mesh, m->meshes_count)) return 0;
+        if (!tg3__opt_idx_ok(n->skin, m->skins_count)) return 0;
+        if (!tg3__opt_idx_ok(n->camera, m->cameras_count)) return 0;
+        if (!tg3__opt_idx_ok(n->light, m->lights_count)) return 0;
+        if (!tg3__opt_idx_ok(n->emitter, m->audio_emitters_count)) return 0;
+        for (k = 0; k < n->children_count; ++k) {
+            if (!tg3__idx_ok(n->children[k], n_nodes)) return 0;
+        }
+        for (k = 0; k < n->lods_count; ++k) {
+            if (!tg3__idx_ok(n->lods[k], n_nodes)) return 0;
+        }
+    }
+    for (i = 0; i < m->textures_count; ++i) {
+        if (!tg3__opt_idx_ok(m->textures[i].source, m->images_count)) return 0;
+        if (!tg3__opt_idx_ok(m->textures[i].sampler, m->samplers_count)) return 0;
+    }
+    for (i = 0; i < m->images_count; ++i) {
+        if (!tg3__opt_idx_ok(m->images[i].buffer_view, n_bv)) return 0;
+    }
+    for (i = 0; i < m->skins_count; ++i) {
+        const tg3_skin *s = &m->skins[i];
+        uint32_t k;
+        if (!tg3__opt_idx_ok(s->inverse_bind_matrices, n_acc)) return 0;
+        if (!tg3__opt_idx_ok(s->skeleton, n_nodes)) return 0;
+        for (k = 0; k < s->joints_count; ++k) {
+            if (!tg3__idx_ok(s->joints[k], n_nodes)) return 0;
+        }
+    }
+    for (i = 0; i < m->animations_count; ++i) {
+        const tg3_animation *an = &m->animations[i];
+        uint32_t k;
+        for (k = 0; k < an->channels_count; ++k) {
+            if (!tg3__idx_ok(an->channels[k].sampler, an->samplers_count)) return 0;
+            if (!tg3__opt_idx_ok(an->channels[k].target.node, n_nodes)) return 0;
+        }
+        for (k = 0; k < an->samplers_count; ++k) {
+            if (!tg3__idx_ok(an->samplers[k].input, n_acc)) return 0;
+            if (!tg3__idx_ok(an->samplers[k].output, n_acc)) return 0;
+        }
+    }
+    for (i = 0; i < m->scenes_count; ++i) {
+        const tg3_scene *s = &m->scenes[i];
+        uint32_t k;
+        for (k = 0; k < s->nodes_count; ++k) {
+            if (!tg3__idx_ok(s->nodes[k], n_nodes)) return 0;
+        }
+        for (k = 0; k < s->audio_emitters_count; ++k) {
+            if (!tg3__idx_ok(s->audio_emitters[k], m->audio_emitters_count)) return 0;
+        }
+    }
+    for (i = 0; i < m->materials_count; ++i) {
+        const tg3_material *mat = &m->materials[i];
+        uint32_t k;
+        if (!tg3__opt_idx_ok(mat->pbr_metallic_roughness.base_color_texture.index, n_tex)) return 0;
+        if (!tg3__opt_idx_ok(mat->pbr_metallic_roughness.metallic_roughness_texture.index, n_tex)) return 0;
+        if (!tg3__opt_idx_ok(mat->normal_texture.index, n_tex)) return 0;
+        if (!tg3__opt_idx_ok(mat->occlusion_texture.index, n_tex)) return 0;
+        if (!tg3__opt_idx_ok(mat->emissive_texture.index, n_tex)) return 0;
+        for (k = 0; k < mat->lods_count; ++k) {
+            if (!tg3__idx_ok(mat->lods[k], m->materials_count)) return 0;
+        }
+    }
+    for (i = 0; i < m->audio_sources_count; ++i) {
+        if (!tg3__opt_idx_ok(m->audio_sources[i].buffer_view, n_bv)) return 0;
+    }
+    for (i = 0; i < m->audio_emitters_count; ++i) {
+        if (!tg3__opt_idx_ok(m->audio_emitters[i].source, m->audio_sources_count)) return 0;
+    }
+    for (i = 0; i < m->thumbnails_count; ++i) {
+        if (!tg3__idx_ok(m->thumbnails[i], m->images_count)) return 0;
+    }
+    return 1;
+}
+
+/* 1 when [off, off+len) fits in `cap` without wrapping. */
+static int32_t tg3__range_fits(uint64_t off, uint64_t len, uint64_t cap) {
+    if (off > UINT64_MAX - len) return 0;
+    return off + len <= cap;
+}
+
+static int32_t tg3__ct_ok_for_accessor(int32_t ct) {
+    return ct == TG3_COMPONENT_TYPE_BYTE || ct == TG3_COMPONENT_TYPE_UNSIGNED_BYTE ||
+           ct == TG3_COMPONENT_TYPE_SHORT || ct == TG3_COMPONENT_TYPE_UNSIGNED_SHORT ||
+           ct == TG3_COMPONENT_TYPE_UNSIGNED_INT || ct == TG3_COMPONENT_TYPE_FLOAT;
+}
+
+static int32_t tg3__ct_ok_for_sparse_index(int32_t ct) {
+    return ct == TG3_COMPONENT_TYPE_UNSIGNED_BYTE ||
+           ct == TG3_COMPONENT_TYPE_UNSIGNED_SHORT ||
+           ct == TG3_COMPONENT_TYPE_UNSIGNED_INT;
+}
+
+/* 1 when every buffer / bufferView / accessor byte range is inside its
+ * container.  Includes valid accessor component types. */
+static int32_t tg3__buffer_ok(const tg3_buffer *b) {
+    if (b->data.count > 0 && b->byte_length > b->data.count) return 0;
+    return 1;
+}
+
+static int32_t tg3__buffer_view_ok(const tg3_model *m, const tg3_buffer_view *bv) {
+    const tg3_buffer *b;
+    uint64_t cap;
+    if (bv->buffer < 0 || (uint32_t)bv->buffer >= m->buffers_count) return 1;
+    b = &m->buffers[bv->buffer];
+    cap = b->byte_length ? b->byte_length : b->data.count;
+    return tg3__range_fits(bv->byte_offset, bv->byte_length, cap);
+}
+
+static int32_t tg3__accessor_span_ok(uint64_t count, uint64_t byte_offset,
+                                     uint64_t elem, uint64_t stride, uint64_t bv_len) {
+    uint64_t last = 0;
+    uint64_t span = 0;
+    if (stride < elem) return 0;
+    if (count > 0) {
+        uint64_t k = count - 1u;
+        if (k != 0 && stride > UINT64_MAX / k) return 0;
+        last = k * stride;
+        if (last > UINT64_MAX - elem) return 0;
+        span = last + elem;
+    }
+    return tg3__range_fits(byte_offset, span, bv_len);
+}
+
+static int32_t tg3__accessor_bv_ok(const tg3_model *m, const tg3_accessor *a,
+                                   int32_t cs, int32_t nc) {
+    uint64_t elem;
+    if (a->buffer_view >= 0 && (uint32_t)a->buffer_view < m->buffer_views_count) {
+        const tg3_buffer_view *bv = &m->buffer_views[a->buffer_view];
+        uint64_t stride;
+        elem = (uint64_t)cs * (uint64_t)nc;
+        stride = bv->byte_stride ? (uint64_t)bv->byte_stride : elem;
+        if (!tg3__accessor_span_ok(a->count, a->byte_offset, elem, stride, bv->byte_length)) return 0;
+    }
+    return 1;
+}
+
+static int32_t tg3__sparse_count_ok(int32_t sparse_count, uint64_t count) {
+    if (sparse_count < 0 || (uint64_t)sparse_count > count) return 0;
+    return 1;
+}
+
+static int32_t tg3__sparse_indices_ok(uint64_t n, int32_t isz, uint64_t byte_offset,
+                                      uint64_t bv_len) {
+    uint64_t bytes = 0;
+    if (isz <= 0) return 0;
+    if (n != 0 && (uint64_t)isz > UINT64_MAX / n) return 0;
+    bytes = n * (uint64_t)isz;
+    return tg3__range_fits(byte_offset, bytes, bv_len);
+}
+
+static int32_t tg3__sparse_values_ok(uint64_t n, uint64_t elem, uint64_t byte_offset,
+                                     uint64_t bv_len) {
+    uint64_t bytes = 0;
+    if (n != 0 && elem > UINT64_MAX / n) return 0;
+    bytes = n * elem;
+    return tg3__range_fits(byte_offset, bytes, bv_len);
+}
+
+static int32_t tg3__accessor_sparse_ok(const tg3_model *m, const tg3_accessor *a,
+                                       uint64_t elem) {
+    if (a->sparse.is_sparse) {
+        uint64_t n;
+        if (!tg3__sparse_count_ok(a->sparse.count, a->count)) return 0;
+        n = (uint64_t)a->sparse.count;
+        if (!tg3__ct_ok_for_sparse_index(a->sparse.indices.component_type)) return 0;
+        if (a->sparse.indices.buffer_view >= 0 &&
+            (uint32_t)a->sparse.indices.buffer_view < m->buffer_views_count) {
+            const tg3_buffer_view *bv = &m->buffer_views[a->sparse.indices.buffer_view];
+            int32_t isz = tg3_component_size(a->sparse.indices.component_type);
+            if (!tg3__sparse_indices_ok(n, isz, a->sparse.indices.byte_offset, bv->byte_length)) return 0;
+        }
+        if (a->sparse.values.buffer_view >= 0 &&
+            (uint32_t)a->sparse.values.buffer_view < m->buffer_views_count) {
+            const tg3_buffer_view *bv = &m->buffer_views[a->sparse.values.buffer_view];
+            if (!tg3__sparse_values_ok(n, elem, a->sparse.values.byte_offset, bv->byte_length)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int32_t tg3__accessor_ok(const tg3_model *m, const tg3_accessor *a) {
+    int32_t cs;
+    int32_t nc;
+    uint64_t elem;
+    if (!tg3__ct_ok_for_accessor(a->component_type)) return 0;
+    cs = tg3_component_size(a->component_type);
+    nc = tg3_num_components(a->type);
+    if (cs <= 0 || nc <= 0) return 0;
+    elem = (uint64_t)cs * (uint64_t)nc;
+    if (!tg3__accessor_bv_ok(m, a, cs, nc)) return 0;
+    if (!tg3__accessor_sparse_ok(m, a, elem)) return 0;
+    return 1;
+}
+
+static int32_t tg3__ranges_ok(const tg3_model *m) {
+    uint32_t i;
+
+    for (i = 0; i < m->buffers_count; ++i) {
+        if (!tg3__buffer_ok(&m->buffers[i])) return 0;
+    }
+    for (i = 0; i < m->buffer_views_count; ++i) {
+        if (!tg3__buffer_view_ok(m, &m->buffer_views[i])) return 0;
+    }
+    for (i = 0; i < m->accessors_count; ++i) {
+        if (!tg3__accessor_ok(m, &m->accessors[i])) return 0;
+    }
+    return 1;
+}
 
 /* Post-parse index validation. Walks every int32_t index field populated from
- * JSON and rejects out-of-range values so naive consumers cannot dereference
+ * JSON and reports out-of-range values so naive consumers cannot dereference
  * attacker-controlled indices into model arrays. Caps reported errors so a
- * pathological input does not flood the error stack. Returns 1 on success. */
+ * pathological input does not flood the error stack. The verdict comes from
+ * tg3__indices_ok; returns 1 on success.
+ *
+ * Every check is one call to a tg3__idx_repN helper whose `ok` argument is
+ * the verified tg3__idx_ok / tg3__opt_idx_ok, so the pass stays in the
+ * MiniC-translatable subset (formal/GlTF/C/Proofs/T2IndicesReport.lean).
+ * The counter saturates at the cap (only `errs < cap` and `errs == 0` are
+ * observed). */
 #define TG3__IDX_ERR_CAP 64
-static int tg3__validate_indices(tg3__parse_ctx *ctx, const tg3_model *m) {
+
+static int32_t tg3__idx_rep0(tg3__parse_ctx *ctx, int32_t errs, int32_t ok,
+                             const char *path, const char *fmt,
+                             int32_t idx, uint32_t n) {
+    if (ok) return errs;
+    if (errs < TG3__IDX_ERR_CAP) {
+        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
+                         TG3_ERR_INVALID_INDEX, path, fmt, idx, n);
+        return errs + 1;
+    }
+    return errs;
+}
+
+static int32_t tg3__idx_rep1(tg3__parse_ctx *ctx, int32_t errs, int32_t ok,
+                             const char *path, const char *fmt,
+                             uint32_t a, int32_t idx, uint32_t n) {
+    if (ok) return errs;
+    if (errs < TG3__IDX_ERR_CAP) {
+        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
+                         TG3_ERR_INVALID_INDEX, path, fmt, a, idx, n);
+        return errs + 1;
+    }
+    return errs;
+}
+
+static int32_t tg3__idx_rep2(tg3__parse_ctx *ctx, int32_t errs, int32_t ok,
+                             const char *path, const char *fmt,
+                             uint32_t a, uint32_t b, int32_t idx, uint32_t n) {
+    if (ok) return errs;
+    if (errs < TG3__IDX_ERR_CAP) {
+        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
+                         TG3_ERR_INVALID_INDEX, path, fmt, a, b, idx, n);
+        return errs + 1;
+    }
+    return errs;
+}
+
+static int32_t tg3__idx_rep3(tg3__parse_ctx *ctx, int32_t errs, int32_t ok,
+                             const char *path, const char *fmt,
+                             uint32_t a, uint32_t b, uint32_t c, int32_t idx, uint32_t n) {
+    if (ok) return errs;
+    if (errs < TG3__IDX_ERR_CAP) {
+        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
+                         TG3_ERR_INVALID_INDEX, path, fmt, a, b, c, idx, n);
+        return errs + 1;
+    }
+    return errs;
+}
+
+static int32_t tg3__idx_rep4(tg3__parse_ctx *ctx, int32_t errs, int32_t ok,
+                             const char *path, const char *fmt,
+                             uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+                             int32_t idx, uint32_t n) {
+    if (ok) return errs;
+    if (errs < TG3__IDX_ERR_CAP) {
+        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
+                         TG3_ERR_INVALID_INDEX, path, fmt, a, b, c, d, idx, n);
+        return errs + 1;
+    }
+    return errs;
+}
+
+static int32_t tg3__validate_indices(tg3__parse_ctx *ctx, const tg3_model *m) {
     uint32_t i, j;
-    int errs = 0;
-    /* Helper macros — push with format and bump error counter. Every call
-     * site passes at least one variadic arg, so plain __VA_ARGS__ (C11) is
-     * sufficient and avoids the GNU `, ##__VA_ARGS__` extension. */
-    #define TG3__IDX_BAD(path_str, fmt, ...) do { \
-        if (errs < TG3__IDX_ERR_CAP) { \
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR, \
-                             TG3_ERR_INVALID_INDEX, (path_str), fmt, __VA_ARGS__); \
-        } \
-        ++errs; \
-    } while (0)
-    #define TG3__CHECK_REQ(idx, max, path_str, fmt, ...) do { \
-        if ((idx) < 0 || (uint32_t)(idx) >= (max)) { \
-            TG3__IDX_BAD(path_str, fmt, __VA_ARGS__); \
-        } \
-    } while (0)
-    #define TG3__CHECK_OPT(idx, max, path_str, fmt, ...) do { \
-        if ((idx) != -1 && ((idx) < 0 || (uint32_t)(idx) >= (max))) { \
-            TG3__IDX_BAD(path_str, fmt, __VA_ARGS__); \
-        } \
-    } while (0)
+    int32_t errs = 0;
 
     if (m->default_scene != -1) {
-        TG3__CHECK_OPT(m->default_scene, m->scenes_count, "/scene",
-                       "default scene %d out of range [0,%u)",
-                       m->default_scene, m->scenes_count);
+        errs = tg3__idx_rep0(ctx, errs, tg3__opt_idx_ok(m->default_scene, m->scenes_count),
+                             "/scene", "default scene %d out of range [0,%u)",
+                             m->default_scene, m->scenes_count);
     }
     for (i = 0; i < m->buffer_views_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        TG3__CHECK_REQ(m->buffer_views[i].buffer, m->buffers_count,
-                       "/bufferViews", "bufferViews[%u].buffer %d out of range [0,%u)",
-                       i, m->buffer_views[i].buffer, m->buffers_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__idx_ok(m->buffer_views[i].buffer, m->buffers_count),
+                             "/bufferViews", "bufferViews[%u].buffer %d out of range [0,%u)",
+                             i, m->buffer_views[i].buffer, m->buffers_count);
     }
     for (i = 0; i < m->accessors_count && errs < TG3__IDX_ERR_CAP; ++i) {
         const tg3_accessor *a = &m->accessors[i];
-        TG3__CHECK_OPT(a->buffer_view, m->buffer_views_count, "/accessors",
-                       "accessors[%u].bufferView %d out of range [0,%u)",
-                       i, a->buffer_view, m->buffer_views_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(a->buffer_view, m->buffer_views_count),
+                             "/accessors", "accessors[%u].bufferView %d out of range [0,%u)",
+                             i, a->buffer_view, m->buffer_views_count);
         if (a->sparse.is_sparse) {
-            TG3__CHECK_REQ(a->sparse.indices.buffer_view, m->buffer_views_count,
-                           "/accessors", "accessors[%u].sparse.indices.bufferView %d out of range [0,%u)",
-                           i, a->sparse.indices.buffer_view, m->buffer_views_count);
-            TG3__CHECK_REQ(a->sparse.values.buffer_view, m->buffer_views_count,
-                           "/accessors", "accessors[%u].sparse.values.bufferView %d out of range [0,%u)",
-                           i, a->sparse.values.buffer_view, m->buffer_views_count);
+            errs = tg3__idx_rep1(ctx, errs, tg3__idx_ok(a->sparse.indices.buffer_view, m->buffer_views_count),
+                                 "/accessors", "accessors[%u].sparse.indices.bufferView %d out of range [0,%u)",
+                                 i, a->sparse.indices.buffer_view, m->buffer_views_count);
+            errs = tg3__idx_rep1(ctx, errs, tg3__idx_ok(a->sparse.values.buffer_view, m->buffer_views_count),
+                                 "/accessors", "accessors[%u].sparse.values.bufferView %d out of range [0,%u)",
+                                 i, a->sparse.values.buffer_view, m->buffer_views_count);
         }
     }
     for (i = 0; i < m->meshes_count && errs < TG3__IDX_ERR_CAP; ++i) {
@@ -1907,29 +2458,30 @@ static int tg3__validate_indices(tg3__parse_ctx *ctx, const tg3_model *m) {
         for (j = 0; j < me->primitives_count && errs < TG3__IDX_ERR_CAP; ++j) {
             const tg3_primitive *p = &me->primitives[j];
             uint32_t ai;
-            TG3__CHECK_OPT(p->indices, m->accessors_count, "/meshes",
-                           "meshes[%u].primitives[%u].indices %d out of range [0,%u)",
-                           i, j, p->indices, m->accessors_count);
-            TG3__CHECK_OPT(p->material, m->materials_count, "/meshes",
-                           "meshes[%u].primitives[%u].material %d out of range [0,%u)",
-                           i, j, p->material, m->materials_count);
+            uint32_t ti;
+            errs = tg3__idx_rep2(ctx, errs, tg3__opt_idx_ok(p->indices, m->accessors_count),
+                                 "/meshes", "meshes[%u].primitives[%u].indices %d out of range [0,%u)",
+                                 i, j, p->indices, m->accessors_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__opt_idx_ok(p->material, m->materials_count),
+                                 "/meshes", "meshes[%u].primitives[%u].material %d out of range [0,%u)",
+                                 i, j, p->material, m->materials_count);
             for (ai = 0; ai < p->attributes_count && errs < TG3__IDX_ERR_CAP; ++ai) {
-                TG3__CHECK_REQ(p->attributes[ai].value, m->accessors_count, "/meshes",
-                               "meshes[%u].primitives[%u].attributes[%u] %d out of range [0,%u)",
-                               i, j, ai, p->attributes[ai].value, m->accessors_count);
+                errs = tg3__idx_rep3(ctx, errs, tg3__idx_ok(p->attributes[ai].value, m->accessors_count),
+                                     "/meshes", "meshes[%u].primitives[%u].attributes[%u] %d out of range [0,%u)",
+                                     i, j, ai, p->attributes[ai].value, m->accessors_count);
             }
-            {
-                uint32_t ti;
-                for (ti = 0; ti < p->targets_count && errs < TG3__IDX_ERR_CAP; ++ti) {
-                    uint32_t tk;
-                    uint32_t tcount = p->target_attribute_counts ? p->target_attribute_counts[ti] : 0;
-                    const tg3_str_int_pair *tarr = p->targets ? p->targets[ti] : NULL;
-                    if (!tarr) continue;
-                    for (tk = 0; tk < tcount && errs < TG3__IDX_ERR_CAP; ++tk) {
-                        TG3__CHECK_REQ(tarr[tk].value, m->accessors_count, "/meshes",
-                                       "meshes[%u].primitives[%u].targets[%u][%u] %d out of range [0,%u)",
-                                       i, j, ti, tk, tarr[tk].value, m->accessors_count);
-                    }
+            for (ti = 0; ti < p->targets_count && errs < TG3__IDX_ERR_CAP; ++ti) {
+                uint32_t tk;
+                uint32_t tcount;
+                const tg3_str_int_pair *tarr;
+                if (!p->targets) continue;
+                tarr = p->targets[ti];
+                if (!tarr) continue;
+                tcount = p->target_attribute_counts ? p->target_attribute_counts[ti] : 0;
+                for (tk = 0; tk < tcount && errs < TG3__IDX_ERR_CAP; ++tk) {
+                    errs = tg3__idx_rep4(ctx, errs, tg3__idx_ok(tarr[tk].value, m->accessors_count),
+                                         "/meshes", "meshes[%u].primitives[%u].targets[%u][%u] %d out of range [0,%u)",
+                                         i, j, ti, tk, tarr[tk].value, m->accessors_count);
                 }
             }
         }
@@ -1937,184 +2489,186 @@ static int tg3__validate_indices(tg3__parse_ctx *ctx, const tg3_model *m) {
     for (i = 0; i < m->nodes_count && errs < TG3__IDX_ERR_CAP; ++i) {
         const tg3_node *n = &m->nodes[i];
         uint32_t k;
-        TG3__CHECK_OPT(n->mesh,   m->meshes_count,   "/nodes", "nodes[%u].mesh %d out of range [0,%u)",   i, n->mesh,   m->meshes_count);
-        TG3__CHECK_OPT(n->skin,   m->skins_count,    "/nodes", "nodes[%u].skin %d out of range [0,%u)",   i, n->skin,   m->skins_count);
-        TG3__CHECK_OPT(n->camera, m->cameras_count,  "/nodes", "nodes[%u].camera %d out of range [0,%u)", i, n->camera, m->cameras_count);
-        TG3__CHECK_OPT(n->light,  m->lights_count,   "/nodes", "nodes[%u].light %d out of range [0,%u)",  i, n->light,  m->lights_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(n->mesh, m->meshes_count),
+                             "/nodes", "nodes[%u].mesh %d out of range [0,%u)", i, n->mesh, m->meshes_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(n->skin, m->skins_count),
+                             "/nodes", "nodes[%u].skin %d out of range [0,%u)", i, n->skin, m->skins_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(n->camera, m->cameras_count),
+                             "/nodes", "nodes[%u].camera %d out of range [0,%u)", i, n->camera, m->cameras_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(n->light, m->lights_count),
+                             "/nodes", "nodes[%u].light %d out of range [0,%u)", i, n->light, m->lights_count);
         for (k = 0; k < n->children_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(n->children[k], m->nodes_count, "/nodes",
-                           "nodes[%u].children[%u] %d out of range [0,%u)",
-                           i, k, n->children[k], m->nodes_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(n->children[k], m->nodes_count),
+                                 "/nodes", "nodes[%u].children[%u] %d out of range [0,%u)",
+                                 i, k, n->children[k], m->nodes_count);
         }
     }
     for (i = 0; i < m->textures_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        TG3__CHECK_OPT(m->textures[i].source,  m->images_count,   "/textures",
-                       "textures[%u].source %d out of range [0,%u)",  i, m->textures[i].source,  m->images_count);
-        TG3__CHECK_OPT(m->textures[i].sampler, m->samplers_count, "/textures",
-                       "textures[%u].sampler %d out of range [0,%u)", i, m->textures[i].sampler, m->samplers_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(m->textures[i].source, m->images_count),
+                             "/textures", "textures[%u].source %d out of range [0,%u)",
+                             i, m->textures[i].source, m->images_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(m->textures[i].sampler, m->samplers_count),
+                             "/textures", "textures[%u].sampler %d out of range [0,%u)",
+                             i, m->textures[i].sampler, m->samplers_count);
     }
     for (i = 0; i < m->images_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        TG3__CHECK_OPT(m->images[i].buffer_view, m->buffer_views_count, "/images",
-                       "images[%u].bufferView %d out of range [0,%u)",
-                       i, m->images[i].buffer_view, m->buffer_views_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(m->images[i].buffer_view, m->buffer_views_count),
+                             "/images", "images[%u].bufferView %d out of range [0,%u)",
+                             i, m->images[i].buffer_view, m->buffer_views_count);
     }
     for (i = 0; i < m->skins_count && errs < TG3__IDX_ERR_CAP; ++i) {
         const tg3_skin *s = &m->skins[i];
         uint32_t k;
-        TG3__CHECK_OPT(s->inverse_bind_matrices, m->accessors_count, "/skins",
-                       "skins[%u].inverseBindMatrices %d out of range [0,%u)",
-                       i, s->inverse_bind_matrices, m->accessors_count);
-        TG3__CHECK_OPT(s->skeleton, m->nodes_count, "/skins",
-                       "skins[%u].skeleton %d out of range [0,%u)",
-                       i, s->skeleton, m->nodes_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(s->inverse_bind_matrices, m->accessors_count),
+                             "/skins", "skins[%u].inverseBindMatrices %d out of range [0,%u)",
+                             i, s->inverse_bind_matrices, m->accessors_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(s->skeleton, m->nodes_count),
+                             "/skins", "skins[%u].skeleton %d out of range [0,%u)",
+                             i, s->skeleton, m->nodes_count);
         for (k = 0; k < s->joints_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(s->joints[k], m->nodes_count, "/skins",
-                           "skins[%u].joints[%u] %d out of range [0,%u)",
-                           i, k, s->joints[k], m->nodes_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(s->joints[k], m->nodes_count),
+                                 "/skins", "skins[%u].joints[%u] %d out of range [0,%u)",
+                                 i, k, s->joints[k], m->nodes_count);
         }
     }
     for (i = 0; i < m->animations_count && errs < TG3__IDX_ERR_CAP; ++i) {
         const tg3_animation *an = &m->animations[i];
         uint32_t k;
         for (k = 0; k < an->channels_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(an->channels[k].sampler, an->samplers_count, "/animations",
-                           "animations[%u].channels[%u].sampler %d out of range [0,%u)",
-                           i, k, an->channels[k].sampler, an->samplers_count);
-            TG3__CHECK_OPT(an->channels[k].target.node, m->nodes_count, "/animations",
-                           "animations[%u].channels[%u].target.node %d out of range [0,%u)",
-                           i, k, an->channels[k].target.node, m->nodes_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(an->channels[k].sampler, an->samplers_count),
+                                 "/animations", "animations[%u].channels[%u].sampler %d out of range [0,%u)",
+                                 i, k, an->channels[k].sampler, an->samplers_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__opt_idx_ok(an->channels[k].target.node, m->nodes_count),
+                                 "/animations", "animations[%u].channels[%u].target.node %d out of range [0,%u)",
+                                 i, k, an->channels[k].target.node, m->nodes_count);
         }
         for (k = 0; k < an->samplers_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(an->samplers[k].input,  m->accessors_count, "/animations",
-                           "animations[%u].samplers[%u].input %d out of range [0,%u)",
-                           i, k, an->samplers[k].input,  m->accessors_count);
-            TG3__CHECK_REQ(an->samplers[k].output, m->accessors_count, "/animations",
-                           "animations[%u].samplers[%u].output %d out of range [0,%u)",
-                           i, k, an->samplers[k].output, m->accessors_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(an->samplers[k].input, m->accessors_count),
+                                 "/animations", "animations[%u].samplers[%u].input %d out of range [0,%u)",
+                                 i, k, an->samplers[k].input, m->accessors_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(an->samplers[k].output, m->accessors_count),
+                                 "/animations", "animations[%u].samplers[%u].output %d out of range [0,%u)",
+                                 i, k, an->samplers[k].output, m->accessors_count);
         }
     }
     for (i = 0; i < m->scenes_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        uint32_t k;
         const tg3_scene *s = &m->scenes[i];
+        uint32_t k;
         for (k = 0; k < s->nodes_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(s->nodes[k], m->nodes_count, "/scenes",
-                           "scenes[%u].nodes[%u] %d out of range [0,%u)",
-                           i, k, s->nodes[k], m->nodes_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(s->nodes[k], m->nodes_count),
+                                 "/scenes", "scenes[%u].nodes[%u] %d out of range [0,%u)",
+                                 i, k, s->nodes[k], m->nodes_count);
         }
         for (k = 0; k < s->audio_emitters_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(s->audio_emitters[k], m->audio_emitters_count, "/scenes",
-                           "scenes[%u].audio_emitters[%u] %d out of range [0,%u)",
-                           i, k, s->audio_emitters[k], m->audio_emitters_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(s->audio_emitters[k], m->audio_emitters_count),
+                                 "/scenes", "scenes[%u].audio_emitters[%u] %d out of range [0,%u)",
+                                 i, k, s->audio_emitters[k], m->audio_emitters_count);
         }
     }
     /* Extension index fields (KHR_audio, MSFT_lod). */
     for (i = 0; i < m->nodes_count && errs < TG3__IDX_ERR_CAP; ++i) {
         const tg3_node *n = &m->nodes[i];
         uint32_t k;
-        TG3__CHECK_OPT(n->emitter, m->audio_emitters_count, "/nodes",
-                       "nodes[%u].emitter %d out of range [0,%u)",
-                       i, n->emitter, m->audio_emitters_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(n->emitter, m->audio_emitters_count),
+                             "/nodes", "nodes[%u].emitter %d out of range [0,%u)",
+                             i, n->emitter, m->audio_emitters_count);
         for (k = 0; k < n->lods_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(n->lods[k], m->nodes_count, "/nodes",
-                           "nodes[%u].lods[%u] %d out of range [0,%u)",
-                           i, k, n->lods[k], m->nodes_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(n->lods[k], m->nodes_count),
+                                 "/nodes", "nodes[%u].lods[%u] %d out of range [0,%u)",
+                                 i, k, n->lods[k], m->nodes_count);
         }
     }
     for (i = 0; i < m->materials_count && errs < TG3__IDX_ERR_CAP; ++i) {
         const tg3_material *mat = &m->materials[i];
         uint32_t k;
-        TG3__CHECK_OPT(mat->pbr_metallic_roughness.base_color_texture.index, m->textures_count, "/materials",
-                       "materials[%u].baseColorTexture.index %d out of range [0,%u)",
-                       i, mat->pbr_metallic_roughness.base_color_texture.index, m->textures_count);
-        TG3__CHECK_OPT(mat->pbr_metallic_roughness.metallic_roughness_texture.index, m->textures_count, "/materials",
-                       "materials[%u].metallicRoughnessTexture.index %d out of range [0,%u)",
-                       i, mat->pbr_metallic_roughness.metallic_roughness_texture.index, m->textures_count);
-        TG3__CHECK_OPT(mat->normal_texture.index, m->textures_count, "/materials",
-                       "materials[%u].normalTexture.index %d out of range [0,%u)",
-                       i, mat->normal_texture.index, m->textures_count);
-        TG3__CHECK_OPT(mat->occlusion_texture.index, m->textures_count, "/materials",
-                       "materials[%u].occlusionTexture.index %d out of range [0,%u)",
-                       i, mat->occlusion_texture.index, m->textures_count);
-        TG3__CHECK_OPT(mat->emissive_texture.index, m->textures_count, "/materials",
-                       "materials[%u].emissiveTexture.index %d out of range [0,%u)",
-                       i, mat->emissive_texture.index, m->textures_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(mat->pbr_metallic_roughness.base_color_texture.index, m->textures_count),
+                             "/materials", "materials[%u].baseColorTexture.index %d out of range [0,%u)",
+                             i, mat->pbr_metallic_roughness.base_color_texture.index, m->textures_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(mat->pbr_metallic_roughness.metallic_roughness_texture.index, m->textures_count),
+                             "/materials", "materials[%u].metallicRoughnessTexture.index %d out of range [0,%u)",
+                             i, mat->pbr_metallic_roughness.metallic_roughness_texture.index, m->textures_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(mat->normal_texture.index, m->textures_count),
+                             "/materials", "materials[%u].normalTexture.index %d out of range [0,%u)",
+                             i, mat->normal_texture.index, m->textures_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(mat->occlusion_texture.index, m->textures_count),
+                             "/materials", "materials[%u].occlusionTexture.index %d out of range [0,%u)",
+                             i, mat->occlusion_texture.index, m->textures_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(mat->emissive_texture.index, m->textures_count),
+                             "/materials", "materials[%u].emissiveTexture.index %d out of range [0,%u)",
+                             i, mat->emissive_texture.index, m->textures_count);
         for (k = 0; k < mat->lods_count && errs < TG3__IDX_ERR_CAP; ++k) {
-            TG3__CHECK_REQ(mat->lods[k], m->materials_count, "/materials",
-                           "materials[%u].lods[%u] %d out of range [0,%u)",
-                           i, k, mat->lods[k], m->materials_count);
+            errs = tg3__idx_rep2(ctx, errs, tg3__idx_ok(mat->lods[k], m->materials_count),
+                                 "/materials", "materials[%u].lods[%u] %d out of range [0,%u)",
+                                 i, k, mat->lods[k], m->materials_count);
         }
     }
     for (i = 0; i < m->audio_sources_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        TG3__CHECK_OPT(m->audio_sources[i].buffer_view, m->buffer_views_count,
-                       "/extensions/KHR_audio/sources",
-                       "audio_sources[%u].bufferView %d out of range [0,%u)",
-                       i, m->audio_sources[i].buffer_view, m->buffer_views_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(m->audio_sources[i].buffer_view, m->buffer_views_count),
+                             "/extensions/KHR_audio/sources",
+                             "audio_sources[%u].bufferView %d out of range [0,%u)",
+                             i, m->audio_sources[i].buffer_view, m->buffer_views_count);
     }
     for (i = 0; i < m->audio_emitters_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        TG3__CHECK_OPT(m->audio_emitters[i].source, m->audio_sources_count,
-                       "/extensions/KHR_audio/emitters",
-                       "audio_emitters[%u].source %d out of range [0,%u)",
-                       i, m->audio_emitters[i].source, m->audio_sources_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__opt_idx_ok(m->audio_emitters[i].source, m->audio_sources_count),
+                             "/extensions/KHR_audio/emitters",
+                             "audio_emitters[%u].source %d out of range [0,%u)",
+                             i, m->audio_emitters[i].source, m->audio_sources_count);
     }
     for (i = 0; i < m->thumbnails_count && errs < TG3__IDX_ERR_CAP; ++i) {
-        TG3__CHECK_REQ(m->thumbnails[i], m->images_count, "/thumbnails",
-                       "thumbnails[%u] %d out of range [0,%u)",
-                       i, m->thumbnails[i], m->images_count);
+        errs = tg3__idx_rep1(ctx, errs, tg3__idx_ok(m->thumbnails[i], m->images_count),
+                             "/thumbnails", "thumbnails[%u] %d out of range [0,%u)",
+                             i, m->thumbnails[i], m->images_count);
     }
 
-    #undef TG3__CHECK_OPT
-    #undef TG3__CHECK_REQ
-    #undef TG3__IDX_BAD
+    /* The verdict comes from the verified predicate; the loops above only
+     * produce the human-readable messages. */
+    if (!tg3__indices_ok(m)) {
+        if (errs == 0) {
+            tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_INDEX,
+                            "An index field is out of range", NULL, -1);
+        }
+        return 0;
+    }
     return errs == 0;
 }
 
-static int tg3__valid_accessor_component_type(int32_t component_type) {
-    switch (component_type) {
-        case TG3_COMPONENT_TYPE_BYTE:
-        case TG3_COMPONENT_TYPE_UNSIGNED_BYTE:
-        case TG3_COMPONENT_TYPE_SHORT:
-        case TG3_COMPONENT_TYPE_UNSIGNED_SHORT:
-        case TG3_COMPONENT_TYPE_UNSIGNED_INT:
-        case TG3_COMPONENT_TYPE_FLOAT:
-            return 1;
-        default:
-            return 0;
-    }
+/* Reports a byte range [off, off+len) that does not fit in a bufferView of
+ * length bv_len; returns whether it fits (the verified tg3__range_fits). */
+static int32_t tg3__rep_range(tg3__parse_ctx *ctx, uint64_t off, uint64_t len,
+                              uint64_t bv_len, const char *what) {
+    if (tg3__range_fits(off, len, bv_len)) return 1;
+    tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
+                     TG3_ERR_INVALID_ACCESSOR, "/accessors",
+                     "%s byte range [%llu,%llu) exceeds bufferView length %llu",
+                     what, (unsigned long long)off,
+                     (unsigned long long)(off > UINT64_MAX - len ? UINT64_MAX : off + len),
+                     (unsigned long long)bv_len);
+    return 0;
 }
 
-static int tg3__valid_sparse_index_component_type(int32_t component_type) {
-    return component_type == TG3_COMPONENT_TYPE_UNSIGNED_BYTE ||
-           component_type == TG3_COMPONENT_TYPE_UNSIGNED_SHORT ||
-           component_type == TG3_COMPONENT_TYPE_UNSIGNED_INT;
-}
-
-static int tg3__validate_range_in_buffer_view(tg3__parse_ctx *ctx,
-                                              const tg3_buffer_view *bv,
-                                              uint64_t byte_offset,
-                                              uint64_t byte_length,
-                                              const char *what) {
-    uint64_t end;
-    int overflow = tg3__u64_add_overflow(byte_offset, byte_length, &end);
-    if (overflow || end > bv->byte_length) {
-        tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                         TG3_ERR_INVALID_ACCESSOR, "/accessors",
-                         "%s byte range [%llu,%llu) exceeds bufferView length %llu",
-                         what,
-                         (unsigned long long)byte_offset,
-                         (unsigned long long)(overflow ? UINT64_MAX : end),
-                         (unsigned long long)bv->byte_length);
-        return 0;
-    }
-    return 1;
-}
-
-static int tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
+/* Diagnostic pass for the range rules.  Every check reuses a verified
+ * predicate of tg3__ranges_ok (or its arithmetic); messages go to the error
+ * stack only, and the returned flag is discarded by tg3__validate_model. */
+static int32_t tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
     uint32_t i;
-    int ok = 1;
+    int32_t ok = 1;
+    int32_t pred_ok;
+    const tg3_buffer *b;
+    const tg3_buffer_view *bv;
+    const tg3_accessor *a;
+    int32_t cs;
+    int32_t nc;
+    uint64_t elem;
+    uint64_t stride;
+    uint64_t k;
+    uint64_t span;
+    uint64_t n;
+    int32_t isz;
+    int32_t fits;
 
     for (i = 0; i < m->buffers_count; ++i) {
-        const tg3_buffer *b = &m->buffers[i];
-        if (b->data.count > 0 && b->byte_length > b->data.count) {
+        b = &m->buffers[i];
+        if (!tg3__buffer_ok(b)) {
             tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                              TG3_ERR_BUFFER_SIZE_MISMATCH, "/buffers",
                              "buffers[%u].byteLength %llu exceeds loaded data size %llu",
@@ -2125,17 +2679,8 @@ static int tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
     }
 
     for (i = 0; i < m->buffer_views_count; ++i) {
-        const tg3_buffer_view *bv = &m->buffer_views[i];
-        const tg3_buffer *b;
-        uint64_t buffer_size;
-        uint64_t end;
-        if (bv->buffer < 0 || (uint32_t)bv->buffer >= m->buffers_count) {
-            continue;
-        }
-        b = &m->buffers[bv->buffer];
-        buffer_size = b->byte_length ? b->byte_length : b->data.count;
-        if (tg3__u64_add_overflow(bv->byte_offset, bv->byte_length, &end) ||
-            end > buffer_size) {
+        bv = &m->buffer_views[i];
+        if (!tg3__buffer_view_ok(m, bv)) {
             tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                              TG3_ERR_INVALID_BUFFER_VIEW, "/bufferViews",
                              "bufferViews[%u] byte range exceeds buffers[%d].byteLength",
@@ -2145,11 +2690,8 @@ static int tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
     }
 
     for (i = 0; i < m->accessors_count; ++i) {
-        const tg3_accessor *a = &m->accessors[i];
-        int32_t comp_size;
-        int32_t num_comp;
-        uint64_t elem_size;
-        if (!tg3__valid_accessor_component_type(a->component_type)) {
+        a = &m->accessors[i];
+        if (!tg3__ct_ok_for_accessor(a->component_type)) {
             tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                              TG3_ERR_INVALID_ACCESSOR, "/accessors",
                              "accessors[%u].componentType %d is invalid",
@@ -2157,44 +2699,37 @@ static int tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
             ok = 0;
             continue;
         }
-        comp_size = tg3_component_size(a->component_type);
-        num_comp = tg3_num_components(a->type);
-        if (comp_size <= 0 || num_comp <= 0) {
+        cs = tg3_component_size(a->component_type);
+        nc = tg3_num_components(a->type);
+        if (cs <= 0 || nc <= 0) {
             tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                              TG3_ERR_INVALID_ACCESSOR, "/accessors",
                              "accessors[%u].type %d is invalid", i, a->type);
             ok = 0;
             continue;
         }
-        if (tg3__u64_mul_overflow((uint64_t)comp_size, (uint64_t)num_comp, &elem_size)) {
-            tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
-                             TG3_ERR_INVALID_ACCESSOR, "/accessors",
-                             "accessors[%u] element size overflows", i);
-            ok = 0;
-            continue;
-        }
+        /* cs <= 4 and nc <= 16: the element size cannot overflow. */
+        elem = (uint64_t)cs * (uint64_t)nc;
         if (a->buffer_view >= 0 && (uint32_t)a->buffer_view < m->buffer_views_count) {
-            const tg3_buffer_view *bv = &m->buffer_views[a->buffer_view];
-            uint64_t stride = bv->byte_stride ? (uint64_t)bv->byte_stride : elem_size;
-            uint64_t last_offset = 0;
-            uint64_t span = 0;
-            if (stride < elem_size ||
+            bv = &m->buffer_views[a->buffer_view];
+            stride = bv->byte_stride ? (uint64_t)bv->byte_stride : elem;
+            span = 0;
+            k = a->count > 0 ? a->count - 1u : 0;
+            if (stride < elem ||
                 (a->count > 0 &&
-                 (tg3__u64_mul_overflow(a->count - 1u, stride, &last_offset) ||
-                  tg3__u64_add_overflow(last_offset, elem_size, &span)))) {
+                 ((k != 0 && stride > UINT64_MAX / k) || k * stride > UINT64_MAX - elem))) {
                 tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                                  TG3_ERR_INVALID_ACCESSOR, "/accessors",
                                  "accessors[%u] byte stride/count overflows", i);
                 ok = 0;
-            } else if (!tg3__validate_range_in_buffer_view(ctx, bv, a->byte_offset,
-                                                           a->count > 0 ? span : 0,
-                                                           "accessor")) {
-                ok = 0;
+            } else {
+                if (a->count > 0) span = k * stride + elem;
+                fits = tg3__rep_range(ctx, a->byte_offset, span, bv->byte_length, "accessor");
+                if (!fits) ok = 0;
             }
         }
         if (a->sparse.is_sparse) {
-            uint64_t sparse_count;
-            if (a->sparse.count < 0 || (uint64_t)a->sparse.count > a->count) {
+            if (!tg3__sparse_count_ok(a->sparse.count, a->count)) {
                 tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                                  TG3_ERR_INVALID_ACCESSOR, "/accessors",
                                  "accessors[%u].sparse.count %d is invalid",
@@ -2202,8 +2737,8 @@ static int tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
                 ok = 0;
                 continue;
             }
-            sparse_count = (uint64_t)a->sparse.count;
-            if (!tg3__valid_sparse_index_component_type(a->sparse.indices.component_type)) {
+            n = (uint64_t)a->sparse.count;
+            if (!tg3__ct_ok_for_sparse_index(a->sparse.indices.component_type)) {
                 tg3__error_pushf(ctx->errors, ctx->arena, TG3_SEVERITY_ERROR,
                                  TG3_ERR_INVALID_ACCESSOR, "/accessors",
                                  "accessors[%u].sparse.indices.componentType %d is invalid",
@@ -2212,30 +2747,39 @@ static int tg3__validate_resources(tg3__parse_ctx *ctx, const tg3_model *m) {
             }
             if (a->sparse.indices.buffer_view >= 0 &&
                 (uint32_t)a->sparse.indices.buffer_view < m->buffer_views_count) {
-                const tg3_buffer_view *bv = &m->buffer_views[a->sparse.indices.buffer_view];
-                uint64_t bytes = 0;
-                int32_t idx_size_i = tg3_component_size(a->sparse.indices.component_type);
-                if (idx_size_i <= 0 ||
-                    tg3__u64_mul_overflow(sparse_count, (uint64_t)idx_size_i, &bytes) ||
-                    !tg3__validate_range_in_buffer_view(ctx, bv, a->sparse.indices.byte_offset,
-                                                        bytes, "sparse indices")) {
+                bv = &m->buffer_views[a->sparse.indices.buffer_view];
+                isz = tg3_component_size(a->sparse.indices.component_type);
+                if (isz <= 0 || (n != 0 && (uint64_t)isz > UINT64_MAX / n)) {
                     ok = 0;
+                } else {
+                    fits = tg3__rep_range(ctx, a->sparse.indices.byte_offset,
+                                          n * (uint64_t)isz, bv->byte_length,
+                                          "sparse indices");
+                    if (!fits) ok = 0;
                 }
             }
             if (a->sparse.values.buffer_view >= 0 &&
                 (uint32_t)a->sparse.values.buffer_view < m->buffer_views_count) {
-                const tg3_buffer_view *bv = &m->buffer_views[a->sparse.values.buffer_view];
-                uint64_t bytes = 0;
-                if (tg3__u64_mul_overflow(sparse_count, elem_size, &bytes) ||
-                    !tg3__validate_range_in_buffer_view(ctx, bv, a->sparse.values.byte_offset,
-                                                        bytes, "sparse values")) {
+                bv = &m->buffer_views[a->sparse.values.buffer_view];
+                if (n != 0 && elem > UINT64_MAX / n) {
                     ok = 0;
+                } else {
+                    fits = tg3__rep_range(ctx, a->sparse.values.byte_offset, n * elem,
+                                          bv->byte_length, "sparse values");
+                    if (!fits) ok = 0;
                 }
             }
         }
     }
 
-    return ok;
+    /* Verdict from the verified predicate (see tg3__ranges_ok); `ok` only
+     * reflects whether this reporting pass found something to say. */
+    pred_ok = tg3__ranges_ok(m);
+    if (!pred_ok && ok) {
+        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_ACCESSOR,
+                        "An accessor/bufferView byte range is out of bounds", NULL, -1);
+    }
+    return ok && pred_ok;
 }
 
 /* ---- Verified core: spec-conformance rules ---------------------------------
@@ -2459,127 +3003,161 @@ static uint32_t tg3__spec_model_mask(const tg3_model *m) {
     return r;
 }
 
-typedef struct tg3__rule_msg {
-    uint32_t    bit;
-    const char *msg;
-} tg3__rule_msg;
+/* Rule messages, by object kind and rule bit index (bit k of a mask is
+ * rule k). Written as a switch over literals so the reporting pass stays in
+ * the MiniC-translatable subset (no global tables). */
+#define TG3__SPEC_KIND_MODEL     0u
+#define TG3__SPEC_KIND_BUFFER    1u
+#define TG3__SPEC_KIND_BV        2u
+#define TG3__SPEC_KIND_ACC       3u
+#define TG3__SPEC_KIND_MESH      4u
+#define TG3__SPEC_KIND_MAT       5u
+#define TG3__SPEC_KIND_CAM       6u
+#define TG3__SPEC_KIND_SAMPLER   7u
+#define TG3__SPEC_KIND_SKIN      8u
+#define TG3__SPEC_KIND_LIGHT     9u
+#define TG3__SPEC_KIND_ANIM     10u
 
-static const tg3__rule_msg tg3__msgs_buffer[] = {
-    { TG3__R_BUFFER_LENGTH, "byteLength must be >= 1" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_bv[] = {
-    { TG3__R_BV_LENGTH, "byteLength must be >= 1" },
-    { TG3__R_BV_STRIDE, "byteStride must be a multiple of 4 in [4,252]" },
-    { TG3__R_BV_TARGET, "target must be 34962 or 34963" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_acc[] = {
-    { TG3__R_ACC_COUNT, "count must be >= 1" },
-    { TG3__R_ACC_MINMAX, "min/max must have one entry per component" },
-    { TG3__R_ACC_ALIGN, "byteOffset must be a multiple of the component size" },
-    { TG3__R_ACC_NORMALIZED, "normalized must be false for FLOAT and UNSIGNED_INT" },
-    { TG3__R_ACC_SPARSE_COUNT, "sparse.count must be >= 1" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_mesh[] = {
-    { TG3__R_MESH_NO_PRIMITIVES, "primitives must not be empty" },
-    { TG3__R_MESH_MODE, "primitive mode must be in [0,6]" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_mat[] = {
-    { TG3__R_MAT_ALPHA_MODE, "alphaMode must be OPAQUE, MASK or BLEND" },
-    { TG3__R_MAT_ALPHA_CUTOFF, "alphaCutoff must be >= 0" },
-    { TG3__R_MAT_FACTOR_RANGE, "color/metallic/roughness/strength factors must be in [0,1]" },
-    { TG3__R_MAT_TEXCOORD, "texCoord must be >= 0" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_cam[] = {
-    { TG3__R_CAM_TYPE, "type must be perspective or orthographic" },
-    { TG3__R_CAM_PARAMS, "projection parameters out of range" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_sampler[] = {
-    { TG3__R_SAMPLER_MAG, "magFilter must be 9728 or 9729" },
-    { TG3__R_SAMPLER_MIN, "minFilter must be one of 9728,9729,9984..9987" },
-    { TG3__R_SAMPLER_WRAP, "wrapS/wrapT must be 33071, 33648 or 10497" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_skin[] = {
-    { TG3__R_SKIN_NO_JOINTS, "joints must not be empty" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_light[] = {
-    { TG3__R_LIGHT_TYPE, "type must be directional, point or spot" },
-    { TG3__R_LIGHT_RANGE, "range must be >= 0" }, { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_anim[] = {
-    { TG3__R_ANIM_NO_CHANNELS, "channels must not be empty" },
-    { TG3__R_ANIM_NO_SAMPLERS, "samplers must not be empty" },
-    { TG3__R_ANIM_PATH, "channel target.path is invalid" },
-    { TG3__R_ANIM_INTERPOLATION, "sampler interpolation must be LINEAR, STEP or CUBICSPLINE" },
-    { 0, NULL } };
-static const tg3__rule_msg tg3__msgs_model[] = {
-    { TG3__R_MODEL_EXT_REQUIRED, "every extensionsRequired entry must be in extensionsUsed" },
-    { 0, NULL } };
+static const char *tg3__spec_rule_msg(uint32_t kind, uint32_t k) {
+    switch (kind * 16u + k) {
+    case 0u:   return "every extensionsRequired entry must be in extensionsUsed";
+    case 16u:  return "byteLength must be >= 1";
+    case 32u:  return "byteLength must be >= 1";
+    case 33u:  return "byteStride must be a multiple of 4 in [4,252]";
+    case 34u:  return "target must be 34962 or 34963";
+    case 48u:  return "count must be >= 1";
+    case 49u:  return "min/max must have one entry per component";
+    case 50u:  return "byteOffset must be a multiple of the component size";
+    case 51u:  return "normalized must be false for FLOAT and UNSIGNED_INT";
+    case 52u:  return "sparse.count must be >= 1";
+    case 64u:  return "primitives must not be empty";
+    case 65u:  return "primitive mode must be in [0,6]";
+    case 80u:  return "alphaMode must be OPAQUE, MASK or BLEND";
+    case 81u:  return "alphaCutoff must be >= 0";
+    case 82u:  return "color/metallic/roughness/strength factors must be in [0,1]";
+    case 83u:  return "texCoord must be >= 0";
+    case 96u:  return "type must be perspective or orthographic";
+    case 97u:  return "projection parameters out of range";
+    case 112u: return "magFilter must be 9728 or 9729";
+    case 113u: return "minFilter must be one of 9728,9729,9984..9987";
+    case 114u: return "wrapS/wrapT must be 33071, 33648 or 10497";
+    case 128u: return "joints must not be empty";
+    case 144u: return "type must be directional, point or spot";
+    case 145u: return "range must be >= 0";
+    case 160u: return "channels must not be empty";
+    case 161u: return "samplers must not be empty";
+    case 162u: return "channel target.path is invalid";
+    case 163u: return "sampler interpolation must be LINEAR, STEP or CUBICSPLINE";
+    default:   return NULL;
+    }
+}
 
-#define TG3__SPEC_REPORT_CAP 64
+#define TG3__SPEC_REPORT_CAP 64u
 
-typedef struct tg3__spec_reporter {
-    tg3__parse_ctx *ctx;
-    tg3_severity    sev;
-    uint32_t        reported;
-    uint32_t        violations;
-} tg3__spec_reporter;
-
-static void tg3__spec_report(tg3__spec_reporter *rep, uint32_t mask,
-                             const tg3__rule_msg *msgs, const char *path,
-                             const char *what, uint32_t index) {
+/* Push one diagnostic per violated rule of `mask` while fewer than
+ * TG3__SPEC_REPORT_CAP have been pushed; returns the updated push count.
+ * Reporting only: the verdict is tg3__spec_ok. */
+static uint32_t tg3__spec_report(tg3__parse_ctx *ctx, int32_t sev, uint32_t reported,
+                                 uint32_t mask, uint32_t kind, const char *path,
+                                 const char *what, uint32_t index) {
     uint32_t k;
-    if (!mask) return;
-    for (k = 0; msgs[k].msg; ++k) {
-        if (!(mask & msgs[k].bit)) continue;
-        ++rep->violations;
-        if (rep->reported < TG3__SPEC_REPORT_CAP) {
-            ++rep->reported;
-            tg3__error_pushf(rep->ctx->errors, rep->ctx->arena, rep->sev,
+    if (!mask) return reported;
+    for (k = 0; k < 16u; ++k) {
+        const char *msg = tg3__spec_rule_msg(kind, k);
+        if (!msg) break;
+        if (!(mask & (1u << k))) continue;
+        if (reported < TG3__SPEC_REPORT_CAP) {
+            reported = reported + 1u;
+            tg3__error_pushf(ctx->errors, ctx->arena, (tg3_severity)sev,
                              TG3_ERR_INVALID_VALUE, path, "%s[%u]: %s",
-                             what, (unsigned)index, msgs[k].msg);
+                             what, index, msg);
         }
     }
+    return reported;
 }
 
-/* Returns the number of spec-rule violations. They are pushed as warnings
- * (TG3_PERMISSIVE) or errors (TG3_STRICT). */
-static uint32_t tg3__validate_spec(tg3__parse_ctx *ctx, const tg3_model *m) {
-    tg3__spec_reporter rep;
+/* Pushes spec-rule violations as warnings (TG3_PERMISSIVE) or errors
+ * (TG3_STRICT), at most TG3__SPEC_REPORT_CAP of them. */
+static void tg3__validate_spec(tg3__parse_ctx *ctx, const tg3_model *m) {
     uint32_t i;
-    rep.ctx = ctx;
-    rep.sev = ctx->opts.strictness == TG3_STRICT ? TG3_SEVERITY_ERROR : TG3_SEVERITY_WARNING;
-    rep.reported = 0;
-    rep.violations = 0;
-    tg3__spec_report(&rep, tg3__spec_model_mask(m), tg3__msgs_model, "/", "model", 0);
+    uint32_t n = 0;
+    int32_t sev = ctx->opts.strictness == TG3_STRICT ? (int32_t)TG3_SEVERITY_ERROR
+                                                     : (int32_t)TG3_SEVERITY_WARNING;
+    n = tg3__spec_report(ctx, sev, n, tg3__spec_model_mask(m), TG3__SPEC_KIND_MODEL, "/", "model", 0u);
     for (i = 0; i < m->buffers_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_buffer_mask(&m->buffers[i]), tg3__msgs_buffer, "/buffers", "buffers", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_buffer_mask(&m->buffers[i]), TG3__SPEC_KIND_BUFFER, "/buffers", "buffers", i);
     for (i = 0; i < m->buffer_views_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_buffer_view_mask(&m->buffer_views[i]), tg3__msgs_bv, "/bufferViews", "bufferViews", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_buffer_view_mask(&m->buffer_views[i]), TG3__SPEC_KIND_BV, "/bufferViews", "bufferViews", i);
     for (i = 0; i < m->accessors_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_accessor_mask(&m->accessors[i]), tg3__msgs_acc, "/accessors", "accessors", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_accessor_mask(&m->accessors[i]), TG3__SPEC_KIND_ACC, "/accessors", "accessors", i);
     for (i = 0; i < m->meshes_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_mesh_mask(&m->meshes[i]), tg3__msgs_mesh, "/meshes", "meshes", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_mesh_mask(&m->meshes[i]), TG3__SPEC_KIND_MESH, "/meshes", "meshes", i);
     for (i = 0; i < m->materials_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_material_mask(&m->materials[i]), tg3__msgs_mat, "/materials", "materials", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_material_mask(&m->materials[i]), TG3__SPEC_KIND_MAT, "/materials", "materials", i);
     for (i = 0; i < m->cameras_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_camera_mask(&m->cameras[i]), tg3__msgs_cam, "/cameras", "cameras", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_camera_mask(&m->cameras[i]), TG3__SPEC_KIND_CAM, "/cameras", "cameras", i);
     for (i = 0; i < m->samplers_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_sampler_mask(&m->samplers[i]), tg3__msgs_sampler, "/samplers", "samplers", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_sampler_mask(&m->samplers[i]), TG3__SPEC_KIND_SAMPLER, "/samplers", "samplers", i);
     for (i = 0; i < m->skins_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_skin_mask(&m->skins[i]), tg3__msgs_skin, "/skins", "skins", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_skin_mask(&m->skins[i]), TG3__SPEC_KIND_SKIN, "/skins", "skins", i);
     for (i = 0; i < m->lights_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_light_mask(&m->lights[i]), tg3__msgs_light,
-                         "/extensions/KHR_lights_punctual/lights", "lights", i);
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_light_mask(&m->lights[i]), TG3__SPEC_KIND_LIGHT,
+                             "/extensions/KHR_lights_punctual/lights", "lights", i);
     for (i = 0; i < m->animations_count; ++i)
-        tg3__spec_report(&rep, tg3__spec_animation_mask(&m->animations[i]), tg3__msgs_anim, "/animations", "animations", i);
-    return rep.violations;
+        n = tg3__spec_report(ctx, sev, n, tg3__spec_animation_mask(&m->animations[i]), TG3__SPEC_KIND_ANIM, "/animations", "animations", i);
 }
 
-/* Runs all post-parse checks. Returns TG3_OK or the code of the first failing
- * rule class. */
+/* Pure spec-conformance verdict: 1 iff every tg3__spec_*_mask is zero
+ * (verified core; tg3__validate_spec only reports). */
+static int tg3__spec_ok(const tg3_model *m) {
+    uint32_t i;
+    if (tg3__spec_model_mask(m) != 0u) return 0;
+    for (i = 0; i < m->buffers_count; ++i)
+        if (tg3__spec_buffer_mask(&m->buffers[i]) != 0u) return 0;
+    for (i = 0; i < m->buffer_views_count; ++i)
+        if (tg3__spec_buffer_view_mask(&m->buffer_views[i]) != 0u) return 0;
+    for (i = 0; i < m->accessors_count; ++i)
+        if (tg3__spec_accessor_mask(&m->accessors[i]) != 0u) return 0;
+    for (i = 0; i < m->meshes_count; ++i)
+        if (tg3__spec_mesh_mask(&m->meshes[i]) != 0u) return 0;
+    for (i = 0; i < m->materials_count; ++i)
+        if (tg3__spec_material_mask(&m->materials[i]) != 0u) return 0;
+    for (i = 0; i < m->cameras_count; ++i)
+        if (tg3__spec_camera_mask(&m->cameras[i]) != 0u) return 0;
+    for (i = 0; i < m->samplers_count; ++i)
+        if (tg3__spec_sampler_mask(&m->samplers[i]) != 0u) return 0;
+    for (i = 0; i < m->skins_count; ++i)
+        if (tg3__spec_skin_mask(&m->skins[i]) != 0u) return 0;
+    for (i = 0; i < m->lights_count; ++i)
+        if (tg3__spec_light_mask(&m->lights[i]) != 0u) return 0;
+    for (i = 0; i < m->animations_count; ++i)
+        if (tg3__spec_animation_mask(&m->animations[i]) != 0u) return 0;
+    return 1;
+}
+
+/* Pure validation verdict (verified core): the code of the first failing
+ * rule class, mirroring Validate.validate. */
+static int32_t tg3__validate_code(const tg3_model *m, int32_t validate_indices,
+                                  int32_t validate_ranges, int32_t strict) {
+    if (validate_indices && !tg3__indices_ok(m)) return 31; /* TG3_ERR_INVALID_INDEX */
+    if (validate_ranges && !tg3__ranges_ok(m)) return 34;   /* TG3_ERR_INVALID_ACCESSOR */
+    if (strict && !tg3__spec_ok(m)) return 33;              /* TG3_ERR_INVALID_VALUE */
+    return 0;                                               /* TG3_OK */
+}
+
+/* Runs all post-parse checks: the reporting passes push diagnostics, and the
+ * returned code is the verified verdict tg3__validate_code. */
 static tg3_error_code tg3__validate_model(tg3__parse_ctx *ctx, const tg3_model *m) {
-    tg3_error_code ret = TG3_OK;
-    if (ctx->opts.validate_indices && !tg3__validate_indices(ctx, m)) {
-        ret = TG3_ERR_INVALID_INDEX;
-    }
-    if (ctx->opts.validate_ranges && !tg3__validate_resources(ctx, m)) {
-        if (ret == TG3_OK) ret = TG3_ERR_INVALID_ACCESSOR;
-    }
-    if (tg3__validate_spec(ctx, m) > 0u && ctx->opts.strictness == TG3_STRICT) {
-        if (ret == TG3_OK) ret = TG3_ERR_INVALID_VALUE;
-    }
-    return ret;
+    /* Verified end to end (formal GlTF/C/Proofs/T2ValidateModel.lean): the
+     * reporting passes only push diagnostics, and the returned code is
+     * Validate.validate. */
+    tg3_error_code verdict = (tg3_error_code)(tg3__validate_code(m,
+        ctx->opts.validate_indices ? 1 : 0, ctx->opts.validate_ranges ? 1 : 0,
+        ctx->opts.strictness == TG3_STRICT ? 1 : 0));
+    if (ctx->opts.validate_indices) (void)tg3__validate_indices(ctx, m);
+    if (ctx->opts.validate_ranges) (void)tg3__validate_resources(ctx, m);
+    tg3__validate_spec(ctx, m);
+    return verdict;
 }
 
 TINYGLTF3_API tg3_error_code tg3_validate(const tg3_model *model,
@@ -2595,82 +3173,113 @@ TINYGLTF3_API tg3_error_code tg3_validate(const tg3_model *model,
     return tg3__validate_model(&ctx, model);
 }
 
+#define TG3__STREAM(section) \
+    do { \
+        if (ctx->opts.stream) { \
+            err = tg3__stream_section(ctx, model, (section)); \
+            if (err != TG3_OK) return err; \
+        } \
+    } while (0)
+
+static tg3_error_code tg3__parse_khr_extensions(tg3__parse_ctx *ctx, const tg3json_value *json_doc,
+                                                tg3_model *model) {
+    const tg3json_value *ext_it = tg3__json_get(json_doc, "extensions");
+    const tg3json_value *lights_ext;
+    const tg3json_value *audio_ext;
+    tg3_error_code err;
+    if (!tg3__json_is_object(ext_it)) return TG3_OK;
+    lights_ext = tg3__json_get(ext_it, "KHR_lights_punctual");
+    audio_ext = tg3__json_get(ext_it, "KHR_audio");
+    if (tg3__json_is_object(lights_ext)) {
+        err = tg3__parse_lights(ctx, lights_ext, "lights", &model->lights, &model->lights_count);
+        if (err != TG3_OK) return err;
+        TG3__STREAM(TG3__SECTION_LIGHTS);
+    }
+    if (tg3__json_is_object(audio_ext)) {
+        err = tg3__parse_audio_sources(ctx, audio_ext, "sources", &model->audio_sources, &model->audio_sources_count);
+        if (err != TG3_OK) return err;
+        err = tg3__parse_audio_emitters(ctx, audio_ext, "emitters", &model->audio_emitters, &model->audio_emitters_count);
+        if (err != TG3_OK) return err;
+    }
+    return TG3_OK;
+}
+
 static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_value *json_doc, tg3_model *model) {
-    const tg3json_value *asset_it = tg3json_object_get(json_doc, "asset");
-    const tg3json_value *ext_it;
+    const tg3json_value *asset_it = tg3__json_get(json_doc, "asset");
+    tg3_error_code err;
     if (tg3__json_is_object(asset_it)) {
         tg3__parse_asset(ctx, asset_it, &model->asset);
     } else if (ctx->opts.required_sections & TG3_REQUIRE_VERSION) {
-        tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_MISSING_REQUIRED,
-                        "Missing required 'asset' property", "/", -1);
+        TG3__CTX_ERROR(ctx, TG3_ERR_MISSING_REQUIRED,
+                       "Missing required 'asset' property", "/");
         return TG3_ERR_MISSING_REQUIRED;
     }
-    if (ctx->opts.stream && ctx->opts.stream->on_asset) {
-        tg3_stream_action sa = ctx->opts.stream->on_asset(&model->asset, ctx->opts.stream->user_data);
-        if (sa == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED;
-    }
+    if (ctx->out_of_memory) return TG3_ERR_OUT_OF_MEMORY;
+    TG3__STREAM(TG3__SECTION_ASSET);
     tg3__parse_string_array(ctx, json_doc, "extensionsUsed", &model->extensions_used, &model->extensions_used_count, 0, "/");
     tg3__parse_string_array(ctx, json_doc, "extensionsRequired", &model->extensions_required, &model->extensions_required_count, 0, "/");
     tg3__parse_int_array(ctx, json_doc, "thumbnails", &model->thumbnails, &model->thumbnails_count, 0, "/");
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "files", tg3_file, model->files, model->files_count, tg3__parse_file);
+    err = tg3__parse_files(ctx, json_doc, "files", &model->files, &model->files_count);
+    if (err != TG3_OK) return err;
     model->default_scene = -1;
     tg3__parse_int(ctx, json_doc, "scene", &model->default_scene, 0, "/");
 
-    TG3__PARSE_ARRAY_IDX(ctx, json_doc, "buffers", tg3_buffer, model->buffers, model->buffers_count, tg3__parse_buffer);
-    TG3__STREAM_CB(on_buffer, model->buffers, model->buffers_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "bufferViews", tg3_buffer_view, model->buffer_views, model->buffer_views_count, tg3__parse_buffer_view);
-    TG3__STREAM_CB(on_buffer_view, model->buffer_views, model->buffer_views_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "accessors", tg3_accessor, model->accessors, model->accessors_count, tg3__parse_accessor);
-    TG3__STREAM_CB(on_accessor, model->accessors, model->accessors_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "meshes", tg3_mesh, model->meshes, model->meshes_count, tg3__parse_mesh);
-    TG3__STREAM_CB(on_mesh, model->meshes, model->meshes_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "nodes", tg3_node, model->nodes, model->nodes_count, tg3__parse_node);
-    TG3__STREAM_CB(on_node, model->nodes, model->nodes_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "materials", tg3_material, model->materials, model->materials_count, tg3__parse_material);
-    TG3__STREAM_CB(on_material, model->materials, model->materials_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "textures", tg3_texture, model->textures, model->textures_count, tg3__parse_texture);
-    TG3__STREAM_CB(on_texture, model->textures, model->textures_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "samplers", tg3_sampler, model->samplers, model->samplers_count, tg3__parse_sampler);
-    TG3__STREAM_CB(on_sampler, model->samplers, model->samplers_count);
-    TG3__PARSE_ARRAY_IDX(ctx, json_doc, "images", tg3_image, model->images, model->images_count, tg3__parse_image);
-    TG3__STREAM_CB(on_image, model->images, model->images_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "skins", tg3_skin, model->skins, model->skins_count, tg3__parse_skin);
-    TG3__STREAM_CB(on_skin, model->skins, model->skins_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "animations", tg3_animation, model->animations, model->animations_count, tg3__parse_animation);
-    TG3__STREAM_CB(on_animation, model->animations, model->animations_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "cameras", tg3_camera, model->cameras, model->cameras_count, tg3__parse_camera);
-    TG3__STREAM_CB(on_camera, model->cameras, model->cameras_count);
-    TG3__PARSE_ARRAY_SIMPLE(ctx, json_doc, "scenes", tg3_scene, model->scenes, model->scenes_count, tg3__parse_scene);
-    if (model->scenes_count > 1 && tg3_str_equals_cstr(model->asset.version, "2.1")) {
+    err = tg3__parse_buffers(ctx, json_doc, "buffers", &model->buffers, &model->buffers_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_BUFFERS);
+    err = tg3__parse_buffer_views(ctx, json_doc, "bufferViews", &model->buffer_views, &model->buffer_views_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_BUFFER_VIEWS);
+    err = tg3__parse_accessors(ctx, json_doc, "accessors", &model->accessors, &model->accessors_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_ACCESSORS);
+    err = tg3__parse_meshes(ctx, json_doc, "meshes", &model->meshes, &model->meshes_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_MESHES);
+    err = tg3__parse_nodes(ctx, json_doc, "nodes", &model->nodes, &model->nodes_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_NODES);
+    err = tg3__parse_materials(ctx, json_doc, "materials", &model->materials, &model->materials_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_MATERIALS);
+    err = tg3__parse_textures(ctx, json_doc, "textures", &model->textures, &model->textures_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_TEXTURES);
+    err = tg3__parse_samplers(ctx, json_doc, "samplers", &model->samplers, &model->samplers_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_SAMPLERS);
+    err = tg3__parse_images(ctx, json_doc, "images", &model->images, &model->images_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_IMAGES);
+    err = tg3__parse_skins(ctx, json_doc, "skins", &model->skins, &model->skins_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_SKINS);
+    err = tg3__parse_animations(ctx, json_doc, "animations", &model->animations, &model->animations_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_ANIMATIONS);
+    err = tg3__parse_cameras(ctx, json_doc, "cameras", &model->cameras, &model->cameras_count);
+    if (err != TG3_OK) return err;
+    TG3__STREAM(TG3__SECTION_CAMERAS);
+    err = tg3__parse_scenes(ctx, json_doc, "scenes", &model->scenes, &model->scenes_count);
+    if (err != TG3_OK) return err;
+    if (model->scenes_count > 1 && tg3__str_eq_cstr(&model->asset.version, "2.1")) {
         tg3__error_push(ctx->errors, TG3_SEVERITY_WARNING, TG3_ERR_INVALID_VALUE,
                         "Multiple scenes are deprecated in glTF 2.1 (spec-unstable)", "/", -1);
     }
-    TG3__STREAM_CB(on_scene, model->scenes, model->scenes_count);
+    TG3__STREAM(TG3__SECTION_SCENES);
 
-    ext_it = tg3json_object_get(json_doc, "extensions");
-    if (tg3__json_is_object(ext_it)) {
-        const tg3json_value *lights_ext = tg3json_object_get(ext_it, "KHR_lights_punctual");
-        const tg3json_value *audio_ext = tg3json_object_get(ext_it, "KHR_audio");
-        if (tg3__json_is_object(lights_ext)) {
-            TG3__PARSE_ARRAY_SIMPLE(ctx, lights_ext, "lights", tg3_light, model->lights, model->lights_count, tg3__parse_light);
-            TG3__STREAM_CB(on_light, model->lights, model->lights_count);
-        }
-        if (tg3__json_is_object(audio_ext)) {
-            TG3__PARSE_ARRAY_SIMPLE(ctx, audio_ext, "sources", tg3_audio_source, model->audio_sources, model->audio_sources_count, tg3__parse_audio_source);
-            TG3__PARSE_ARRAY_SIMPLE(ctx, audio_ext, "emitters", tg3_audio_emitter, model->audio_emitters, model->audio_emitters_count, tg3__parse_audio_emitter);
-        }
-    }
+    err = tg3__parse_khr_extensions(ctx, json_doc, model);
+    if (err != TG3_OK) return err;
     tg3__parse_extras_and_extensions(ctx, json_doc, &model->ext);
-    {
-        tg3_error_code verr = tg3__validate_model(ctx, model);
-        if (verr != TG3_OK) return verr;
-    }
-    return (ctx->errors && ctx->errors->has_error) ? TG3_ERR_JSON_PARSE : TG3_OK;
+    if (ctx->out_of_memory) return TG3_ERR_OUT_OF_MEMORY;
+    err = tg3__validate_model(ctx, model);
+    if (err != TG3_OK) return err;
+    return ctx->has_error ? TG3_ERR_JSON_PARSE : TG3_OK;
 }
 
 static void tg3__json_parse_options_from_tg3(const tg3_parse_options *options,
                                              tg3json_parse_options *json_options) {
-    TINYGLTF3_MEMSET(json_options, 0, sizeof(*json_options));
+    tg3__zero(json_options, sizeof(*json_options));
     json_options->depth_limit = TINYGLTF3_MAX_NESTING_DEPTH;
     json_options->memory_budget = options ? (size_t)options->memory.memory_budget : 0;
     json_options->max_single_alloc = options ? (size_t)options->memory.max_single_alloc : 0;
@@ -2860,173 +3469,190 @@ static void tg3__glb_write_headers(uint8_t *out, const tg3__glb_frame *f, uint64
 
 
 
-static tg3_error_code tg3__parse_glb_header(const uint8_t *data, uint64_t size,
-                                            const uint8_t **json_out, uint64_t *json_size_out,
-                                            const uint8_t **bin_out, uint64_t *bin_size_out,
-                                            int32_t *is64_out,
-                                            tg3_error_stack *errors) {
-    tg3__glb_frame f;
-    tg3_error_code err = tg3__glb_frame_parse(data, size, &f);
-    *json_out = NULL; *json_size_out = 0; *bin_out = NULL; *bin_size_out = 0;
-    *is64_out = f.is64;
-    switch (err) {
-        case TG3_OK:
-            break;
-        case TG3_ERR_GLB_INVALID_HEADER:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err, "GLB data too small for header", NULL, -1);
-            return err;
-        case TG3_ERR_GLB_INVALID_MAGIC:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err, "Invalid GLB magic bytes", NULL, -1);
-            return err;
-        case TG3_ERR_GLB_INVALID_VERSION:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err,
-                            "Unsupported GLB version (expected 2, or 3 for glTF 2.1)", NULL, -1);
-            return err;
-        case TG3_ERR_GLB_SIZE_MISMATCH:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, err,
-                            "GLB total length does not match data size", NULL, -1);
-            return err;
-        default:
-            tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_GLB_CHUNK_ERROR,
-                            "GLB chunk exceeds data size or JSON chunk is missing", NULL, -1);
-            return TG3_ERR_GLB_CHUNK_ERROR;
+/* Reports why tg3__glb_frame_parse rejected a file. */
+static tg3_error_code tg3__glb_frame_error(tg3_error_stack *errors, tg3_error_code err) {
+    const char *msg = "GLB chunk exceeds data size or JSON chunk is missing";
+    if (err == TG3_ERR_GLB_INVALID_HEADER) msg = "GLB data too small for header";
+    else if (err == TG3_ERR_GLB_INVALID_MAGIC) msg = "Invalid GLB magic bytes";
+    else if (err == TG3_ERR_GLB_INVALID_VERSION) msg = "Unsupported GLB version (expected 2, or 3 for glTF 2.1)";
+    else if (err == TG3_ERR_GLB_SIZE_MISMATCH) msg = "GLB total length does not match data size";
+    tg3__error_push(errors, TG3_SEVERITY_ERROR, err, msg, NULL, -1);
+    return err;
+}
+
+/* Objects of one parse that need an address. The public functions below keep
+ * them, the parse context, the JSON root and the GLB frame on their stack; the
+ * verified core only gets pointers. */
+typedef struct tg3__parse_work {
+    tg3_parse_options default_options;
+    tg3_allocator allocator;
+    tg3json_parse_options json_options;
+    const char *error_pos;
+} tg3__parse_work;
+
+/* Verified core: sets up the parse context. `bin_data` is only read if
+ * `is_binary` is set. */
+static void tg3__parse_ctx_init(tg3__parse_ctx *ctx, tg3_arena *arena, tg3_error_stack *errors,
+                                const tg3_parse_options *options,
+                                const char *base_dir, uint32_t base_dir_len) {
+    tg3__zero(ctx, sizeof(*ctx));
+    ctx->arena = arena;
+    ctx->errors = errors;
+    TINYGLTF3_MEMCPY(&ctx->opts, options, sizeof(*options));
+    ctx->base_dir = base_dir;
+    ctx->base_dir_len = base_dir_len;
+}
+
+/* Verified core: parses JSON text into `model`, which has been initialised.
+ * `what` is the message for text that is not a JSON object. */
+static tg3_error_code tg3__parse_text(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                      tg3_model *model, tg3_error_stack *errors,
+                                      const uint8_t *json, uint64_t json_size,
+                                      int32_t is_binary, const uint8_t *bin_data, uint64_t bin_size,
+                                      const char *base_dir, uint32_t base_dir_len,
+                                      const tg3_parse_options *options, const char *what) {
+    tg3_arena *arena;
+    const char *error_pos;
+    tg3_error_code ret;
+    int parsed_ok;
+    if (!options) {
+        tg3_parse_options_init(&work->default_options);
+        options = &work->default_options;
     }
-    *json_out = data + f.json_off;
-    *json_size_out = f.json_len;
-    if (f.has_bin) {
-        *bin_out = data + f.bin_off;
-        *bin_size_out = f.bin_len;
+    arena = tg3__arena_create(&options->memory, &work->allocator);
+    if (!arena) {
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY, "Failed to create arena", NULL, -1);
+        return TG3_ERR_OUT_OF_MEMORY;
     }
-    return TG3_OK;
+    /* From here on the arena belongs to the model, also if the parse fails:
+     * tg3_model_free is its only owner. */
+    model->arena_ = arena;
+    tg3__json_parse_options_from_tg3(options, &work->json_options);
+    work->error_pos = NULL;
+    parsed_ok = tg3json_parse_n_opts((const char *)json, (size_t)json_size,
+                                     &work->json_options, doc, &work->error_pos);
+    if (!parsed_ok || doc->type != TG3JSON_OBJECT) {
+        error_pos = work->error_pos;
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, what, NULL,
+                        error_pos ? (int64_t)(error_pos - (const char *)json) : -1);
+        if (parsed_ok) tg3json_value_free(doc);
+        return TG3_ERR_JSON_PARSE;
+    }
+    tg3__parse_ctx_init(ctx, arena, errors, options, base_dir, base_dir_len);
+    ctx->is_binary = is_binary;
+    ctx->bin_data = bin_data;
+    ctx->bin_size = bin_size;
+#if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
+    tg3__set_default_fs(&ctx->opts.fs);
+#endif
+    ret = tg3__parse_from_json(ctx, doc, model);
+    tg3json_value_free(doc);
+    return ret;
+}
+
+/* Verified core of tg3_parse. */
+static tg3_error_code tg3__parse_json_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                           tg3_model *model, tg3_error_stack *errors,
+                                           const uint8_t *data, uint64_t size,
+                                           const char *base_dir, uint32_t base_dir_len,
+                                           const tg3_parse_options *options) {
+    tg3_error_code ret;
+    if (!model) return TG3_ERR_JSON_PARSE;
+    tg3__model_init(model);
+    if (!data) return TG3_ERR_JSON_PARSE;
+    ret = tg3__parse_text(ctx, doc, work, model, errors, data, size, 0, NULL, 0,
+                          base_dir, base_dir_len, options, "Failed to parse JSON");
+    return ret;
+}
+
+/* Verified core of tg3_parse_glb. The model is initialised before any return
+ * so that callers can always pass it to tg3_model_free. */
+static tg3_error_code tg3__parse_glb_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                          tg3__glb_frame *frame,
+                                          tg3_model *model, tg3_error_stack *errors,
+                                          const uint8_t *data, uint64_t size,
+                                          const char *base_dir, uint32_t base_dir_len,
+                                          const tg3_parse_options *options) {
+    const uint8_t *bin_data = NULL;
+    uint64_t bin_size = 0;
+    tg3_error_code ret;
+    if (!model) return TG3_ERR_GLB_INVALID_HEADER;
+    tg3__model_init(model);
+    if (!data) return TG3_ERR_GLB_INVALID_HEADER;
+    ret = tg3__glb_frame_parse(data, size, frame);
+    if (ret != TG3_OK) {
+        ret = tg3__glb_frame_error(errors, ret);
+        return ret;
+    }
+    if (frame->is64) {
+        tg3__error_push(errors, TG3_SEVERITY_WARNING, TG3_ERR_GLB_INVALID_VERSION,
+                        "GLB version 3 (glTF 2.1 64-bit container) is spec-unstable", NULL, -1);
+    }
+    if (frame->has_bin) {
+        bin_data = &data[frame->bin_off];
+        bin_size = frame->bin_len;
+    }
+    ret = tg3__parse_text(ctx, doc, work, model, errors, &data[frame->json_off], frame->json_len,
+                          1, bin_data, bin_size, base_dir, base_dir_len, options,
+                          "Failed to parse GLB JSON chunk");
+    return ret;
+}
+
+/* Verified core of tg3_parse_auto: GLB if the data starts with "glTF". */
+static tg3_error_code tg3__parse_auto_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                           tg3__glb_frame *frame,
+                                           tg3_model *model, tg3_error_stack *errors,
+                                           const uint8_t *data, uint64_t size,
+                                           const char *base_dir, uint32_t base_dir_len,
+                                           const tg3_parse_options *options) {
+    tg3_error_code ret;
+    if (data && size >= 4u && data[0] == 0x67u && data[1] == 0x6Cu && data[2] == 0x54u && data[3] == 0x46u) {
+        if (!model) return TG3_ERR_JSON_PARSE;
+        ret = tg3__parse_glb_core(ctx, doc, work, frame, model, errors, data, size,
+                                  base_dir, base_dir_len, options);
+        return ret;
+    }
+    ret = tg3__parse_json_core(ctx, doc, work, model, errors, data, size,
+                               base_dir, base_dir_len, options);
+    return ret;
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse(tg3_model *model, tg3_error_stack *errors,
                                        const uint8_t *json_data, uint64_t json_size,
                                        const char *base_dir, uint32_t base_dir_len,
                                        const tg3_parse_options *options) {
-    tg3_parse_options default_opts;
-    tg3_arena *arena;
     tg3__parse_ctx ctx;
-    tg3json_value json_doc;
-    tg3json_parse_options json_options;
-    const char *error_pos = NULL;
-    tg3_error_code ret;
-    int parsed_ok;
-    if (!model) return TG3_ERR_JSON_PARSE;
-    tg3__model_init(model);
-    if (!json_data) return TG3_ERR_JSON_PARSE;
-    if (!options) { tg3_parse_options_init(&default_opts); options = &default_opts; }
-    arena = tg3__arena_create(&options->memory);
-    if (!arena) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY, "Failed to create arena", NULL, -1);
-        return TG3_ERR_OUT_OF_MEMORY;
-    }
-    model->arena_ = arena;
-    tg3__json_parse_options_from_tg3(options, &json_options);
-    parsed_ok = tg3json_parse_n_opts((const char *)json_data, (size_t)json_size,
-                                     &json_options, &json_doc, &error_pos);
-    if (!parsed_ok || json_doc.type != TG3JSON_OBJECT) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, "Failed to parse JSON", NULL,
-                        error_pos ? (int64_t)(error_pos - (const char *)json_data) : -1);
-        if (parsed_ok) tg3json_value_free(&json_doc);
-        /* Keep arena alive so error messages (arena-allocated) stay valid for
-         * the caller; tg3_model_free is the sole arena owner on the error path. */
-        return TG3_ERR_JSON_PARSE;
-    }
-    TINYGLTF3_MEMSET(&ctx, 0, sizeof(ctx));
-    ctx.arena = arena;
-    ctx.errors = errors;
-    ctx.opts = *options;
-    ctx.base_dir = base_dir;
-    ctx.base_dir_len = base_dir_len;
-#if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
-    tg3__set_default_fs(&ctx.opts.fs);
-#endif
-    ret = tg3__parse_from_json(&ctx, &json_doc, model);
-    tg3json_value_free(&json_doc);
-    /* Arena stays attached to model->arena_ on both success and failure;
-     * tg3_model_free reclaims it. Destroying here would dangle arena-allocated
-     * error messages on the user-facing tg3_error_stack. */
-    return ret;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__select_allocator(options, &work.allocator);
+    return tg3__parse_json_core(&ctx, &doc, &work, model, errors, json_data, json_size,
+                                base_dir, base_dir_len, options);
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse_glb(tg3_model *model, tg3_error_stack *errors,
                                            const uint8_t *glb_data, uint64_t glb_size,
                                            const char *base_dir, uint32_t base_dir_len,
                                            const tg3_parse_options *options) {
-    const uint8_t *json_chunk = NULL;
-    uint64_t json_chunk_size = 0;
-    const uint8_t *bin_chunk = NULL;
-    uint64_t bin_chunk_size = 0;
-    int32_t glb_is64 = 0;
-    tg3_parse_options default_opts;
-    tg3_arena *arena;
     tg3__parse_ctx ctx;
-    tg3json_value json_doc;
-    tg3json_parse_options json_options;
-    const char *error_pos = NULL;
-    tg3_error_code err;
-    int parsed_ok;
-    /* Initialize model before any failure-return so callers can safely call
-     * tg3_model_free() on the error path; the GLB header parse must not run
-     * against a model whose arena_ field is uninitialized garbage. */
-    if (!model) return TG3_ERR_GLB_INVALID_HEADER;
-    tg3__model_init(model);
-    if (!glb_data) return TG3_ERR_GLB_INVALID_HEADER;
-    err = tg3__parse_glb_header(glb_data, glb_size, &json_chunk, &json_chunk_size, &bin_chunk, &bin_chunk_size, &glb_is64, errors);
-    if (err != TG3_OK) return err;
-    if (glb_is64) {
-        tg3__error_push(errors, TG3_SEVERITY_WARNING, TG3_ERR_GLB_INVALID_VERSION,
-                        "GLB version 3 (glTF 2.1 64-bit container) is spec-unstable", NULL, -1);
-    }
-    if (!options) { tg3_parse_options_init(&default_opts); options = &default_opts; }
-    arena = tg3__arena_create(&options->memory);
-    if (!arena) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY, "Failed to create arena", NULL, -1);
-        return TG3_ERR_OUT_OF_MEMORY;
-    }
-    model->arena_ = arena;
-    tg3__json_parse_options_from_tg3(options, &json_options);
-    parsed_ok = tg3json_parse_n_opts((const char *)json_chunk, (size_t)json_chunk_size,
-                                     &json_options, &json_doc, &error_pos);
-    if (!parsed_ok || json_doc.type != TG3JSON_OBJECT) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_JSON_PARSE, "Failed to parse GLB JSON chunk", NULL,
-                        error_pos ? (int64_t)(error_pos - (const char *)json_chunk) : -1);
-        if (parsed_ok) tg3json_value_free(&json_doc);
-        /* Keep arena alive so error messages stay valid; model_free owns it. */
-        return TG3_ERR_JSON_PARSE;
-    }
-    TINYGLTF3_MEMSET(&ctx, 0, sizeof(ctx));
-    ctx.arena = arena;
-    ctx.errors = errors;
-    ctx.opts = *options;
-    ctx.base_dir = base_dir;
-    ctx.base_dir_len = base_dir_len;
-    ctx.is_binary = 1;
-    ctx.bin_data = bin_chunk;
-    ctx.bin_size = bin_chunk_size;
-#if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
-    tg3__set_default_fs(&ctx.opts.fs);
-#endif
-    err = tg3__parse_from_json(&ctx, &json_doc, model);
-    tg3json_value_free(&json_doc);
-    /* Arena stays attached to model->arena_ on both paths; model_free owns it. */
-    return err;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__glb_frame frame;
+    tg3__select_allocator(options, &work.allocator);
+    return tg3__parse_glb_core(&ctx, &doc, &work, &frame, model, errors, glb_data, glb_size,
+                               base_dir, base_dir_len, options);
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse_auto(tg3_model *model, tg3_error_stack *errors,
                                             const uint8_t *data, uint64_t size,
                                             const char *base_dir, uint32_t base_dir_len,
                                             const tg3_parse_options *options) {
-    if (!model) return TG3_ERR_JSON_PARSE;
-    if (!data && size > 0) {
-        tg3__model_init(model);
-        return TG3_ERR_JSON_PARSE;
-    }
-    if (size >= 4 && data[0] == 'g' && data[1] == 'l' && data[2] == 'T' && data[3] == 'F') {
-        return tg3_parse_glb(model, errors, data, size, base_dir, base_dir_len, options);
-    }
-    return tg3_parse(model, errors, data, size, base_dir, base_dir_len, options);
+    tg3__parse_ctx ctx;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__glb_frame frame;
+    tg3__select_allocator(options, &work.allocator);
+    return tg3__parse_auto_core(&ctx, &doc, &work, &frame, model, errors, data, size,
+                                base_dir, base_dir_len, options);
 }
 
 TINYGLTF3_API tg3_error_code tg3_parse_file(tg3_model *model, tg3_error_stack *errors,
@@ -4064,6 +4690,34 @@ fail:
     return 0;
 }
 
+/* JSON has no NaN/Infinity literal: the stringifier would emit `null`, which
+ * silently corrupts model fields (e.g. alphaCutoff). Detect non-finite reals in
+ * the serialized tree and refuse to write instead. */
+static int tg3__json_tree_has_nonfinite(const tg3json_value *v) {
+    size_t i;
+    if (!v) return 0;
+    switch (v->type) {
+        case TG3JSON_REAL:
+            return !tg3__isfinite(v->u.real);
+        case TG3JSON_ARRAY:
+            for (i = 0; i < v->u.array.count; ++i) {
+                if (tg3__json_tree_has_nonfinite(&v->u.array.items[i])) return 1;
+            }
+            return 0;
+        case TG3JSON_OBJECT:
+            for (i = 0; i < v->u.object.count; ++i) {
+                if (tg3__json_tree_has_nonfinite(v->u.object.items[i].value)) return 1;
+            }
+            return 0;
+        case TG3JSON_NULL:
+        case TG3JSON_BOOL:
+        case TG3JSON_INT:
+        case TG3JSON_STRING:
+            return 0;
+    }
+    return 0;
+}
+
 TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_error_stack *errors,
                                                  uint8_t **out_data, uint64_t *out_size,
                                                  const tg3_write_options *options) {
@@ -4083,6 +4737,13 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
         tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
                         "Failed to serialize model to JSON tree", NULL, -1);
         return TG3_ERR_OUT_OF_MEMORY;
+    }
+    if (tg3__json_tree_has_nonfinite(&root)) {
+        tg3json_value_free(&root);
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_SERIALIZE_FAILED,
+                        "Model contains a NaN or infinite number, which JSON cannot represent",
+                        NULL, -1);
+        return TG3_ERR_SERIALIZE_FAILED;
     }
     json_str = options->pretty_print
         ? tg3json_stringify_pretty(&root, 2, &json_len)
@@ -4106,7 +4767,7 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
         }
         if (!tg3__glb_layout((uint64_t)json_len, bin_len, options->write_glb_64bit ? 1 : 0,
                              &f, &total) ||
-            total > (uint64_t)SIZE_MAX) {
+            (uint64_t)(size_t)total != total) {
             TINYGLTF3_FREE(json_str);
             tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_WRITE_FAILED,
                             options->write_glb_64bit
@@ -4259,6 +4920,7 @@ TINYGLTF3_API tg3_error_code tg3_writer_end(tg3_writer *w) {
     size_t json_len;
     int32_t ok;
     if (!w || !w->begun || !w->chunk_fn) return TG3_ERR_WRITE_FAILED;
+    if (tg3__json_tree_has_nonfinite(&w->root)) return TG3_ERR_SERIALIZE_FAILED;
     json_str = w->options.pretty_print
         ? tg3json_stringify_pretty(&w->root, 2, &json_len)
         : tg3json_stringify(&w->root, &json_len);

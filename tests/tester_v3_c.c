@@ -1182,6 +1182,192 @@ fail:
   return 0;
 }
 
+/* Regression: errors already on the caller's stack belong to an earlier call.
+ * A valid parse must not fail just because the stack was reused. */
+static int check_error_stack_reuse(void) {
+  static const uint8_t bad[] = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":\"oops\"}]}";
+  static const uint8_t good[] = "{\"asset\":{\"version\":\"2.0\"}}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_error_code err;
+
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, bad, (uint64_t)(sizeof(bad) - 1), "", 0, &opts);
+  if (err == TG3_OK) {
+    fprintf(stderr, "error-stack reuse: invalid input was accepted\n");
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_model_free(&model);
+  err = tg3_parse(&model, &errors, good, (uint64_t)(sizeof(good) - 1), "", 0, &opts);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  if (err != TG3_OK) {
+    fprintf(stderr, "error-stack reuse: valid parse failed with %d\n", (int)err);
+    return 0;
+  }
+  return 1;
+}
+
+/* Regression: tg3_validate() on a hand-built model has no arena, so error
+ * messages must be owned by the error stack (a stack buffer pointer here is a
+ * stack-use-after-return under ASan). */
+static int check_validate_hand_built_messages(void) {
+  tg3_model model;
+  tg3_buffer_view bv;
+  tg3_error_stack errors;
+  tg3_error_code err;
+  uint32_t i;
+  int saw_text = 0;
+
+  memset(&model, 0, sizeof(model));
+  model.default_scene = -1;
+  memset(&bv, 0, sizeof(bv));
+  bv.buffer = 5; /* out of range: no buffers in this model */
+  model.buffer_views = &bv;
+  model.buffer_views_count = 1;
+
+  tg3_error_stack_init(&errors);
+  err = tg3_validate(&model, TG3_STRICT, &errors);
+  if (err != TG3_ERR_INVALID_INDEX) {
+    fprintf(stderr, "hand-built validate expected INVALID_INDEX, got %d\n", (int)err);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  for (i = 0; i < errors.count; ++i) {
+    const char *m = errors.entries[i].message;
+    if (m && strstr(m, "out of range")) saw_text = 1;
+  }
+  if (!saw_text) {
+    fprintf(stderr, "hand-built validate error message missing or unreadable\n");
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_error_stack_free(&errors);
+  return 1;
+}
+
+/* Regression: a NaN/Inf model number cannot be represented in JSON; writing it
+ * must fail instead of silently emitting `null`. */
+static int check_nonfinite_write_rejected(void) {
+  static const uint8_t json[] =
+      "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"alphaMode\":\"OPAQUE\"}]}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_write_options wopts;
+  uint8_t *out = NULL;
+  uint64_t out_size = 0;
+  tg3_error_code err;
+  double nan_value;
+  tg3_material *materials = NULL;
+  uint64_t nan_bits = 0x7ff8000000000000ULL;
+
+  memcpy(&nan_value, &nan_bits, sizeof(nan_value));
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, json, (uint64_t)(sizeof(json) - 1), "", 0, &opts);
+  if (err != TG3_OK || model.materials_count != 1) {
+    fprintf(stderr, "non-finite write: parse failed (%d)\n", (int)err);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  /* the arena-owned array is ours; the pointer is const-qualified for consumers */
+  memcpy(&materials, &model.materials, sizeof(materials));
+  materials[0].alpha_cutoff = nan_value;
+  tg3_write_options_init(&wopts);
+  err = tg3_write_to_memory(&model, &errors, &out, &out_size, &wopts);
+  if (err != TG3_ERR_SERIALIZE_FAILED || out != NULL) {
+    fprintf(stderr, "non-finite write expected SERIALIZE_FAILED, got %d (out=%p)\n",
+            (int)err, (void *)out);
+    if (out) tg3_write_free(out, &wopts);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  return 1;
+}
+
+/* Regression: non-number elements in a number array are a type error, not a
+ * silent 0.0 (integer arrays already rejected them). */
+static int check_number_array_element_type_rejected(void) {
+  static const uint8_t json[] =
+      "{\"asset\":{\"version\":\"2.0\"},"
+      "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}],"
+      "\"weights\":[\"x\",true,null]}]}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_error_code err;
+
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, json, (uint64_t)(sizeof(json) - 1), "", 0, &opts);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  if (err == TG3_OK) {
+    fprintf(stderr, "number array accepted a string element\n");
+    return 0;
+  }
+  return 1;
+}
+
+/* Regression: a non-object array element must not leave an uninitialized
+ * entry in the model (the writer/validator would read it). */
+static int check_partial_model_safe_after_failed_parse(void) {
+  static const uint8_t json[] =
+      "{\"asset\":{\"version\":\"2.0\"},"
+      "\"accessors\":[123,{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+      "\"nodes\":[\"nope\"]}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options opts;
+  tg3_write_options wopts;
+  uint8_t *out = NULL;
+  uint64_t out_size = 0;
+  tg3_error_code err;
+
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&opts);
+  err = tg3_parse(&model, &errors, json, (uint64_t)(sizeof(json) - 1), "", 0, &opts);
+  if (err == TG3_OK) {
+    fprintf(stderr, "non-object array element was accepted\n");
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  if (model.accessors_count != 1 || model.nodes_count != 0) {
+    fprintf(stderr, "partial model kept %u accessors / %u nodes\n",
+            model.accessors_count, model.nodes_count);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  tg3_write_options_init(&wopts);
+  wopts.pretty_print = 0;
+  err = tg3_write_to_memory(&model, &errors, &out, &out_size, &wopts);
+  if (out) tg3_write_free(out, &wopts);
+  if (err != TG3_OK || out_size == 0) {
+    fprintf(stderr, "writing a partial model failed (%d)\n", (int)err);
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    return 0;
+  }
+  /* the surviving entry is a valid accessor: validating must succeed and
+   * must not read uninitialised memory (ASan builds) */
+  (void)tg3_validate(&model, TG3_STRICT, &errors);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  return 1;
+}
+
 static int check_buffer_view_range_rejected(void) {
   static const uint8_t json[] =
       "{\"asset\":{\"version\":\"2.0\"},"
@@ -1969,6 +2155,193 @@ static int check_version_rejected(void) {
          !tg3_gltf_version_supported("2.", 2);
 }
 
+static void *big_failing_alloc(size_t size, void *ud) {
+  (void)ud;
+  return size > 300u * 1024u ? NULL : malloc(size);
+}
+static void *big_failing_realloc(void *ptr, size_t old_size, size_t new_size, void *ud) {
+  (void)old_size;
+  (void)ud;
+  return new_size > 300u * 1024u ? NULL : realloc(ptr, new_size);
+}
+static void big_failing_free(void *ptr, size_t size, void *ud) {
+  (void)size;
+  (void)ud;
+  free(ptr);
+}
+
+/* A top-level array that cannot be allocated must fail the parse; it used to
+ * be dropped, and the parse could still return TG3_OK. */
+static int check_top_level_array_oom_reported(void) {
+  const char *head = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[";
+  const size_t n = 4000;
+  char *json = (char *)malloc(strlen(head) + n * 3 + 8);
+  char *p = json;
+  size_t i;
+  int pass;
+  int ok = 1;
+  if (!json) return 0;
+  p += sprintf(p, "%s", head);
+  for (i = 0; i < n; ++i) p += sprintf(p, i ? ",{}" : "{}");
+  p += sprintf(p, "]}");
+  for (pass = 0; pass < 2; ++pass) { /* with and without an error stack */
+    tg3_parse_options opts;
+    tg3_model model;
+    tg3_error_stack errors;
+    tg3_error_code err;
+    tg3_parse_options_init(&opts);
+    opts.memory.allocator.alloc = big_failing_alloc;
+    opts.memory.allocator.realloc = big_failing_realloc;
+    opts.memory.allocator.free = big_failing_free;
+    tg3_error_stack_init(&errors);
+    err = tg3_parse(&model, pass ? NULL : &errors, (const uint8_t *)json,
+                    (uint64_t)(p - json), NULL, 0, &opts);
+    if (err != TG3_ERR_OUT_OF_MEMORY || (!pass && !tg3_errors_has_error(&errors))) {
+      fprintf(stderr, "top-level array OOM: expected OUT_OF_MEMORY, got %d\n", (int)err);
+      ok = 0;
+    }
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+  }
+  free(json);
+  return ok;
+}
+
+/* The result must not depend on whether an error stack is passed, and
+ * formatted messages must outlive the model. */
+static int check_errors_without_stack(void) {
+  const char *json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":\"zero\"}";
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_error_code with_stack;
+  tg3_error_code without_stack;
+  int ok;
+  tg3_error_stack_init(&errors);
+  with_stack = tg3_parse(&model, &errors, (const uint8_t *)json, strlen(json), NULL, 0, NULL);
+  tg3_model_free(&model);
+  ok = tg3_errors_count(&errors) == 1 &&
+       strstr(tg3_errors_get(&errors, 0)->message, "scene") != NULL;
+  tg3_error_stack_free(&errors);
+  without_stack = tg3_parse(&model, NULL, (const uint8_t *)json, strlen(json), NULL, 0, NULL);
+  tg3_model_free(&model);
+  if (!ok || with_stack != TG3_ERR_JSON_PARSE || without_stack != with_stack) {
+    fprintf(stderr, "error stack changes the result: %d with, %d without\n",
+            (int)with_stack, (int)without_stack);
+    return 0;
+  }
+  return 1;
+}
+
+typedef struct nth_alloc_state {
+  unsigned calls;
+  unsigned fail_at; /* 1-based call that fails; 0 = none */
+} nth_alloc_state;
+static void *nth_failing_alloc(size_t size, void *ud) {
+  nth_alloc_state *st = (nth_alloc_state *)ud;
+  st->calls += 1u;
+  return st->calls == st->fail_at ? NULL : malloc(size);
+}
+static void *nth_failing_realloc(void *ptr, size_t old_size, size_t new_size, void *ud) {
+  (void)old_size;
+  (void)ud;
+  return realloc(ptr, new_size);
+}
+
+/* Fail each arena allocation in turn: no string or array may be dropped
+ * silently, whatever it belongs to. */
+static int check_every_model_alloc_failure_reported(void) {
+  static const char *const docs[3] = {
+      "{\"asset\":{\"version\":\"2.0\",\"generator\":\"g\"},"
+      "\"extensionsUsed\":[\"KHR_lights_punctual\",\"VENDOR_x\"],"
+      "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,1]}],"
+      "\"meshes\":[{\"name\":\"m\",\"weights\":[0.5],\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+      "\"targets\":[{\"POSITION\":0},{}],\"extras\":[1,\"s\",{\"k\":[true]}]}]}],"
+      "\"nodes\":[{\"mesh\":0,\"children\":[1],\"extensions\":{\"VENDOR_x\":{\"a\":\"b\"}}},{\"name\":\"n\"}],"
+      "\"materials\":[{\"name\":\"mat\"}],"
+      "\"skins\":[{\"joints\":[0,1]}],"
+      "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],"
+      "\"samplers\":[{\"input\":0,\"output\":0}]}],"
+      "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":1,\"znear\":0.1}}],"
+      "\"scenes\":[{\"nodes\":[0]}],\"scene\":0,"
+      "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"point\"}]}},"
+      "\"extras\":{\"x\":null}}",
+      /* Buffer payloads report their own error codes. */
+      "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":3,"
+      "\"uri\":\"data:application/octet-stream;base64,AAAA\"}]}",
+      /* A payload lost to a failed allocation is reported even if no bytes are declared. */
+      "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":0,"
+      "\"uri\":\"data:application/octet-stream;base64,AAAA\"}]}"};
+  int d;
+  for (d = 0; d < 3; ++d) {
+    unsigned total = 0;
+    unsigned n;
+    for (n = 0; n == 0 || n <= total; ++n) {
+      nth_alloc_state st;
+      tg3_parse_options opts;
+      tg3_model model;
+      tg3_error_stack errors;
+      tg3_error_code err;
+      int ok;
+      st.calls = 0;
+      st.fail_at = n;
+      tg3_parse_options_init(&opts);
+      opts.store_original_json = 1;
+      opts.memory.arena_block_size = 1; /* one allocator call per allocation */
+      opts.memory.allocator.alloc = nth_failing_alloc;
+      opts.memory.allocator.realloc = nth_failing_realloc;
+      opts.memory.allocator.free = big_failing_free;
+      opts.memory.allocator.user_data = &st;
+      tg3_error_stack_init(&errors);
+      err = tg3_parse(&model, &errors, (const uint8_t *)docs[d], strlen(docs[d]), NULL, 0, &opts);
+      if (n == 0) {
+        total = st.calls;
+        ok = err == TG3_OK && total > (d == 0 ? 40u : 4u);
+      } else {
+        ok = (d != 1 ? err == TG3_ERR_OUT_OF_MEMORY : err != TG3_OK) &&
+             tg3_errors_has_error(&errors);
+      }
+      tg3_model_free(&model);
+      tg3_error_stack_free(&errors);
+      if (!ok) {
+        fprintf(stderr, "document %d, failing allocation %u of %u: got %d\n", d, n, total, (int)err);
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+/* Integer-valued numbers up to the largest double below 2^64 are accepted as
+ * uint64 fields; 2^64 itself is not. */
+static int check_uint64_upper_bound(void) {
+  static const char *const head = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":";
+  static const char *const values[2] = {"18446744073709549568.0", "18446744073709551616.0"};
+  uint64_t got[2] = {0, 0};
+  int mismatch[2] = {0, 0};
+  int i;
+  for (i = 0; i < 2; ++i) {
+    char json[256];
+    tg3_model model;
+    tg3_error_stack errors;
+    uint32_t e;
+    sprintf(json, "%s%s}]}", head, values[i]);
+    tg3_error_stack_init(&errors);
+    (void)tg3_parse(&model, &errors, (const uint8_t *)json, strlen(json), NULL, 0, NULL);
+    for (e = 0; e < tg3_errors_count(&errors); ++e) {
+      if (tg3_errors_get(&errors, e)->code == TG3_ERR_JSON_TYPE_MISMATCH) mismatch[i] = 1;
+    }
+    if (model.buffers_count == 1) got[i] = model.buffers[0].byte_length;
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+  }
+  if (mismatch[0] || !mismatch[1] || got[0] != 18446744073709549568ULL) {
+    fprintf(stderr, "uint64 upper bound: mismatch %d/%d, got %llu\n", mismatch[0], mismatch[1],
+            (unsigned long long)got[0]);
+    return 0;
+  }
+  return 1;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1) {
     int i;
@@ -2065,6 +2438,33 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_error_messages_survive_parse_failure()) {
+    return 1;
+  }
+  if (!check_top_level_array_oom_reported()) {
+    return 1;
+  }
+  if (!check_errors_without_stack()) {
+    return 1;
+  }
+  if (!check_every_model_alloc_failure_reported()) {
+    return 1;
+  }
+  if (!check_uint64_upper_bound()) {
+    return 1;
+  }
+  if (!check_error_stack_reuse()) {
+    return 1;
+  }
+  if (!check_validate_hand_built_messages()) {
+    return 1;
+  }
+  if (!check_nonfinite_write_rejected()) {
+    return 1;
+  }
+  if (!check_number_array_element_type_rejected()) {
+    return 1;
+  }
+  if (!check_partial_model_safe_after_failed_parse()) {
     return 1;
   }
   if (!check_buffer_view_range_rejected()) {

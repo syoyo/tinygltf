@@ -53,7 +53,7 @@ theorem rd64_exs (m : Mem) (bd : Nat) (d : List UInt8) (hm : m bd = some d) (o :
     ExS Gen.prog ⟨frameLocals [0, 1] [.ptr bd 0, .int u64 o], m, ro⟩ Gen.tg3__rd_u64le.body
       (.ret (some (.int u64 (Glb.rd64 d o)))) ⟨frameLocals [0, 1] [.ptr bd 0, .int u64 o], m, ro⟩ := by
   refine ExS.of_eq 80 (fun n => ?_)
-  simp [Gen.tg3__rd_u64le, Gen.prog, Gen.tg3__rd_u32le, execStmt, evalExpr, evalArgs, frameLocals,
+  simp [Gen.tg3__rd_u64le, show Gen.prog 0 = some Gen.tg3__rd_u32le from rfl, Gen.tg3__rd_u32le, execStmt, evalExpr, evalArgs, frameLocals,
     evalBin, isPtr, ptrEq, evalBinInt, binInt, evalCast, intOf, load, readBytes, hm, ptrAddN, List.idxOf?, List.findIdx?,
     List.findIdx?.go, IntTy.u64, IntTy.u32, IntTy.toInt, Ty.size, IntTy.bytes, IntTy.modulus,
     Nat.mod_eq_of_lt, C.guard, decodeLE_take_one_drop, rd32_or, rd64_or,

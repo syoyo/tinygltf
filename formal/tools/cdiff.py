@@ -8,6 +8,10 @@ semantics) against the real compiler, and the spec against both.
 
 Usage: python3 formal/tools/cdiff.py [--n N] [--seed S]
 """
+import concurrent.futures
+import copy
+import json
+import math
 import os
 import random
 import struct
@@ -62,6 +66,373 @@ def cases(rng, n):
         out.append("frame " + d.hex())
     for _ in range(n):
         out.append("frame " + glb(rng, rng.choice([2, 2, 3, 3, 1])).hex())
+    for v in [5120, 5121, 5122, 5123, 5124, 5125, 5126, 5130, 0, -1, 5131, 2**31 - 1, -2**31]:
+        out.append(f"comp {v}")
+        out.append(f"ncomp {v}")
+    for v in [1, 2, 3, 4, 5, 32, 33, 34, 35, 36, 65, 0, -1]:
+        out.append(f"ncomp {v}")
+    for v in [0, 1, 2, 3, 4, 5, 16, 2**32, 2**32 + 5, 2**63, 2**64 - 1]:
+        out.append(f"b64len {v}")
+    for v in range(0, 256):
+        out.append(f"b64char {v}")
+    for h in ["64", "646174", "646174613a", "646174613a", "646174613b", "646174612c",
+              "6e6f74646174613a", "646174613a78", "444154413a"]:
+        out.append(f"dur {h}")
+    for h in [".", "3d", "3d3d", "41", "413d", "41423d3d", "3d41", "3d413d", "41424344"]:
+        out.append(f"b64trim {h}")
+    for _ in range(n // 10):
+        body = bytes(rng.choice(b"AB+/=") for _ in range(rng.randint(0, 12)))
+        out.append("b64trim " + (body.hex() or "."))
+    for bits in [0, 1, 0x3ff0000000000000, 0x3fe0000000000000, 0x8000000000000000,
+                 0x3fd3333333333333, 0x3ff0000000000001, 0xbff0000000000000,
+                 0x7ff8000000000000, 0x7ff0000000000000, 0x4000000000000000, 0x0000000000000001]:
+        out.append(f"unit {bits:016x}")
+    def jhex(k):
+        return "".join(rng.choice("0123456789abcdefABCDEF") for _ in range(k))
+    def jesc():
+        return rng.choice(['\\"', "\\\\", "\\/", "\\b", "\\f", "\\n", "\\r", "\\t",
+                           "\\u00" + jhex(2), "\\u" + rng.choice("1234567") + jhex(3),
+                           "\\uD83D\\uDE00", "\\uDBFF\\uDFFF", "\\u0000", "\\u07FF", "\\uFFFF",
+                           "\\u" + jhex(rng.randint(0, 4)), "\\uDC" + jhex(2), "\\uD8" + jhex(2),
+                           "\\uD800\\u0041", "\\uDBFF\\uD800", "\\uD800\\x", "\\uD800\\u",
+                           "\\q", "\\", "\\uZZ" + jhex(2)])
+    jstr = [b"", b'"', b'""', b'"a"', b"a", b'"\\', b'"\\u', b'"\\uD83D\\uDE00"', b'"\\uD83D"',
+            b'"\\uDE00"', b'"\\uD83D\\uDE0"', b'"\\u00e9"', b'"\x01"', b'"\x7f\x80\xff"']
+    for _ in range(n // 4):
+        parts = []
+        for _ in range(rng.randint(0, 8)):
+            r = rng.random()
+            if r < 0.4:
+                parts.append(jesc().encode())
+            elif r < 0.45:
+                parts.append(bytes([rng.randint(0, 0x1f)]))
+            else:
+                parts.append(bytes(rng.choice(b"abcxyz \x80\xc3\xa9\xff") for _ in range(rng.randint(1, 12))))
+        t = b'"' + b"".join(parts) + rng.choice([b'"', b'"', b'"', b'', b'" trailing'])
+        jstr.append(t)
+    for t in jstr:
+        out.append("jstr " + (t.hex() or "."))
+    i64 = ["", "-", "0", "-0", "7", "00012", "1a", " 1", "+1", "--1", "1-", "1.0", "1e3",
+           "9223372036854775807", "9223372036854775808", "-9223372036854775808",
+           "-9223372036854775809", "09223372036854775807", "18446744073709551615",
+           "18446744073709551616", "99999999999999999999", "922337203685477580", "-922337203685477580"]
+    for _ in range(n // 4):
+        k = rng.randint(1, 22)
+        t = "".join(rng.choice("0123456789") for _ in range(k))
+        if rng.random() < 0.4:
+            t = "-" + t
+        if rng.random() < 0.1:
+            pos = rng.randint(0, len(t))
+            t = t[:pos] + rng.choice("-+ a.e/:\x00") + t[pos:]
+        i64.append(t)
+    for t in i64:
+        out.append("i64span " + (t.encode("latin-1").hex() or "."))
+    # number narrowing: integers and doubles around every range and
+    # rounding boundary, then random ones
+    ints = [0, 1, -1]
+    for k in (31, 32, 52, 53, 54, 55, 62, 63):
+        for d in (-3, -2, -1, 0, 1, 2, 3):
+            ints += [2**k + d, -(2**k) + d]
+    ints += [2**62 + 2**9 * j + d for j in range(1, 6) for d in (-1, 0, 1)]
+    reals = [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 1.5, 5e-324, float("inf"), float("-inf"),
+             float("nan"), 1.7976931348623157e308]
+    for k in (31, 32, 52, 53, 63, 64):
+        for v in (2.0**k, 2.0**k - 1, 2.0**k + 1, 2.0**k - 0.5, 2.0**k + 0.5,
+                  math.nextafter(2.0**k, 0), math.nextafter(2.0**k, math.inf)):
+            reals += [v, -v]
+    for _ in range(n):
+        ints.append(rng.randint(-(2**63), 2**63 - 1) >> rng.randint(0, 62))
+        reals.append(rng.choice([1.0, -1.0]) * rng.randint(0, 2**53) * 2.0 ** rng.randint(-60, 14))
+        reals.append(struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))[0])
+    for v in ints:
+        if -(2**63) <= v < 2**63:
+            out.append(f"num i {v % 2**64:016x}")
+    for v in reals:
+        out.append("num r " + struct.pack(">d", v).hex())
+    # scalar field parsers: every kind of value under "k", missing and
+    # duplicated members, non-object documents
+    vals = ["null", "true", "false", '""', '"k"', "[]", "[1]", "{}", '{"k":1}', "0", "-0", "-0.0",
+            "1", "1.0", "1.5", "1e2", "-1", "2147483647", "2147483648", "-2147483648",
+            "-2147483649", "2147483647.0", "2147483648.0", "9223372036854775807",
+            "9223372036854775808", "18446744073709549568", "18446744073709549569",
+            "18446744073709551615", "18446744073709551616", "1e300", "5e-324"]
+    docs = [f'{{"k":{v}}}' for v in vals] + ["{}", "[]", "3", '{"kk":1,"":2,"K":3}',
+            '{"a":1,"k":2}', '{"k":1,"k":"x"}', '{"k":"x","k":1}', '{"":0,"k":7}']
+    for _ in range(n // 20):
+        ms = [f'"{rng.choice(["k", "", "kk", "a", "l"])}":{rng.choice(vals)}'
+              for _ in range(rng.randint(0, 5))]
+        docs.append("{" + ",".join(ms) + "}")
+    for d in docs:
+        for kind in "iudb":
+            for req in "01":
+                out.append(f"field {kind} {req} {d.encode().hex()}")
+    # strings and arrays in an arena, with budgets around the point where an
+    # allocation fails (each one takes a 32-byte header plus its size)
+    avals = vals + ['"abcdefg"', '"abcdefgh"', '"a\\u0000b"', '"\\u00e9"', "[1,2,3]", "[0.5,-1,2,4]",
+                    '[1,"x"]', "[1.5]", "[2147483648]", '["a","bcdefghij",""]', '["a",1,null,"b"]',
+                    "[null]", '[[1],"a"]']
+    adocs = [f'{{"k":{v}}}' for v in avals] + ["{}", "[]", "3", '{"k":1,"k":[1]}', '{"a":0,"k":["z"]}']
+    for _ in range(n // 20):
+        adocs.append('{"k":[' + ",".join(rng.choice(avals) for _ in range(rng.randint(0, 6))) + "]}")
+    for d in adocs:
+        for kind in "snitf":
+            for bud in [0, 1, rng.choice([39, 40, 41, 47, 48, 56]), rng.randint(32, 260)]:
+                out.append(f"afield {kind} {rng.randint(0, 1)} {bud} {d.encode().hex()}")
+
+    # f64: fixed exact/edge vectors plus random long decimals.  The exact
+    # midpoint of 1.0 and the next double, padded to 800 digits with a
+    # nonzero 801st digit, exercises the sticky-midpoint decision.
+    from decimal import Decimal, getcontext
+    getcontext().prec = 1200
+    mid = Decimal(1) + Decimal(2) ** (-53)
+    mid_digits = format(mid, "f").replace(".", "").lstrip("0")
+    sticky_mid = (mid_digits + "0" * 800)[:800] + "1"
+    sticky_mid_lit = sticky_mid[0] + "." + sticky_mid[1:]
+    thresh = Decimal(2 ** 54 - 1) * (Decimal(2) ** 970)
+    thresh_s = format(thresh, "f")
+    f64 = ["0", "-0", "0.0", "-0.0", "0e-99999999999999999999",
+           "1", "-1", "1.0", "-1.0", "0.1", "-0.1",
+           "1e308", "-1e308", "1.7976931348623157e308", "-1.7976931348623157e308",
+           "1e309", "1e400", "-1e400", "1e-400", "-1e-400",
+           "2.2250738585072011e-308", "2.2250738585072012e-308",
+           "5e-324", "-5e-324", "2.4703282292062328e-324",
+           "2.4703282292062327e-324", "9007199254740993.0",
+           sticky_mid_lit, "0." + "0" * 800 + "1",
+           "1" + "0" * 800 + "e-800", "1" + "0" * 900 + "e-900",
+           "-" + sticky_mid_lit, str(int(thresh) - 1), str(int(thresh) + 1),
+           "1.", ".1", "1e", "1e+", "1E-", "1e+.", "01", "+1", "--1", " ",
+           "123\u0000456", "1e000000000000000000000000000",
+           "1e+000000000000000000000000001",
+           "18446744073709551616", "9999999999999999999999999999999999999999"]
+    for t in f64:
+        out.append("f64 " + (t.encode("latin-1").hex() if t else "."))
+    def rand_f64():
+        r = rng.random()
+        if r < 0.12:
+            base = rng.choice(["", "1", "12", "0", "0.1", "-1.2e", "1e+", "1.2e-3x",
+                               "01", "1..2", "1e++2", "-", ".", "0."])
+            if rng.random() < 0.3:
+                base += rng.choice(["e", "e+", "e-", "E", "."])
+            return base
+        k = rng.choice([1, 1, 2, 3, 16, 17, 53, 100, 767, 768, 799, 800, 801, 900,
+                        rng.randint(1, 900)])
+        digs = str(rng.randint(1, 9)) + "".join(str(rng.randint(0, 9)) for _ in range(k - 1))
+        if rng.random() < 0.25:
+            digs = digs[:k // 2] + "0" * rng.randint(1, 12) + digs[k // 2:]
+        pos = rng.randint(1, len(digs))
+        mant = digs[:pos] + (("." + digs[pos:]) if pos < len(digs) else "")
+        if rng.random() < 0.45:
+            mant = "0." + "0" * rng.randint(1, 20) + digs
+        if rng.random() < 0.35:
+            exp = rng.choice([-1200, -400, -350, -324, -309, -100, -1, 0, 1,
+                              100, 309, 310, 400, 1200, rng.randint(-1200, 1200)])
+            mant += rng.choice(["e", "E"]) + (("+" if rng.random() < 0.5 else "") +
+                                               str(exp) if exp >= 0 else str(exp))
+        if rng.random() < 0.5:
+            mant = "-" + mant
+        return mant
+    for _ in range(max(20, n // 10)):
+        out.append("f64 " + (rand_f64().encode("latin-1").hex() or "."))
+
+    # doc F32 HEX ("." = empty): complete JSON document parsing.  The C side
+    # uses depth_limit=100000 and parse_float32=F32; MiniC runs the translated
+    # parser; the Lean side instantiates JsonTree.parseDocument.
+    def doc_line(f32, bs):
+        return f"doc {f32} {bs.hex() if bs else '.'}"
+
+    doc_fixed = [
+        b"", b" ", b"\t\r\n", b"null", b"true", b"false", b"nul", b"True",
+        b"0", b"-0", b"1", b"-1", b"9223372036854775807",
+        b"-9223372036854775808", b"9223372036854775808",
+        b"-9223372036854775809", b"18446744073709551615",
+        b"99999999999999999999",
+        b"0.0", b"-0.0", b"0e0", b"-0e0", b" 0.0 ",
+        b"0e-99999999999999999999", b"-0e99999999999999999999",
+        b"1.0", b"-1.0", b"0.1", b"-0.1", b"0.30000001192092896",
+        b"1.7976931348623157e308", b"1e308", b"-1e308", b"1e309",
+        b"1e400", b"-1e400", b"5e-324", b"-5e-324",
+        b"2.2250738585072011e-308", b"2.2250738585072012e-308",
+        b"3.4028234663852886e38", b"3.4028235e38", b"3.4028236e38",
+        b"3.5e38", b"-3.5e38", b"1e39", b"-1e39",
+        b"1e-45", b"-1e-45", b"7e-46", b"7.1e-46", b"1e-44",
+        b"1.401298464324817e-45", b"2.802596928649634e-45",
+        b"1.000000059604644775390625",        # f32 midpoint 1 + 2^-24
+        b"1.00000005960464477539062500001",    # just above midpoint
+        b"1.00000005960464477539062499999",    # just below midpoint
+        b"1.00000011920928955078125",          # exact 1 + 2^-23
+        b"1.000000178813934326171875",         # next f32 midpoint
+        sticky_mid_lit.encode("latin-1"),
+        b"01", b"+1", b"1.", b".1", b"1e", b"1e+", b"1E-", b"--1",
+        b"1e-400", b"123\x00456",
+        b'""', b'"a"', b'"\\u0000"', b'"\\u00e9"',
+        b'"\\uD83D\\uDE00"', b'"\\uDBFF\\uDFFF"',
+        b'"\\"\\\\\\/\\b\\f\\n\\r\\t"', b'"\\uD800"', b'"\\uDC00"',
+        b'"\\uD800\\u0041"', b'"\\uD83D\\uDE0"', b'"\\q"', b'"\\uZZZZ"',
+        b'"\\u12"', b'"\\"', b'"\x01"', b'"\x1f"', b'"\n"',
+        b'"\x7f\x80\xff"', b'"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80"',
+        b"[]", b"{}", b"[1,2,3]", b'{"a":1,"b":[true,null,"x"]}',
+        b'{"":0}', b'{"a":1,"a":2}', b'{"a":1,"b":{"c":[]}}',
+        b" [ 1 , -2 , 0.5 , true , false , null ] \n",
+        b"[" * 20 + b"0" + b"]" * 20,
+        b'{"a":' * 12 + b"1" + b"}" * 12,
+        b"null x", b"true false", b"null,", b"[]]",
+        b"[", b"[1,]", b"[1 2]", b'{"a":}', b'{"a":1,}',
+        b'{"a" 1}', b'{"a":1', b'{"a":1]', b'"abc" "def"',
+    ]
+
+    def rand_doc_string(rng):
+        parts = [b'"']
+        for _ in range(rng.randint(0, 6)):
+            r = rng.random()
+            if r < 0.35:
+                parts.append(rng.choice([
+                    b'\\"', b"\\\\", b"\\/", b"\\b", b"\\f", b"\\n", b"\\r",
+                    b"\\t", b"\\u0000", b"\\u00e9", b"\\u03b1",
+                    b"\\uD83D\\uDE00", b"\\uDBFF\\uDFFF", b"\\u2028",
+                ]))
+            elif r < 0.55:
+                parts.append(bytes([rng.randint(0x20, 0x7E)]))
+            else:
+                parts.append(rng.choice([
+                    b"a", b"xyz", b"hello world", b"~!@#",
+                    b"\xc3\xa9", b"\xe2\x82\xac", b"\xf0\x9f\x98\x80",
+                ]))
+        parts.append(b'"')
+        return b"".join(parts)
+
+    def rand_doc_number(rng):
+        sign = b"-" if rng.random() < 0.3 else b""
+        if rng.random() < 0.35:
+            if rng.random() < 0.45:
+                return sign + b"0"
+            k = rng.randint(1, 20)
+            return sign + str(rng.randint(1, 9)).encode() + b"".join(
+                str(rng.randint(0, 9)).encode() for _ in range(k - 1))
+        intpart = b"0" if rng.random() < 0.35 else (
+            str(rng.randint(1, 9)).encode() +
+            b"".join(str(rng.randint(0, 9)).encode() for _ in range(rng.randint(0, 10))))
+        frac = b""
+        if rng.random() < 0.7:
+            frac = b"." + b"".join(str(rng.randint(0, 9)).encode()
+                                   for _ in range(rng.randint(1, 14)))
+        exp = b""
+        if rng.random() < 0.5:
+            exp = rng.choice([b"e", b"E"])
+            if rng.random() < 0.8:
+                exp += rng.choice([b"", b"+", b"-"])
+            exp += str(rng.choice([0, 1, 2, 10, 100, 308, 309, 310, 400, 1200,
+                                   rng.randint(0, 380)])).encode()
+        return sign + intpart + frac + exp
+
+    def rand_ws(rng):
+        return rng.choice([b"", b" ", b"\n", b"\t", b"\r\n", b"  "])
+
+    def rand_doc_value(rng, depth):
+        if depth <= 0 or rng.random() < 0.48:
+            r = rng.random()
+            if r < 0.16:
+                return rng.choice([b"null", b"true", b"false"])
+            if r < 0.38:
+                return rand_doc_string(rng)
+            if r < 0.82:
+                return rand_doc_number(rng)
+            return rng.choice([b"[]", b"{}"])
+        if rng.random() < 0.5:
+            items = [rand_doc_value(rng, depth - 1) for _ in range(rng.randint(0, 4))]
+            body = (b"," + rand_ws(rng)).join(items)
+            return b"[" + rand_ws(rng) + body + rand_ws(rng) + b"]"
+        entries = []
+        for _ in range(rng.randint(0, 4)):
+            key = rand_doc_string(rng)
+            val = rand_doc_value(rng, depth - 1)
+            sep = rng.choice([b":", b": ", b" : ", b":\n"])
+            entries.append(key + sep + val)
+        body = (b"," + rand_ws(rng)).join(entries)
+        return b"{" + rand_ws(rng) + body + rand_ws(rng) + b"}"
+
+    def rand_doc(rng):
+        depth = rng.choice([0, 1, 1, 2, 2, 3, 4])
+        data = rand_ws(rng) + rand_doc_value(rng, depth) + rand_ws(rng)
+        if rng.random() < 0.4 and data:
+            mode = rng.randint(0, 4)
+            if mode == 0:
+                data = data[:rng.randint(0, len(data) - 1)]
+            elif mode == 1:
+                pos = rng.randrange(len(data))
+                data = data[:pos] + data[pos + 1:]
+            elif mode == 2:
+                pos = rng.randrange(len(data))
+                repl = rng.choice([b"[", b"]", b"{", b"}", b'"', b":", b",", b"x",
+                                   b"\\", b"\x00", b"\x01", b" ", b"-"])
+                data = data[:pos] + repl + data[pos + 1:]
+            elif mode == 3:
+                data = data + rng.choice([b"x", b" ", b",", b"]", b"}", b" 1",
+                                          b"null", b"\n null"])
+            else:
+                data = data + rand_doc_value(rng, 0) if rng.random() < 0.5 else data
+        return data
+
+    for f32 in (0, 1):
+        for d in doc_fixed:
+            out.append(doc_line(f32, d))
+    for _ in range(max(30, n // 10)):
+        d = rand_doc(rng)
+        for f32 in (0, 1):
+            out.append(doc_line(f32, d))
+
+    for i in [-2**31, -1, -2, 0, 1, 5, 2**31 - 1, 5120]:
+        for n in [0, 1, 5, 5126]:
+            out.append(f"idx {i} {n}")
+            out.append(f"optidx {i} {n}")
+    for v in [5120, 5121, 5122, 5123, 5124, 5125, 5126, 5127, 0, -1, 5130]:
+        out.append(f"ct {v}")
+        out.append(f"sct {v}")
+    fe = [0, 1, 2, 2**63, 2**64 - 1, 2**64 - 2, 2**64 - 10, 100]
+    for _ in range(n):
+        o = rng.choice(fe + [rng.randint(0, 2**64 - 1)])
+        l = rng.choice(fe + [rng.randint(0, 2**64 - 1)])
+        c = rng.choice(fe + [rng.randint(0, 2**64 - 1)])
+        out.append(f"fits {o} {l} {c}")
+    strs = [".", "00", "61", "6162", "616263", "0001", "ff", "41" * 20]
+    for x in strs:
+        for y in strs:
+            out.append(f"streq {x} {y}")
+    cstrs = [s2 for s2 in strs if "00" not in s2]
+    for x in strs:
+        for y in cstrs:
+            out.append(f"streqc {x} {y}")
+        out.append(f"streqcnull {x}")
+    for _ in range(n):
+        r = rng.choice([0, 1, 60, 62, 63, 64, 65, 2**32 - 1, rng.randint(0, 70)])
+        mk = rng.choice([0, 1, 2, 3, 0xFF, 0xFFFF, 2**32 - 1, rng.randint(0, 2**32 - 1)])
+        out.append(f"specrep {r} {mk} {rng.randint(0, 12)}")
+    for _ in range(n):
+        o = rng.choice(fe + [rng.randint(0, 2**64 - 1)])
+        l = rng.choice(fe + [rng.randint(0, 2**64 - 1)])
+        c = rng.choice(fe + [rng.randint(0, 2**64 - 1)])
+        out.append(f"reprange {o} {l} {c}")
+    for e in list(range(0, 70)) + [rng.randint(0, 70) for _ in range(n // 10)]:
+        out.append(f"idxrep {e} {rng.choice([0, 0, 1, 7])}")
+    for _ in range(n):
+        bud = rng.choice([0, 0, 31, 32, 64, 100, 300, 1000, 5000, 2**40, 2**64 - 1, rng.randint(0, 4000)])
+        maxs = rng.choice([0, 0, 0, 1, 8, 16, 100, 2**64 - 1, rng.randint(0, 300)])
+        bsz = rng.choice([0, 1, 8, 24, 64, 100, 256, rng.randint(1, 500)])
+        # the C side really mallocs, so the allocator budget stays small
+        rem = rng.choice([0, 40, 200, 1000, 2**20, rng.randint(0, 3000)])
+        sizes = [rng.choice([0, 1, 7, 8, 9, 16, 31, 100, 255, 2**64 - 1, 2**64 - 8, 2**64 - 7,
+                             2**63, rng.randint(0, 300)]) for _ in range(rng.randint(0, 12))]
+        out.append("arena " + " ".join(str(x) for x in [bud, maxs, bsz, rem] + sizes))
+    for _ in range(n // 2):
+        bud = rng.choice([0, 100, 300, 1000, 2**40, rng.randint(0, 4000)])
+        maxs = rng.choice([0, 0, 8, 16, 100, rng.randint(0, 300)])
+        bsz = rng.choice([0, 8, 24, 64, 100, rng.randint(1, 300)])
+        rem = rng.choice([200, 1000, 2**16, rng.randint(0, 3000)])
+        strs = []
+        for _ in range(rng.randint(0, 10)):
+            k = rng.choice([0, 0, 1, 7, 8, 15, 16, rng.randint(0, 120)])
+            strs.append("".join(f"{rng.randint(0, 255):02x}" for _ in range(k)) or "-")
+        out.append("astr " + " ".join(str(x) for x in [bud, maxs, bsz, rem] + strs))
+    rng.shuffle(out)
     edge = [0, 1, 3, 4, 2**32 - 1 - 20, 2**32 - 1 - 19, 2**32 - 4, 2**32, 2**64 - 1, 2**64 - 4,
             2**64 - 32, 2**64 - 29, 2**63]
     for _ in range(n):
@@ -69,6 +440,170 @@ def cases(rng, n):
         bl = rng.choice(edge + [rng.randint(0, 2**40)])
         out.append(f"layout {jl} {bl} {rng.randint(0, 1)}")
     return out
+
+
+B64 = "data:application/octet-stream;base64,AAECAwQFBgcICQoLDA0ODw=="
+X = {"a": [1, 2.5, "s", True, None, {"k": [], "z": {}}]}
+
+
+def full_document():
+    """A document that uses every member the parser reads."""
+    x, b64 = X, B64
+
+    def ext(**k):
+        return dict({"X_y": x}, **k)
+
+    return {"asset":{"version":"2.0","generator":"g","minVersion":"2.0","copyright":"c","extras":x,"id":"aid"},
+    "extensionsUsed":["KHR_lights_punctual","KHR_audio","MSFT_lod"],"extensionsRequired":["KHR_audio"],"thumbnails":[0],"scene":0,
+    "files":[{"uri":"f","mimeType":"m"}],
+    "buffers":[{"name":"b0","uri":b64,"byteLength":16,"extras":x},{"byteLength":4}],
+    "bufferViews":[{"name":"v","buffer":0,"byteOffset":0,"byteLength":16,"byteStride":4,"target":34962,"extensions":ext()},{"buffer":0,"byteLength":8}],
+    "accessors":[{"name":"a","bufferView":0,"byteOffset":0,"normalized":False,"componentType":5126,"count":2,"type":"SCALAR","min":[0,1.5],"max":[2],
+     "sparse":{"count":1,"indices":{"bufferView":1,"byteOffset":0,"componentType":5121},"values":{"bufferView":1,"byteOffset":4}}},{"componentType":5123,"count":1,"type":"VEC3"}],
+    "meshes":[{"name":"m","weights":[0.5],"primitives":[{"attributes":{"POSITION":1,"NORMAL":1},"indices":0,"material":0,"mode":4,"targets":[{"POSITION":1},{}]},{"attributes":{}}]}],
+    "nodes":[{"name":"n","camera":0,"skin":0,"mesh":0,"children":[1],"weights":[1],"translation":[1,2,3],"rotation":[0,0,0,1],"scale":[1,1,2],
+     "extensions":{"KHR_lights_punctual":{"light":0},"KHR_audio":{"emitter":0},"MSFT_lod":{"ids":[1]}}},{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],
+    "materials":[{"name":"m","emissiveFactor":[0,0.5,1],"alphaMode":"MASK","alphaCutoff":0.25,"doubleSided":True,
+     "pbrMetallicRoughness":{"baseColorFactor":[1,0.5,0,1],"metallicFactor":0.5,"roughnessFactor":1,"baseColorTexture":{"index":0,"texCoord":1},"metallicRoughnessTexture":{"index":0}},
+     "normalTexture":{"index":0,"scale":2},"occlusionTexture":{"index":0,"strength":0.5},"emissiveTexture":{"index":0},"extensions":{"MSFT_lod":{"ids":[1]}}},{}],
+    "textures":[{"name":"t","sampler":0,"source":0}],"samplers":[{"name":"s","minFilter":9728,"magFilter":9729,"wrapS":33071,"wrapT":10497}],
+    "images":[{"name":"i","uri":"x.png"},{"bufferView":1,"mimeType":"image/png"}],
+    "skins":[{"name":"k","inverseBindMatrices":0,"skeleton":0,"joints":[0,1]}],
+    "animations":[{"name":"an","channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":0,"output":0,"interpolation":"STEP"},{"input":0,"output":1}]}],
+    "cameras":[{"name":"c","type":"perspective","perspective":{"aspectRatio":1,"yfov":1,"zfar":10,"znear":0.1}},{"type":"orthographic","orthographic":{"xmag":1,"ymag":1,"zfar":2,"znear":0}}],
+    "scenes":[{"name":"s","nodes":[0],"extensions":{"KHR_audio":{"emitters":[0]}}}],
+    "extensions":{"KHR_lights_punctual":{"lights":[{"name":"l","type":"spot","color":[1,0,1],"intensity":2,"range":5,"spot":{"innerConeAngle":0.1,"outerConeAngle":0.5}}]},
+     "KHR_audio":{"sources":[{"name":"s","uri":"u","mimeType":"audio/mpeg"},{"bufferView":1}],"emitters":[{"name":"e","type":"global","gain":0.5,"loop":True,"playing":False,"distanceModel":"d","source":0,"positional":{"coneInnerAngle":1,"coneOuterAngle":1,"coneOuterGain":1,"maxDistance":1,"refDistance":1,"rolloffFactor":1}}]}},"id":"root","extras":x}
+
+
+MODEL_SUBS = [None, True, 7, -1, 3.0, 2.5, 1e300, "", "VEC4", [], ["x"], [{}], [1, 2.0], {}, {"index": 1},
+              4294967296, -2147483649, "data:", "data:;base64,", "data:x;base64,QUJD", "x.bin", "2.1", "2.", "3.0",
+              "perspective", 18446744073709549568.0, [None], [7, {}], {"a": 1.5}, {"a": 3}]
+
+
+def model_cases(rng, n):
+    """`mdl` / `mdlspec` lines: the whole of tg3__parse_from_json. Each case
+    changes, removes or duplicates members of the full document. The MiniC
+    interpreter only gets one small section of it."""
+    out = []
+
+    def paths(v, p):
+        items = v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ()
+        for k, e in items:
+            if k in ("extras", "X_y"):
+                continue
+            yield p + [k]
+            yield from paths(e, p + [k])
+
+    def mutate(doc):
+        ps = list(paths(doc, []))
+        if not ps:
+            return
+        p = rng.choice(ps)
+        q = doc
+        for k in p[:-1]:
+            q = q[k]
+        if rng.random() < 0.45:
+            del q[p[-1]]
+        else:
+            q[p[-1]] = copy.deepcopy(rng.choice(MODEL_SUBS))
+
+    def enc(doc):
+        return json.dumps(doc, separators=(",", ":")).encode().hex()
+
+    out.append(f"mdlspec - 1 {enc(full_document())}")
+    out.append(f"mdlspec 4 1 {enc(full_document())}")
+    for _ in range(3 * n):
+        doc = full_document()
+        for _ in range(rng.choice([1, 1, 1, 2, 3])):
+            mutate(doc)
+        out.append(f"mdlspec {rng.choice(['-', '-', 'n', '4', '3', '100'])} {rng.randint(0, 1)} {enc(doc)}")
+    keys = list(full_document())
+    for i in range(n):
+        full = full_document()
+        k = keys[i % len(keys)]
+        v = full[k]
+        if k == "extensions":
+            v = {e: {s: [rng.choice(l)] for s, l in v[e].items()} for e in [rng.choice(list(v))]}
+        elif isinstance(v, list) and v and isinstance(v[0], dict):
+            v = [rng.choice(v)]
+        doc = {k: v}
+        for _ in range(rng.choice([0, 1, 1, 2])):
+            mutate(doc)
+        bud = rng.choice([10**6, 10**6, 10**6, rng.randint(0, 4000), rng.randint(0, 1200)])
+        out.append(f"mdl {rng.choice(['-', '-', 'n', '4', '3'])} {rng.randint(0, 1)} {bud} {enc(doc)}")
+    return out
+
+
+def glb_file(rng, js, bn, v3):
+    """A GLB file with the JSON text `js` and the BIN chunk size `bn` (or None)."""
+    def chunk(tag, d, pad):
+        d += pad * (-len(d) % 4)
+        return struct.pack("<QI" if v3 else "<II", len(d), tag) + d
+    body = chunk(0x4E4F534A, js, b" ")
+    if rng.random() < 0.1:
+        body += chunk(0x12345678, b"abcd", b" ")
+    if bn is not None:
+        body += chunk(0x004E4942, b"\7" * bn, b"\0")
+    if v3:
+        return b"glTF" + struct.pack("<IQ", 3, 16 + len(body)) + body
+    return b"glTF" + struct.pack("<II", 2, 12 + len(body)) + body
+
+
+def entry_cases(rng, n):
+    """`entry` / `entryspec` lines: the public tg3_parse, tg3_parse_glb and
+    tg3_parse_auto on whole files, some of them damaged. Reuses the documents
+    of `model_cases`."""
+    out = []
+    for line in model_cases(rng, n):
+        w = line.split()
+        spec = w[0] == "mdlspec"
+        js = bytes.fromhex(w[-1])
+        d = js
+        kind = rng.choice("ja")
+        if rng.random() < 0.6:
+            kind = rng.choice("gggaaj")
+            d = glb_file(rng, js, rng.choice([None, 0, 4, 100, 5000]), rng.random() < 0.3)
+        if rng.random() < 0.15:
+            b = bytearray(d)
+            for _ in range(rng.choice([1, 1, 3])):
+                b[rng.randrange(min(len(b), rng.choice([24, 24, 10**6])))] = rng.choice([0, 1, 2, 3, 12, 32, 255, rng.randrange(256)])
+            d = bytes(b)
+        if rng.random() < 0.05:
+            d = d[:rng.randrange(len(d))]
+        bud = 1 << 30 if spec else rng.choice([10**7, 10**7, 10**7, rng.randint(1, 4000)])
+        opt = f"{rng.choice([0, 1, 0])},{rng.randint(0, 1)},{rng.choice([0, 1, 1])},{rng.choice([0, 1, 1])},{rng.randint(0, 1)},{bud}"
+        if spec and rng.random() < 0.2:
+            opt = "n"
+        out.append(f"{'entryspec' if spec else 'entry'} {kind} {opt} {d.hex() or '.'}")
+    ok = b'{"asset":{"version":"2.0"},"scenes":[{"name":"s"}],"scene":0}'
+    for d in (ok, glb_file(rng, ok, None, False), glb_file(rng, ok, 8, True), b"", b"glT", b"glTF", b"{}", b"[]", b"[1]", b"{", b"nul"):
+        for kind in "jga":
+            out.append(f"entry {kind} 1,1,1,1,0,10000000 {d.hex() or '.'}")
+            out.append(f"entryspec {kind} n {d.hex() or '.'}")
+    # the default options: one arena block of 256 KiB, slow in MiniC
+    out.append(f"entry a n {ok.hex()}")
+    return out
+
+
+def run_sharded(cmd, lines):
+    """Run the line-in/line-out program `cmd` over `lines` in parallel shards;
+    every line is an independent case, and the output order is that of `lines`."""
+    k = max(1, min(8, (os.cpu_count() or 2) // 2, len(lines)))
+
+    def one(i):
+        inp = "\n".join(lines[i::k]) + "\n"
+        out = subprocess.run(cmd, input=inp.encode(), capture_output=True, check=True)
+        res = out.stdout.decode().splitlines()
+        if len(res) != len(lines[i::k]):
+            raise SystemExit(f"cdiff: {cmd[0]}: {len(res)} answers for {len(lines[i::k])} cases")
+        return res
+
+    merged = [None] * len(lines)
+    with concurrent.futures.ThreadPoolExecutor(k) as ex:
+        for i, res in enumerate(ex.map(one, range(k))):
+            merged[i::k] = res
+    return merged
 
 
 def main():
@@ -80,17 +615,15 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n)
-    inp = "\n".join(lines) + "\n"
+    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
                                "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
-        c_out = subprocess.run([exe], input=inp.encode(), capture_output=True, check=True).stdout.decode().splitlines()
+        c_out = run_sharded([exe], lines)
     subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
-    lean_out = subprocess.run([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], input=inp.encode(),
-                              capture_output=True, check=True).stdout.decode().splitlines()
+    lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lines)
     bad = 0
     for line, c, l in zip(lines, c_out, lean_out):
         minic, spec = [x.strip() for x in l.split("|")]

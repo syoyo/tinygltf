@@ -100,6 +100,22 @@ structure Accessor where
   sparse : Sparse := {}
   deriving Repr, Inhabited
 
+/-- `tg3_accessor_byte_stride`: explicit bufferView stride when set, otherwise
+    `componentSize * numComponents`, or -1 for an unknown component type /
+    attribute type. -/
+def accessorByteStride (a : Accessor) (bv : Option BufferView) : Int32 :=
+  match bv with
+  | some bv =>
+      if bv.byteStride.toNat != 0 then Int32.ofNat bv.byteStride.toNat
+      else
+        let comp := componentSize a.componentType
+        let num := numComponents a.type
+        if comp < 0 || num < 0 then -1 else comp * num
+  | none =>
+      let comp := componentSize a.componentType
+      let num := numComponents a.type
+      if comp < 0 || num < 0 then -1 else comp * num
+
 structure TextureInfo where
   index : Int32 := -1
   texCoord : Int32 := 0

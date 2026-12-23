@@ -19,6 +19,1169 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-23** -- T6 complete: `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`.
+  * `json_core_ok`, `glb_core_ok`, `auto_core_ok` (`T6Parse`): for any input
+    bytes below 4 GiB the parse terminates without UB. Among the blocks of the
+    caller, only the output struct and the scratch objects change. `TG3_OK`
+    implies `Parsed`: the GLB framing (if any) follows `Glb.parseFrame`, the
+    text is a document by `parseDocument`, `fromJson` gives a model, that model
+    passes `Validate.validate`, and the output struct holds it and owns the
+    arena it lives in.
+  * `Parsed.safe`: with index and range validation on (the default) the model
+    is `WellFormedSafe`. `Parsed.strict`: with `TG3_STRICT` as well it is
+    `WellFormedStrict`.
+  * `*_no_model`, `*_no_data`: null model or data. `callerMem_env`: the
+    assumptions can be met, for every input below 4 GiB.
+  * Assumptions: `options` is null or a struct with `fs.read_file` and `stream`
+    null, `store_original_json` 0, `parse_float32` 0 or 1 and a memory budget
+    below 4 GiB (`OptB`); the argument blocks are distinct; for GLB and auto,
+    `data` and `size` are a whole block. The verified configuration is built
+    without `TINYGLTF3_ENABLE_FS`.
+  * C changes, behaviour unchanged: the public functions are now wrappers that
+    declare the scratch objects, choose the allocator and call
+    `tg3__parse_{json,glb,auto}_core`. These cores and `tg3__arena_create` are
+    in the verified core. The wrappers, `tg3__select_allocator`,
+    `tg3_parse_file` and the error stack are not.
+  * Correction to T5: `World.from_json_ok` as first committed assumed that
+    `model->arena_` was still null, but `tg3_parse` sets it before the call, so
+    the theorem did not apply to its caller. It now holds for any value of
+    `arena_` and says that the value is kept.
+  * Not proved: when a parse must succeed, which error code a failure gets, and
+    what `arena_` is after a failure. Running out of memory while parsing the
+    JSON text is reported as `TG3_ERR_JSON_PARSE`.
+  * `cdiff.py` runs the public functions on whole, partly damaged files
+    (`entry`, `entryspec`).
+
+- **2026-12-23** -- T5 complete: `tg3__parse_from_json`.
+  * `FromJson.fromJson` specifies the model of a JSON document, or `none` if
+    the input is at fault. It covers the fields the validator reads; the
+    contents of extras, extensions and buffer payloads are not specified, only
+    proved safe to build.
+  * C changes, needed by the translator, behaviour unchanged: object, array and
+    section parsers assign call results to locals first. One fix: a data-URI
+    buffer with `byteLength` 0 whose decoding runs out of memory is now
+    reported instead of accepted with an empty payload.
+  * `World.from_json_ok` (`T5Model`): for any JSON tree the call terminates
+    without UB. Either it returns a nonzero code with an error recorded, or
+    `fromJson` gives a model, the output struct holds it (`ModelC`) and the
+    code is `Validate.validate` of it. In both cases only the output struct,
+    the arena and the error state of the context change.
+  * `World.modelLayout` (`T5Layout`): such an output has the `ModelLayout` of
+    the T2 theorems. `World.DocR.ok` combines them for a return value of 0, and
+    `model_init_raw` (`T6Raw`) proves the initial state of the struct.
+  * T2 hypotheses relaxed to what a parsed model provides: strings need 12
+    readable bytes instead of 16 (the rest is padding), and meshes and
+    animations 28 and 44 instead of 32 and 48.
+  * Assumptions: no file, stream or original-JSON callbacks (`fs.read_file` and
+    `stream` null, `store_original_json` 0), strings below 4 GiB, an arena
+    budget below 4 GiB, and a JSON tree and BIN chunk in blocks separate from
+    the arena, the context and the output. T6 has to establish them.
+  * Not proved: that a document `fromJson` accepts is accepted by the C code. A
+    failure records an error, but the theorem does not say whether the input,
+    a limit or memory was the cause.
+  * Known leniencies the specification reproduces: string arrays that are not
+    arrays are ignored and non-string entries become empty strings; non-numbers
+    in fixed-size number arrays read as 0; members of the wrong container type
+    are ignored.
+  * `cdiff.py` compares whole documents field by field (`mdl`, `mdlspec`).
+
+- **2026-12-22** -- T5: model strings and allocations.
+  * C rewrites, behaviour unchanged: `tg3__ctx_str` writes through an output
+    pointer instead of returning a struct (`tg3__arena_str` is gone), and the
+    array parsers assign call results to a local before testing them.
+  * `T5Step` is the frame layer for the model builder. `Env` is the state (arena
+    plus parse context); `StepTo` says the arena only grows and that nothing
+    readable before changes outside one output region; steps compose. Outputs
+    may lie inside arena blocks. `Env` assumes an arena budget below 4 GiB.
+  * `T5String` proves `tg3__ctx_out_of_memory`, `tg3__ctx_alloc` (is
+    `Arena.alloc`), `tg3__ctx_str` and `tg3__parse_string`. For
+    `parse_string_exs` this means no UB, and the result follows
+    `field toString?`: the output is a NUL-terminated copy in newly allocated
+    memory, or an error is recorded. If memory runs out, both error flags are
+    set and the output is empty. Assumes a non-empty key, a string shorter than
+    4 GiB, and a JSON tree in blocks separate from the arena, the context and
+    the output.
+  * The lookup theorems now say which blocks the value found lives in
+    (`OptValIn`).
+  * Translated and compared by cdiff (new `afield` cases, with memory budgets
+    that make allocations fail), not proved yet: `tg3__array_count_ok`,
+    `tg3__parse_number_array`, `tg3__parse_int_array`,
+    `tg3__parse_string_array`, `tg3__parse_number_to_fixed`.
+
+- **2026-12-22** -- C change for T5: no silent loss when memory runs out.
+  * Strings and nested arrays (primitives, attributes, targets, animation
+    channels/samplers, extras, extensions, raw JSON copies) that could not be
+    allocated were dropped, and the parse could still return `TG3_OK`.
+    `tg3__ctx_alloc` and `tg3__ctx_str` now record the failure in the parse
+    context, and `tg3__parse_from_json` returns `TG3_ERR_OUT_OF_MEMORY`, before
+    a stream callback sees the incomplete elements. T5 needs no exception for
+    this case.
+  * Number and int arrays already reported the error, but the parse returned
+    `TG3_ERR_JSON_PARSE`; it now returns `TG3_ERR_OUT_OF_MEMORY` too.
+  * Buffer payloads keep their own error codes.
+  * `check_every_model_alloc_failure_reported` fails each arena allocation of a
+    test document in turn.
+
+- **2026-12-22** -- T5 started: value queries, number narrowing and scalar
+  field parsers:
+  * **C bug found and fixed:** `tg3__json_number_to_uint64` capped doubles at
+    2^64 - 2^12 instead of the documented 2^64 - 2^11, so the largest double
+    below 2^64 was rejected. The new cdiff `num` cases found it;
+    `check_uint64_upper_bound` in `tests/tester_v3_c.c` covers it.
+  * `GlTF/FromJson.lean` starts the model-construction specification: which
+    numbers are integers (`3.0` is, `3.5` is not), the `int32`/`uint64`
+    ranges, member lookup (first match wins) and `field` (missing, optional,
+    wrong type).
+  * MiniC gained `f64OfInt` (nearest-even) and `f64ToInt` (truncation, UB when
+    out of range). `f64OfInt_spec` ties the first to `roundToBinary64`.
+  * Verified against that specification: `tg3__isfinite`,
+    `tg3__json_is_number/object/array`, `tg3__json_number_to_int32/uint64/double`,
+    `tg3json_array_size/get`, `tg3json_object_get[_n]`, `tg3__json_get`
+    (`T5Num`, `T5Query`, `T5Lookup`), and `tg3__parse_int/uint64/double/bool`
+    (`T5Field`): no UB, 0 is returned exactly when an error is recorded in the
+    context, and nothing but the output or that flag is written.
+  * These theorems need a non-empty key (an empty one would pass a null
+    pointer to `memcmp`), a value tree as built by the T4 parser, and number
+    payloads that fit their C type (`NumFits`). `T5Fits` proves that every
+    number in a tree built by the T4 parser does (`parseDocument_fits`,
+    `DocPost.fits`).
+  * The translator accepts `do { ... } while (0)` without `break`/`continue`.
+    The two integer parsers assign the conversion result to a local first
+    (behaviour unchanged). cdiff: new `num` and `field` cases.
+  * `tg3__json_has` is translated but not verified yet.
+
+- **2026-12-22** -- T2 layout generalised; the gap reported below is closed:
+  * Every array location in `ModelLayout`, `SpecModelLayout` and the relations
+    under them is now a block plus offset (`Loc`), and strings (`StrAt`) are
+    located the same way. A pointer field is constrained only when its array
+    or string is non-empty, so absent arrays may be null.
+  * A null morph-target slot is allowed when that target has no attributes
+    (`TargetSlot`), in both the verdict and the reporting pass.
+  * All T2 theorems, including `validate_model_call`, hold for the general
+    layout. `modelLayout_empty` (`T2LayoutEmpty.lean`) shows it is satisfiable
+    by an empty model whatever its array pointers hold, null included. That
+    the parser's output satisfies it in general is T5.
+
+- **2026-12-22** -- T5 preparation, and a gap found in T2:
+  * **Gap:** the T2 theorems assume `ModelLayout`, which requires every array
+    pointer to be non-null and at offset 0 of its own block. No parsed model
+    has that shape: absent arrays are null, and arena pointers start at offset
+    32 or later (`modelLayout_not_null`, `modelLayout_not_arena` in
+    `T2LayoutLimits.lean`). The T2 theorems are correct as stated but do not
+    yet apply to the parser's output. `ModelLayout` and the array relations
+    under it must be generalised to a block plus offset, and to null pointers
+    for empty arrays, before T5/T6 can use them. (Closed, see the entry above;
+    `T2LayoutLimits.lean` was removed.)
+  * `tg3__error_pushf` no longer writes to the arena: messages go to the error
+    stack's own pool. The `Stmt.sink` assumption (no effect on modelled
+    memory) was false for the arena copy, including in the T2 reporting passes.
+  * Errors found while building the model are recorded in `tg3__parse_ctx`
+    (`has_error`), so the result no longer depends on whether the caller
+    passes an error stack.
+  * A top-level array that cannot be allocated now returns
+    `TG3_ERR_OUT_OF_MEMORY`; it used to be dropped, possibly with `TG3_OK`.
+
+- **2026-12-22** -- T4 complete: a return of 0 now always has a reason:
+  * `Refused` (tree calls) and `DocWhy` (document calls, now part of the
+    conclusions of `parse_impl_call`, `parse_n_opts_correct`,
+    `parse_n_correct`, `parse_correct`): the text is not a valid document, a
+    resource ran out (`DocLow`), or the document nests deeper than the depth
+    limit (`Value.height`, 256 when the limit is given as 0).
+    `DocPost.accept` is the converse reading: a valid document within the
+    depth limit is parsed to its value unless `DocLow` holds.
+  * `DocLow` is about the resources used during the call, not about whether a
+    limit is configured. With `N` the length of the block holding the text and
+    `reqMax N = 48 N + 192`, it needs one of: fewer than `reqMax N + 3168`
+    bytes (or no block ids) left in the allocator model on return;
+    `max_single_alloc < reqMax N`; `max_string_length < N`; or the bytes drawn
+    from the allocator within `reqMax N` of `memory_budget`.
+  * These bounds are sufficient, not tight: a small document near such a limit
+    may be accepted by the code although the theorem does not promise it. `N`
+    is the whole block, so for a GLB chunk it includes the bytes around it.
+    The bytes drawn are not bounded in terms of `N`.
+  * The proofs carry a ghost total in the parser state (`PV.tot`, `AccV`) that
+    ties `parser->allocated` to the allocator model.
+
+- **2026-12-22** -- T4 JSON document parser and public entry points verified:
+  * `T4ParseImpl.lean`: `parse_impl_call` (`tg3json__parse_impl`),
+    `parse_n_opts_correct`, `parse_n_correct` and `parse_correct` for the
+    wrappers `tg3json_parse_n_opts`, `tg3json_parse_n`, `tg3json_parse`.
+    For a text inside a live block (below 4 GiB) and a writable output cell,
+    the call terminates without UB and establishes `DocPost`: return 1 means
+    `Json.parseDocument` accepts the text and the output holds that value in
+    fresh blocks; return 0 leaves a null value and nothing allocated,
+    including the parser and scratch blocks. No other block changes, and
+    `*out_error_pos` is null or points into the text (this is what makes the
+    callers' `error_pos - data` defined; `ErrOK` was strengthened for it).
+  * Assumed by these theorems: non-null text and output pointers,
+    `parse_float32` equal to 0 or 1, an `options` pointer that is not null,
+    and `begin <= end` in one block for `tg3json_parse`.
+  * `cdiff.py` runs its cases in parallel shards (same cases, same checks).
+  * Remaining for T4: valid input within the configured limits and available
+    memory must be accepted (return 0 is still allowed on any input).
+
+- **2026-12-22** -- T4 JSON tree parser: value, array and object verified:
+  * `T4TreeParse.lean` closes the induction over the remaining input:
+    `value_claim_all`, `array_claim_all`, `object_claim_all` for
+    `tg3json__parse_value`, `tg3json__parse_array`, `tg3json__parse_object`.
+    For every in-bounds input the calls terminate without UB. A return of 1
+    means the specification `Json.parseValue` accepts the input, the cursor is
+    behind the value, and the output cell holds exactly the specified value in
+    freshly allocated blocks. A return of 0 leaves the output cell unchanged
+    and every block allocated by the call released.
+  * The claims do not yet say when the calls must succeed: a return of 0 is
+    allowed on any input (depth, budget, string-length and allocation limits
+    are not yet singled out as the only reasons to reject valid input).
+  * Supporting files: `T4TreeFrame` (values survive unrelated writes and block
+    moves), `T4TreeStep` (running parser state), `T4TreeContainer` (the code
+    shared by arrays and objects), `T4TreeSuffix`, `T4TreeArray`,
+    `T4TreeObject`, `T4TreeValue`. Also new: `grow_parser_correct`,
+    `parse_number_correct`, `f64_to_f32_widen_bits_correct`,
+    `value_free_correct`.
+
+- **2026-12-22** -- T4 JSON tree parser: translation fix and helper proofs:
+  * `tg3json__parse_object` stored the result of `tg3json__parser_alloc`
+    directly into memory, which was translated as a read-only expression call
+    and was therefore UB in MiniC for every non-empty object (found by the
+    cdiff `doc` cases). The C now assigns it to a local first (behaviour
+    unchanged), and `c2lean.py` rejects expression-level calls to any
+    function that writes, allocates or frees.
+  * `T4ValueFree` (loops of `tg3json_value_free`), `T4F32` (binary32 widening
+    lemmas), `T4Number` and `T4TreeAux` (`init_value_correct`,
+    `grow_cap_correct`, `parser_alloc_correct`) are now part of `lake build`.
+
+- **2026-12-21** -- T4 `tg3json__parse_f64_c` verified:
+  * JSON number conversion now has a machine-checked refinement:
+    `GlTF/C/Proofs/T4F64Wrapper.lean` proves `parse_f64_c_correct` for
+    `tg3json__parse_f64_c` against `Json.parseF64Spec`. For any input span
+    with an 8-byte output slot and the 3064-byte scratch block, the call is
+    UB-free and terminates; it returns the exact nearest-even finite binary64
+    bits (sign preserved, JSON zero sign included) exactly when the whole span
+    is a valid JSON number that does not overflow, and returns 0 leaving
+    `*out` and all non-scratch memory unchanged otherwise. Overflowing finite
+    literals are rejected, not converted to infinity. Malformed numbers and
+    trailing bytes are rejected.
+  * `tinygltf_json_c.h` splits the translated path into scratch state
+    (`tg3json__f64_scratch`, no parser struct field), decimal scanning with
+    sticky tracking, exact bignum scaling and `bn_round`; dependencies
+    (`bn_from_digits`, `bn_shl`, `bn_mul`, `bn_div_rem`, ...) are translated
+    and their helper proofs live in `T4Bignum*.lean`. The untranslated
+    `parse_number` driver still calls `parse_float32` and builds the JSON
+    tree; the JSON tree parser and `parse_float32` remain unverified.
+  * `T4F64Round.lean` proves `f64_round_correct` and the value bridge:
+    `tg3json__f64_round` outputs `roundLexemeBits n` for a scanned nonzero
+    lexeme, using the truncated 800-digit value plus sticky flag. The proof
+    shows the exact decimal lies in the truncated grid interval, rules out
+    rounding midpoints and the overflow threshold inside that interval via
+    short-decimal bounds for finite binary64 midpoints (`F64Sticky.lean`),
+    and composes normal/subnormal scaling-nearest proofs and rounding
+    carries.
+  * `T4F64Scan.lean` / `T4F64Wrapper.lean` prove `tg3json__f64_scan`
+    (`f64_scan_correct`) and compose it with rounding; `GlTF/Tests.lean`
+    covers the new f64 bitcast evaluation cases. Differential testing
+    (`cdiff.py --n 1000`) adds `f64` literals (edge cases, ties, sticky
+    midpoints, subnormal/overflow boundaries and random long strings):
+    31 109 cases, 0 mismatches. `make -C tests run` passes all testers,
+    including exact decimal boundary/sticky vectors in
+    `tests/tester_v3_json_c.c`. All new theorems depend only on
+    `propext`, `Classical.choice`, and `Quot.sound`.
+
+- **2026-12-20** -- T4 string lexer verified: `tg3json__parse_string_raw`:
+  * new `GlTF/C/Proofs/T4String.lean` proves `parse_string_raw_call`. For any
+    input span `[cur, end)` and two output slots, the call is UB-free and
+    terminates. Returning 1 means `Json.parseStringRaw` accepts the input:
+    `*out_str` is NULL for an empty string, otherwise a fresh NUL-terminated
+    block holding exactly the decoded bytes; `*out_len` is their length, and
+    `cur` is just past the closing quote. Whenever the spec rejects, it
+    returns 0. Every return-0 path frees the scratch buffer and leaves no new
+    live block, and `error` is set. Memory outside the parser struct and the
+    two slots is unchanged. A return of 0 is also allowed on allocator or
+    budget failure and on `max_string_length`, so 0 alone does not mean the
+    input was invalid.
+  * the pieces: `T4StrBase.lean` (the parser struct as an exact 104-byte
+    image `PV.enc`; buffer, allocator and frame invariants),
+    `T4StrBuf.lean` (`sbuf_reserve/append/put/utf8`: growth by alloc +
+    `memcpy` + free, fresh blocks, old buffer freed, `utf8Encode`),
+    `T4StrEsc.lean` (`str_escape` against the new spec `Json.escDecode`,
+    including surrogate pairs and the strict rejections; `stringLoop`
+    unfolding lemmas), `T4StrFail.lean` (`set_error`, `str_fail`).
+  * `hex4_correct` now takes the output pointer at any offset (`&parser->ucp`).
+  * all theorems use only the three standard axioms.
+
+- **2026-12-20** -- T4 string lexer refactored for translation; strict `\u`:
+  * `tg3json__parse_string_raw` now rejects malformed `\u` escapes (bad or
+    truncated hex digits) and unpaired surrogates, as RFC 8259 requires.
+    It used to skip them silently: `"\uZZZZ"` parsed as `ZZZZ`, and
+    `"\uD800x"` as `x`. Regression cases are in `tests/tester_v3_json_c.c`.
+  * Everything else is byte-identical: an old-vs-new run over 200 000 random
+    string literals (escapes, control bytes, truncation, memory and length
+    limits) differs only where the new parser rejects at a `\u` escape.
+  * Shape changes for the translator: the scratch buffer lives in the parser
+    struct (no local struct), allocation goes through `tg3json__mem_alloc` /
+    `tg3json__mem_free(ptr, size)` (growth is alloc + `memcpy` + free with
+    the same doubling and budget accounting), the `switch` and `goto`s are
+    gone, and calls that write memory are `ok = f(...);` statements.
+    `tg3json__buf_append` / `tg3json__buf_putc` are unchanged (stringify).
+  * MiniC: `evalBin .sub` on two pointers into the same object is their byte
+    difference as a `long`; the translator emits it only for byte-sized
+    pointees.
+  * Spec fix: `Json.stringLoop` looked for a surrogate pair's second `\u` at
+    the wrong position and rejected every valid pair.
+  * The lexer (`tg3json__set_error`, `sbuf_*`, `str_escape`, `str_fail`,
+    `parse_string_raw`; function ids 74-81) now translates. cdiff's new `jstr`
+    cases agree between C, MiniC and `Json.parseStringRaw` (29 840 cases,
+    0 mismatches). The proofs are next.
+
+- **2026-12-20** -- T4 `tg3json__parse_int64_span` verified:
+  * the translator takes the function unchanged (function id 73); no C change.
+  * `Json.parseInt64Span` (an optional `-`, then one or more digits whose value
+    fits in `int64_t`) is the spec, built on the existing `spanLoop` / `int64Span`.
+  * new `GlTF/C/Proofs/T4Int64.lean` proves `parse_int64_span_correct`: for any
+    span `[start, end)` inside one object and an 8-byte `*out`, the call is
+    UB-free and terminates; it returns 0 with memory unchanged exactly when the
+    spec rejects, and otherwise returns 1 having stored the value
+    (`INT64_MIN` included) as an `int64_t`. The digit loop is `i64_loop`.
+  * cdiff: new `i64span` cases (boundary values, signs, stray bytes, random
+    digit runs) compare the C, MiniC and spec results (29 751 cases, 0 mismatches).
+
+- **2026-12-20** -- T3 complete: the arena is verified and the decoding glue is
+  stated over it:
+  * MiniC gained `Stmt.free` (live, non-metadata block whose length equals the
+    size; it is erased) and `Stmt.memcpy` (UB on out-of-bounds or overlap).
+    `c2lean.py` maps the arena's allocator callbacks `arena->alloc.alloc` /
+    `arena->alloc.free` to `Stmt.alloc` / `Stmt.free` and `memcpy` to
+    `Stmt.memcpy`; any other indirect call is still rejected.
+  * `tiny_gltf_v3.c`: `tg3__arena_init` split out of `tg3__arena_create`
+    (which keeps the allocator selection and stays unverified);
+    `tg3__arena_destroy` frees each block with its exact size; block and
+    slice pointers are formed with subscripts. The arena functions are
+    appended to the translated list (ids 68-72).
+  * `GlTF/Arena.lean`: `Arena`, `Arena.init`, `newBlock`, `alloc` (8-byte
+    rounding, `maxSingle`, budget and overflow checks, allocator failure),
+    `allocMany`. `GlTF/DataUri.lean`: `DataUri.decode` / `mimeOut` for
+    `tg3__decode_data_uri`.
+  * `T3Arena.lean`: the invariant `ArenaAt m ap A` (struct fields, block
+    chain, allocator metadata, freshness, budget accounting) and
+    **`arena_init_call`**, **`new_block_call`**, **`arena_alloc_call`**: each
+    call refines its spec with no UB, keeps `ArenaAt`, and leaves memory
+    outside the arena unchanged (`ArenaFrame`). Caller-facing facts:
+    `alloc_region` (the slice is inside its block, offset >= 32 and 8-aligned
+    relative to the block), `alloc_fresh_slice`, `alloc_foreign`,
+    `ArenaKeep` (bytes already handed out never change),
+    `ArenaAt.upd_payload` / `upd_agree` / `upd_foreign`.
+  * `T3ArenaOps.lean`: **`strdup_body`** (the slice holds the source bytes
+    and a NUL) and **`destroy_body`** (every block, then the struct, is freed;
+    nothing else changes).
+  * The glue now uses the real arena instead of an assumed allocator:
+    **`b64_decode_arena`** (`T3Glue`) and **`decode_data_uri_arena`**
+    (`T3DataUriGlue`, result = `DataUri.decode`, media-type buffer =
+    `DataUri.mimeOut`, out_len, decoded bytes, frame and `ArenaKeep`). The
+    old `allocStep`-based statements are gone.
+  * cdiff: `arena` (init, allocations, destroy with checked free sizes) and
+    `astr` (strdup, read-back of every copy, destroy) cases; 29653 cases,
+    0 mismatches. All new theorems use only propext, Classical.choice and
+    Quot.sound.
+
+- **2026-12-20** -- T2 complete: every reporting pass and `tg3__validate_model` verified:
+  * `tiny_gltf_v3.c`: `tg3__validate_indices` and `tg3__validate_resources`
+    now reuse the verified per-element checks (`tg3__idx_ok`,
+    `tg3__opt_idx_ok`, `tg3__buffer_ok`, `tg3__buffer_view_ok`,
+    `tg3__ct_ok_for_accessor`, `tg3__sparse_count_ok`, `tg3__range_fits`, ...)
+    through small push helpers (`tg3__idx_rep0..4`, `tg3__rep_range`). The
+    `do { } while (0)` macros, `tg3__validate_range_in_buffer_view` and the
+    u64 overflow helpers are gone. Messages and their order are byte-identical
+    to the old code (differential harness, 24,000 random models);
+  * `c2lean.py` translates `tg3__validate_indices`, `tg3__validate_resources`,
+    `tg3__rep_range` and `tg3__validate_model` (no translator changes needed);
+  * new `T2IndicesReport.lean` (`validate_indices_call`),
+    `T2ResourcesReport.lean` (`rep_range_call`, `validate_resources_call`) and
+    `T2ValidateModel.lean`: **`validate_model_correct`** /
+    **`validate_model_call`**: for a parse context whose options encode `o`
+    (`OptsAt`) and a model with `ModelLayout`, `tg3__validate_model` runs all
+    three reporting passes without UB, terminates, leaves memory unchanged
+    and returns exactly `Validate.validate o mo`. All use only `propext`,
+    `Classical.choice` and `Quot.sound`;
+  * `T2Reporting.lean` (the assumed reporting-call contract) is removed:
+    nothing about the reporting passes is assumed any more;
+  * cdiff: new `reprange` and `idxrep` cases check the returned value and
+    the number of real error-stack pushes (21964 cases, 0 mismatches).
+
+- **2026-12-20** -- T2 reporting: diagnostic sink and verified spec-rule pass:
+  * MiniC gains `Stmt.sink args` (`Semantics.lean`): the arguments are
+    evaluated (UB in them is UB), the context must be writable, and the
+    modelled state is unchanged. `c2lean.py` emits it for statement-level
+    calls to `tg3__error_push`/`tg3__error_pushf` only. **Trust boundary**:
+    the C implementation of those two functions (message formatting, arena
+    copy, error-stack growth) is outside the proof; the sink models that
+    they terminate and write only memory the verified core never reads;
+  * `c2lean.py` no longer drops `(void)call(...)` statements: they are
+    translated as calls (any other `(void)` expression is rejected);
+  * `tiny_gltf_v3.c`: the spec reporter no longer uses global message tables
+    or a local struct (`tg3__spec_rule_msg` switch, counter threaded through
+    `tg3__spec_report`); messages and push order are unchanged, and the unused
+    violation count returned by `tg3__validate_spec` is gone;
+  * new `GlTF/Report.lean` (push-counter spec) and
+    `GlTF/C/Proofs/T2SpecReport.lean`: `rule_msg_call`, `spec_report_call`,
+    `validate_spec_correct`, `validate_spec_call`, plus the reusable
+    `EvE.call1_congr` (moving an expression call between caller frames);
+  * cdiff: new `specrep` cases run `tg3__spec_report` against a real error
+    stack and check that the number of pushed entries equals the counter
+    increase computed by MiniC and by `Report.specReport` (17026 cases, 0
+    mismatches).
+
+- **2026-12-20** -- T4 C-side JSON parser: pointer ordering and `tg3json__skip_ws`:
+  * MiniC `evalBin` now evaluates same-block pointer comparisons
+    (`ptrRel`, `< <= > >=`; different blocks/null relational is UB), and
+    the translator accepts pointer comparisons and pointer `++`
+    (translated as one-byte `.field` advance); `tg3json__skip_ws` is now in
+    the translated core (id 55);
+  * new `GlTF/C/Proofs/T4SkipWs.lean` proves `skip_ws_correct`: starting at
+    `p ≤ end` in the same block, the translated function returns the pointer
+    after skipping exactly the leading JSON whitespace (`skipWs`), with memory
+    unchanged; loop proof by remaining-distance induction;
+  * `GlTF/Json.lean` gains `skipWsCount`, `skipWs_eq_drop` and
+    `skipWs_length` (skip result is a suffix of length `len - count`).
+  * trust boundary: pointer relational semantics is defined only within one
+    block; calls compare pointers into the same input buffer.
+
+
+- **2026-12-20** -- T4 distance transport to Rat:
+  * `absDiff_comm`, `rat_natCast_nonneg`, `rat_natCast_pos`,
+    `rat_mul_le_mul_right`, `rat_neg_sub` and `rat_natDiv_mul`;
+  * `rat_scaled_sub`: `(Q + r/den - m) * den = (Q*den + r) - m*den`;
+  * `absRat_natCast_sub`: `absRat (↑a - ↑b) = ↑(absDiff a b)`;
+  * `dist_transport`: the Rat distance between the exact decimal
+    `(Q + r/den) * P` and a binary64 candidate `m * P` equals
+    `absDiff (m*den) (Q*den+r) * (P/den)` for `P > 0`.
+  * This connects `roundQuotRem_global_min` directly to `Binary64.toRat`
+    distances, which is the core of the nearest-even construction.
+
+
+- **2026-12-20** -- T4 Nat-to-Rat cast arithmetic:
+  * `rat_ofInt_normalize` (`(n : Rat)` is `Rat.normalize n 1`), proved from
+    `Rat.normalize_eq`;
+  * `rat_natCast_add`, `rat_natCast_mul`, `rat_natCast_sub` (for `b ≤ a`),
+    `rat_natCast_one`, `rat_natCast_inj` and `rat_natCast_ne_zero`;
+  * this removes the cast barrier for the distance-transport lemmas (the
+    core ships no `Nat.cast_*` lemmas at all).
+
+
+- **2026-12-20** -- T4 absolute value and division:
+  * `absRat_inv_pos` and `absRat_div_pos`: for a positive divisor the
+    absolute value commutes with inversion and division;
+  * these are needed to scale the exact decimal value `mantissa * 10^exp`
+    by `2^-1074` (subnormal) and by binade exponents in the distance
+    transport.
+
+
+- **2026-12-20** -- T4 Rat ordered-field primitives:
+  * `absRat_of_nonneg`, `absRat_mul_pos` (absolute value commutes with
+    multiplication by a positive factor) and `rat_sub_mul`
+    (`(a-b)*p = a*p - b*p`);
+  * these are the primitives the `roundQuotRem_global_min` result needs to be
+    transported from scaled integer distances to Rat distances of
+    `Binary64.toRat` values.
+
+
+- **2026-12-20** -- T4 global nearest-even mantissa:
+  * `roundQuotRem_global_min`: the chosen mantissa minimizes
+    `|m*den - (q*den+r)|` over *all* `m : Nat`, not just the two neighbours
+    (left/right grid points are farther by monotonicity of `absDiff`);
+  * this is the exact decision the C bignum path makes after dividing the
+    captured decimal integer by the power of ten.
+
+
+- **2026-12-20** -- T4 `pow2` redefined over `Int` and general `IsRNE` constructions:
+  * `pow2 : Int → Rat` is now `twoPow` on `ofNat` and its inverse on
+    `negSucc`, with `pow2_add` proven across all four sign cases
+    (`pow2_add_ofNat_neg`, `twoPow_inv_mul_inv`);
+  * `normal_isRNE`: every positive normal shape
+    `(2^52 + mant) * 2^(E-1075)` with `1 ≤ E < 2047`, `mant < 2^52` is
+    correctly rounded to `⟨false, E, mant⟩`;
+  * `subnormal_isRNE`: every subnormal shape `mant * 2^-1074` is correctly
+    rounded to `⟨false, 0, mant⟩`;
+  * next: overflow to non-finite, driving the mantissa through
+    `roundQuotRem`, and connecting the C bignum path.
+
+
+- **2026-12-20** -- T4 inverse-of-product primitive:
+  * `rat_inv_mul (a b) (a ≠ 0) (b ≠ 0) : a⁻¹ * b⁻¹ = (a*b)⁻¹`, proved from
+    `Rat.inv_mul_cancel`/`Rat.mul_inv_cancel` and associativity (the core has
+    no division library);
+  * an attempted redefinition of `pow2` over `Int` (ofNat/negSucc cases) was
+    not completed: the negative-exponent sign cases need further inverse
+    algebra, so the old definition was kept to keep the build green.
+
+
+- **2026-12-20** -- T4 rational power foundation:
+  * `twoPow : Nat → Rat` folds `2^n` so that `twoPow_succ` is definitional
+    (the core has no `pow_succ`/`pow_add` for monoids);
+  * `twoPow_pos`, `twoPow_ne_zero`, `twoPow_add` (positional law);
+  * `rat_inv_two_mul`, `rat_two_mul_inv` for the division instances.
+  * These are the primitives for `pow2` on negative exponents (subnormal
+    values, values below 1) that the general Binary64 construction needs.
+
+
+- **2026-12-20** -- T4 first Binary64 construction with `IsRNE`:
+  * `pow2_zero`, `toRat_exp1075`: for exponent field 1075 (the `[1,2)`
+    binade) the exact value of `⟨false, 1075, mant⟩` is
+    `(2^52 + mant : Rat)`;
+  * `finite_exp1075` and `isRNE_exp1075`: every such value (with
+    `mant < 2^52`) is finite and is the correctly rounded binary64 of its own
+    exact value -- the first constructed nearest-even `Binary64` proven to
+    satisfy `IsRNE`;
+  * next: general binades (`pow2` of negative exponents), subnormal fixed
+    exponent, overflow, then `roundQuotRem`-driven construction.
+
+
+- **2026-12-20** -- T4 `roundQuotRem` uniqueness:
+  * `roundQuotRem_unique`: any candidate `m ∈ {q, q+1}` at minimal distance
+    `min r (den-r)` with even choice on a tie is exactly `roundQuotRem q r den`;
+  * together with `roundQuotRem_min`/`roundQuotRem_even_of_tie` this makes the
+    nearest-even mantissa decision unique and total.
+
+
+- **2026-12-20** -- T4 `roundQuotRem` distance minimality:
+  * `absDiff a b := |a - b|` with `absDiff_eq_natAbs` (it is `Int.natAbs`
+    of the difference);
+  * `absDiff_q`/`absDiff_q1` give the distances from `q*den + r` to the two
+    candidates; `roundQuotRem_dist` proves the chosen mantissa is at distance
+    exactly `min r (den - r)`, and `roundQuotRem_min` proves it is no farther
+    than either `q` or `q+1` (ties handled by `roundQuotRem_even_of_tie`);
+  * this is the exact nearest-even decision used by the C bignum path.
+
+
+- **2026-12-20** -- T4 nearest-even mantissa core:
+  * `roundQuotRem q r den` implements the bignum rounding decision for
+    `q + r/den` (closer neighbour, ties to even);
+  * `roundQuotRem_ge`/`roundQuotRem_le` (the result is `q` or `q+1`) and
+    `roundQuotRem_even_of_tie` (on `2r = den` the result is even);
+  * next: the distance-minimality lemma over the two candidates and the
+    construction of the nearest-even `Binary64` (with overflow).
+
+
+- **2026-12-20** -- T4 `tg3json__hex4` MiniC refinement complete:
+  * `T4Hex.lean` now proves `hxIter` (one loop iteration against `hexFold`,
+    including the shift/or arithmetic and the three hex-digit ranges),
+    `hexLoop_exs` (the 4-iteration invariant: on success the loop yields the
+    folded value, on an invalid digit it returns 0 with unchanged memory) and
+    `hex4_correct` (top-level refinement: stores the 4-byte value through
+    `out` and returns 1, or returns 0 without writing);
+  * the generated loop body is now matched definitionally (`hx_loop_eq`), so
+    the refinement is about `Gen.tg3json__hex4_loop0` itself;
+  * remaining T4 work: the full JSON value parser and the correctly rounded
+    binary64 path (`IsRNE`).
+
+- **2026-12-20** -- T4 real-lexeme denotation:
+  * `exactValue_eq_decimalValue` (exactValue is `(-1)^neg * mantissa * 10^exp10`),
+    `isRNE_of_toRat` (a finite binary64 is correctly rounded for its own
+    value) and `isRNE_of_exactValue_eq`;
+  * `decimalValue_neg` and `exactValue_neg`: flipping the lexeme sign negates
+    its exact value;
+  * `NumberLexeme.RealDenotes n x := n.isIntLexeme = false ∧ IsRNE n.exactValue x`,
+    and `realDenotes_neg`: the sign-flipped lexeme denotes the sign-flipped
+    (correctly rounded) binary64 via `IsRNE_neg`.
+  * remaining T4 number work: prove `IsRNE` is realised/determined by the
+    C bignum rounding path for arbitrary decimals.
+
+
+- **2026-12-20** -- T4 `IsRNE_neg`:
+  * `add_neg_neg`, `neg_sub''`/`neg_sub'` rational arithmetic helpers;
+  * `IsRNE_neg`: if `x` is the correctly rounded (nearest-even) binary64 of
+    `q`, then the sign-flipped `x` is the correctly rounded binary64 of `-q`
+    (absolute value is sign-symmetric and the even-mantissa tie rule is
+    unchanged by sign flipping);
+  * this is the sign bridge a real JSON lexeme needs: the C parser applies
+    the sign after parsing the magnitude.
+
+
+- **2026-12-20** -- T4 binary64 sign lemmas:
+  * `absRat_neg` (absolute value is sign-symmetric, via `not_lt_of_lt_rat`)
+    and `Binary64.toRat_neg`: negating the sign bit negates the exact value;
+  * these are the prerequisites for the real-lexeme `IsRNE` bridge
+    (rounding of `-q` is the negation of rounding `q`).
+
+
+- **2026-12-20** -- T4 `tg3json__hex4` loop shape stabilised:
+  * `hxBody`/`hxStep` are now projections of `Gen.tg3json__hex4_loop0`
+    with a cheap `hx_loop_eq` (the explicit copy made `rfl`/`congr`
+    expensive); `T4Hex` builds quickly again;
+  * the i32 arithmetic helpers (`evalSubC`, `evalAddC`,
+    `evalCast_u32_i32_small`, `evalBin_shl_u32_4`, `evalCast_i32_u8`,
+    `or_mul16`) and the C-range/`hexVal` correspondence
+    (`hexVal_range`, `hexVal_none`) are in place for the loop invariant;
+  * next: `hxIter` (one iteration), `hexLoop_exs` (4-iteration invariant)
+    and `hex4_correct` (top-level refinement).
+
+
+- **2026-12-20** -- T4 exact-value/rounding bridge and first C-side JSON function:
+  * `pow10_zero`, `decimalValue_zero_exp`;
+  * `exactValue_int`: for an integer lexeme (`intValue = some i`) the exact
+    rational value is the integer `i`; `isRNE_zero`;
+  * the `hexFold` specification of `tg3json__hex4` with `hexFold_append`,
+    `hex4_eq_hexFold`, `hexFold_lt_pow` (positional value stays below
+    `16^len`) and `hexFold_digits` (success implies every consumed byte is a
+    hex digit);
+  * `tg3json__hex4` is now translated into the verified core (function id
+    54, appended so existing ids are unchanged); its MiniC refinement proof
+    is the next T4 step.
+
+
+- **2026-12-20** -- T4 lexeme value lemmas:
+  * `digitsToNat_append` (digit-run concatenation is positional);
+  * `mantissa_eq` (`mantissa` is the concatenated digit value of integer and
+    fraction digits);
+  * `intValue_spec`: a successful integer-span conversion is exactly the
+    signed digit value, completing `int64Span_value` at the lexeme level.
+
+
+- **2026-12-20** -- T4 number-grammar well-formedness:
+  * `parseExp`/`parseFracExp` decomposed into `expAfterSign`/`fracAfter`
+    (no hidden `let`, matching the C control flow);
+  * `takeDigits_all`, `parseExp_spec`, `fracAfter_spec`, `parseFracExp_spec`
+    (optional fraction/exponent runs are non-empty and all decimal digits);
+  * `NumberLexeme.WellFormed` (non-empty integer digits, no leading zero
+    except `0`, digit-only fraction/exponent) and `parseNumber_wellFormed`:
+    any accepted number lexeme is well formed.
+
+
+- **2026-12-20** -- T4 integer-span exactness:
+  * `digitsToNat` now folds most-significant digit first and is proven correct
+    for the C overflow-guarded span loop;
+  * `spanLoop_digits` (a successful span consumes only decimal digits) and
+    `spanLoop_value` (`v = acc * 10^len + digits`);
+  * `int64Span_value`: on success the result is exactly the signed decimal
+    value of the digits (including the `INT64_MIN` special case), complementing
+    `int64Span_bounds`.
+
+
+- **2026-12-20** — T3 `tg3__decode_data_uri` complete path coverage:
+  * added `decode_data_uri_correct`, a single theorem covering every path of
+    the translated function for the actual allocator outcome: allocation
+    failure (null return, `*out_len = 0`), parse failure (null return,
+    `*out_len = 0`), and successful parse with the MIME-copy contract
+    (skipped or active) composed with the verified `tg3__b64_decode` tail;
+  * the success branch is stated as `B64TailContract`, which records the
+    exact outcome, allocator result, decoded block/length and final memory in
+    all three tail branches (empty input, allocation failure, allocation
+    success);
+  * `decode_data_uri_ok_compose`/`decode_data_uri_body_ok_shape` reconstruct
+    the full translated body from allocation, parse and post-parse pieces.
+
+- **2026-12-19** — T4 JSON specification foundation:
+  * new `GlTF/Json.lean` with the JSON value tree (`Value`: null/bool/int/
+    real/string/array/object, mirroring `tg3json_value`);
+  * byte-level grammar: whitespace (`skipWs`), maximal digit runs
+    (`takeDigits`, with append and all-digit lemmas), hex escapes (`hex4`,
+    proven `< 65536`), UTF-8 encoding of code points (`utf8Encode`, proven
+    non-empty for `cp ≤ 0x10FFFF` and at most 4 bytes);
+  * string decoding `stringLoop`/`parseStringRaw` (escapes, `\uXXXX`,
+    surrogate pairs, UTF-8 output) and the number grammar
+    `parseNumber` (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`) with
+    `NumberLexeme.mantissa`, `exp10`, `exactValue`, `intValue`;
+  * integer span conversion `int64Span` mirroring C's overflow guard, with
+    `int64Span_bounds` (always inside `int64`);
+  * exact binary64 model: `Binary64.toRat`, finiteness, and the
+    round-to-nearest-ties-to-even relation `IsRNE` with `isRNE_exact`;
+    `decimalValue` is the exact rational denoted by a literal.
+  * trust boundary: `IsRNE` is the specification the C bignum/rounding path
+    must be proven against; no C refinement is claimed yet.
+
+- **2026-12-19** — T3 `tg3__decode_data_uri` composition:
+  * added `decode_data_uri_body_ok_shape` (the translated body as
+    alloc → null-check → parse call → parse-check → MIME block → b64 tail);
+  * `decode_data_uri_prefix_ok` composes the successful allocation, the
+    non-null branch, the `tg3__parse_data_uri` call (via
+    `parse_data_uri_ptr_correct`) and the parsed branch;
+  * `decode_data_uri_ok_mime_skip` / `decode_data_uri_ok_mime_active` refine
+    the MIME block (skipped when `out_mime` is null or `cap = 0`; otherwise
+    `strlen`/clamp/copy/NUL via `decode_data_uri_mime_copy` and `duLoop_exs`)
+    followed by the `tg3__b64_decode` tail (`decode_data_uri_b64_tail_cases`);
+  * `decode_data_uri_ok_mime` dispatches on `cap = 0`, and
+    `decode_data_uri_ok_compose` rebuilds the whole translated body from the
+    allocation/parse/branch pieces;
+  * remaining: package the alloc-failure and parse-failure branches with
+    these into one top-level refinement statement, then T4.
+
+- **2026-12-19** — T3 `tg3__decode_data_uri` MIME copy and `b64_decode` tail:
+  * proved the generated MIME-copy loop (`duLoop_exs`) and the full MIME-copy
+    block (`decode_data_uri_mime_copy`): `strlen` on `dr->mime_type`, clamp
+    to `out_mime_cap - 1`, bytewise copy with distinct source/destination
+    blocks, and NUL termination;
+  * added `parseResultBlock_ok_slices` (exact pointer, data-length, and
+    NUL-terminated MIME slices of the parse result) plus `parseDataUri_ok_props`
+    and pointer/u64 load helpers;
+  * proved the `tg3__b64_decode` call tail in all three allocator branches:
+    `decode_data_uri_b64_empty`, `decode_data_uri_b64_alloc_fail`,
+    `decode_data_uri_b64_alloc_ok`, and the exhaustive combined relation
+    `decode_data_uri_b64_tail_cases`;
+  * remaining: compose the post-parse MIME/b64 tail with the translation of
+    `tg3__decode_data_uri`, then T4.
+
+- **2026-12-19** — T3 `tg3__decode_data_uri` parse-failure branch:
+  * added `decode_data_uri_parse_fail`: allocation succeeds, the
+    `tg3__parse_data_uri` call is refined via `parse_data_uri_ptr_correct`,
+    and when its outcome `.code = 0` the wrapper stores `*out_len = 0` and
+    returns null with the exact post-parse/post-store memory;
+  * added frame-locals helpers and pointer/null truth lemmas;
+  * remaining: MIME-copy loop and successful parse+`b64_decode` tail.
+
+- **2026-12-19** — T3 `tg3__decode_data_uri` glue progress:
+  * new `GlTF/C/Proofs/T3DataUriGlue.lean` models the generated body shape
+    (`decode_data_uri_body_eq`), proves `firstZero`/`strlenFrom` lemmas for
+    the NUL-terminated MIME buffer, and proves the allocation-failure branch
+    `decode_data_uri_alloc_fail` (return null, store `*out_len = 0`, memory
+    and locals exact);
+  * remaining: parse-failure branch, MIME copy loop, and the successful
+    `parse_data_uri` + `b64_decode` tail.
+
+- **2026-12-19** — T3 `tg3__decode_data_uri` translatable:
+  * refactored `tg3__decode_data_uri` to allocate the `tg3__data_uri_result`
+    record from the arena (removing the unsupported local struct/address-of
+    pattern), hoist `tg3__parse_data_uri` and `tg3__b64_decode` into
+    statement-level calls, and copy the MIME bytes with an explicit loop
+    instead of `memcpy`;
+  * `c2lean.py` now translates `sizeof` expressions, builtin calls in
+    assignments (e.g. `strlen`), and `tg3__arena_alloc` into `.alloc`;
+  * `tg3__decode_data_uri` is now in the translated core (id 53); the
+    refinement proof remains to be written.
+
+- **2026-12-19** — T3 `tg3__b64_decode` glue refinement:
+  * refactored `tg3__b64_decode` to hoist the memory-writing
+    `tg3__b64_decode_into` call into a statement-level call before storing
+    `*out_len` (behaviour unchanged, avoids a read-only expression call);
+  * new `GlTF/C/Proofs/T3Glue.lean` proves `b64_decode_empty_correct`,
+    `b64_decode_alloc_fail_correct`, and `b64_decode_alloc_ok_correct`:
+    empty input writes `out_len = 0` and returns null, allocation failure
+    leaves the allocator memory and returns null with `out_len = 0`, and
+    successful allocation writes the decoded bytes (via `decode_trimPad`,
+    `decode_fits`) and `out_len = decode length` and returns the fresh block;
+  * added the generic `exs_alloc` bridge between `EvE`/`Alloc.allocStep`
+    and `ExS`, plus allocator block-preservation lemmas;
+  * next: T3 `tg3__decode_data_uri` and then T4.
+
+- **2026-12-19** — constrained allocation in MiniC and translator:
+  * MiniC gains `Stmt.alloc` with deterministic constrained allocation over a
+    reserved metadata block (fresh id, remaining budget, explicit failure and
+    unchanged-memory failure path), and the `Frame` rule handles its
+    destination local;
+  * `GlTF/C/Alloc.lean` now proves `allocStep_success` /
+    `allocStep_failure`, connecting the executable semantics to the abstract
+    allocator contracts (freshness, id bound, zero-filled size, failure
+    leaves memory unchanged);
+  * `c2lean.py` recognises `tg3__arena_alloc` assignments as `.alloc`, adds
+    `NullToPointer`, and now translates `tg3__b64_decode` (id 52) using the
+    allocation primitive; `Gen.lean` regenerated and all existing proofs still
+    build;
+  * next: T3 glue refinement for `tg3__b64_decode` and `tg3__decode_data_uri`.
+
+- **2026-12-19** — shared allocator/arena model:
+  * new `GlTF/C/Alloc.lean` defines abstract allocation, free, and realloc
+    relations over MiniC `Mem` (`AllocValid`, `FreeValid`, `ReallocValid`),
+    with lemmas for freshness, zero-initialised block length, block erasure,
+    double-free rejection, realloc length/prefix preservation, and
+    preservation of all other blocks;
+  * adds abstract `ArenaState`/`ArenaBlock` invariants and
+    `ArenaAllocValid` recording capacity/budget bookkeeping and the aligned
+    `off + align8 size ≤ cap` bound for successful arena allocations, plus
+    failure-unchanged contracts;
+  * next: connect the translator and MiniC semantics to these allocation
+    contracts and verify the T3 `tg3__b64_decode` / `tg3__decode_data_uri`
+    glue.
+
+- **2026-12-19** — T2 reporting wrapper contract:
+  * `tg3__validate_model` now computes the verified verdict before running the
+    diagnostic-reporting passes;
+  * new `GlTF/C/Proofs/T2Reporting.lean` models the wrapper shape in MiniC and
+    proves `validate_model_wrapper_correct`: once the verdict is stored in a
+    caller local, arbitrary terminating reporting calls that may change memory
+    (but not caller locals, as guaranteed by statement-call semantics) cannot
+    change the returned code.  The pure code call is supplied as a hypothesis,
+    discharged for `Gen.prog` by `validate_code_correct_layout;` the three
+    reporting bodies remain the explicit trusted contract;
+  * T2 is complete modulo that documented reporting-call contract.
+
+- **2026-12-19** — T2 validator layout composition:
+  * new `GlTF/C/Proofs/T2ModelLayout.lean` bundles `SpecModelLayout` with the
+    existing index/range array layouts into `ModelLayout`;
+  * `indices_ok_call` and `ranges_ok_call` derive the remaining two call facts
+    from `ModelLayout`, and `validate_code_correct_layout` proves
+    `tg3__validate_code` returns exactly `Code.toC (Validate.validate o mo)`
+    from one model layout (no predicate call or mask-call hypotheses);
+  * remaining T2 item: reporting-pass wrapper (`tg3__validate_model`).
+
+- **2026-12-19** — T2 mask calls discharged from layouts:
+  * all eleven `tg3__spec_*_mask` refinements (`buffer`, `skin`,
+    `buffer_view`, `sampler`, `light`, `camera`, `accessor`, `material`,
+    `mesh`, `animation`, `model`) are now stated for an arbitrary element
+    offset `q` and arbitrary `ro` flag (same tests, no behaviour change);
+  * `varLoad`, the string-field helpers, `factorLoop_exs`, `meshLoop_exs`,
+    `animLoop_exs`, and the model-mask helpers were generalised to match;
+  * new `GlTF/C/Proofs/T2SpecCalls.lean` adds per-array layout relations
+    (`BufMaskArrayAt`, `BVSpecArrayAt`, `AccMaskArrayAt`,
+    `SamplerMaskArrayAt`, `SkinMaskArrayAt`, `LightMaskArrayAt`,
+    `CamMaskArrayAt`, `MatMaskArrayAt`, `MeshMaskArrayAt`,
+    `AnimMaskArrayAt`, `ModelMaskAt`), the generic bridge
+    `maskCallsAt_of`, the per-array `*_mask_calls` facts, and the bundled
+    `SpecModelLayout`; `spec_ok_correct_layout` and `spec_ok_call` now derive
+    `spec_ok`'s verdict directly from real memory layout, and
+    `validate_code_correct_spec_layout` consumes it without any mask-call
+    hypothesis;
+  * remaining T2 composition: bundle the existing indices/ranges layouts into
+    the same model-layout record.
+
+- **2026-12-19** — T2 indices composed, T3 trim, T2 verdicts:
+  * **`indices_ok_correct`** (`GlTF/C/Proofs/T2IndicesOk.lean`): the whole
+    `tg3__indices_ok` body returns `1` iff `Validate.indicesOk`, leaving memory
+    unchanged. It chains the default-scene precheck and the 13 top-level loop
+    refinements with `chk_seq`/`idx_chain`; the count locals 3–6 survive each
+    loop by the new syntactic frame rule **`ExS.frame`** (`GlTF/C/Frame.lean`:
+    a statement that never assigns local `j` preserves it).
+  * `tg3__b64_decode`'s padding loop was split into the translatable
+    `tg3__b64_trim_len`; **`b64_trim_len_correct`** refines it against the new
+    `B64.trimLenFrom`/`B64.trimPad`. Spec facts **`decode_trimPad`** (padding
+    does not change the decoded bytes) and **`decode_fits`** (decoded output
+    ≤ `decodedLen` of the trimmed length) show the arena buffer of
+    `decodedLen + 1` bytes never truncates (`GlTF/C/Proofs/T3Trim.lean`).
+  * New pure verdict functions `tg3__spec_ok` (all masks zero) and
+    `tg3__validate_code` (first failing rule class); `tg3__validate_model` now
+    returns `tg3__validate_code` and runs the reporting passes only for
+    diagnostics (all 28 mask bits have messages, so the code is unchanged).
+    **`validate_code_correct`** (↔ `Validate.validate`) and
+    **`spec_ok_correct`** (↔ `Validate.specOk`, via the generic
+    `maskLoop_exs`) are in `GlTF/C/Proofs/T2Verdict.lean`; `evCall1` turns
+    `indices_ok_correct` / `ranges_ok_correct` / `spec_ok_correct` into the
+    call facts `validate_code_correct` consumes. `spec_ok_correct` takes the
+    per-element mask calls as hypotheses (`MaskCallsAt`): the existing mask
+    theorems are stated at offset 0 and non-read-only, and their
+    generalisation to array elements in read-only call mode is still open.
+  * `tools/cdiff.py` gained `b64trim` cases (11 900 cases, 0 mismatches).
+
+- **2026-12-18** — T2 indices, stage 30: proved
+  **`indices_default_check_exs`** for the top-level `tg3__indices_ok`
+  default-scene precheck, leaving state unchanged and returning normal iff
+  `validOptIdx m.defaultScene m.scenes.length`.
+
+- **2026-12-17** — T2 indices, stage 29: proved
+  **`indices_loop4_mixed_exs`** using `loop_exs_gen_cont`, covering mixed
+  non-null/null target slot lists (null slots take `.cont`; non-null slots run
+  loop3), with full outer locals frame preservation. Loop 4 is now complete
+  for all-non-null, mixed, all-null, and null-targets zero-count layouts.
+
+- **2026-12-16** — T2 indices, stage 28: proved
+  **`indices_loop4_slotnull_exs`** for the loop-4 all-null-target-slot path
+  (targets pointer non-null, every slot null, empty target lists; body takes
+  `.cont` each iteration via `loop_exs_gen_cont`). Together with
+  `indices_loop4_exs` (all-non-null) and `indices_loop4_nullptr_exs`
+  (null targets pointer / count 0), loop 4 now covers the all-non-null, all-null
+  slot, and targetless cases; mixed non-null/null slot lists remain.
+
+- **2026-12-15** — T2 indices, stage 27: proved **`indices_loop4_nullptr_exs`**
+  for the targetless-primitive loop-4 path (null targets pointer, count 0, zero
+  iterations).
+
+- **2026-12-14** — T2 indices, stage 26: added null-pointer helpers
+  (`evLoadPtrIndexNull`, `evLnotPtrFalse`, `evLnotNullTrue`) and the
+  `TargetSlot` relation for the loop 4 null/`continue` path.
+
+- **2026-12-13** — T2 indices, stage 25: added `MeshIdxArrayAt` and proved
+  **`indices_loop6_exs`** for the mesh outer loop (primitive loop5 with full
+  outer frame preservation). All 25 loops now have refinement proofs (loop 4
+  currently covers the non-null targets/counts path). Next: loop 4
+  null/continue path and the `tg3__indices_ok` composition.
+
+- **2026-12-12** — T2 indices, stage 24: exposed the outer locals frame from
+  `indices_loop5_exs` (locals other than 2/9/10/11/12/13 preserved), enabling
+  the mesh outer loop `indices_loop6_exs` to compose it.
+
+- **2026-12-11** — T2 indices, stage 23: proved **`indices_loop5_exs`**, **`indices_loop6_exs`** for
+  the primitive loop (indices/material optional checks, attribute loop2, target
+  loop4 with outer local/frame preservation). Remaining: loop 6, loop 4
+  null/continue path, and the `tg3__indices_ok` composition.
+
+- **2026-12-10** — T2 indices, stage 22: added `PrimAttrValues`,
+  `PrimTargetValues`, and `PrimitiveArrayAt` layout relation (primitive
+  material/indices fields, attribute array, target pointer/count arrays and
+  nested target layouts) as groundwork for `indices_loop5_exs`.
+
+- **2026-12-09** — T2 indices, stage 21: exposed the locals frame from
+  `indices_loop4_exs` (locals other than 11/12/13 preserved) so the mesh and
+  primitive outer loops can compose it. Remaining: loop 4 null/continue path,
+  loops 5–6 and the `tg3__indices_ok` composition.
+
+- **2026-12-08** — T2 indices, stage 20: exposed locals/ro frames from
+  `indices_loop2_exs` and added `loop_exs_gen_cont` (loop refinement with
+  `.normal`/`.cont` body outcomes) for the remaining target null/`continue`
+  path.
+
+- **2026-12-07** — T2 indices, stage 19: added `U32ArrayAt` and proved
+  **`indices_loop4_exs`**, **`indices_loop5_exs`** for the primitive-target loop (target pointer array
+  + counts array + loop3; currently the all-non-null targets/counts path).
+  Remaining: loop 4 null/continue path, loops 5–6 and the `tg3__indices_ok`
+  composition.
+
+- **2026-12-06** — T2 indices, stage 18: added `evLoadPtrIndex` and proved
+  **`indices_loop3_exs`**, **`indices_loop4_exs`** for the primitive-target attribute loop (two-level
+  pointer array + target attribute array). Remaining: loops 4–6 and the
+  `tg3__indices_ok` composition.
+
+- **2026-12-05** — T2 indices, stage 17: proved **`indices_loop3_exs`**, **`indices_loop9_exs`** for
+  the node outer loop (five optional index checks + children/lods inner loops
+  with frame/ro preservation). Remaining: loops 3–6 and the `tg3__indices_ok`
+  composition.
+
+- **2026-12-04** — T2 indices, stage 16: added `NodeIdxArrayAt` layout
+  relation (mesh/skin/camera/light/emitter fields, children/lods arrays) as
+  groundwork for `indices_loop9_exs`. Remaining: loops 3–6, 9 and the
+  `tg3__indices_ok` composition.
+
+- **2026-12-03** — T2 indices, stage 15: added `List.all_and`,
+  `AnimationIdxArrayAt`, and proved **`indices_loop9_exs`**, **`indices_loop16_exs`** for the animation
+  outer loop (channels + samplers inner loops with frame/ro preservation).
+  Remaining: loop 4 null/continue path and the `tg3__indices_ok` composition.
+
+- **2026-12-02** — T2 indices, stage 14: proved **`indices_loop14_exs`** for
+  the animation-channel inner loop (sampler `validIdx` + targetNode
+  `validOptIdx` checks with frame/ro preservation). Remaining: loops 3–6, 9,
+  16 and the `tg3__indices_ok` composition.
+
+- **2026-12-01** — T2 indices, stage 13: added `idxCheckSkip` /
+  `idxCheckRet`, `okRange_all2`, and proved **`indices_loop14_exs`**, **`indices_loop15_exs`**, **`indices_loop16_exs`** for the
+  animation-sampler inner loop (input/output `validIdx` checks with frame/ro
+  preservation). Remaining: loops 3–6, 9, 14, 16 and the `tg3__indices_ok`
+  composition.
+
+- **2026-11-30** — T2 indices, stage 12: added `optCheckSkip` / `optCheckRet`
+  and proved **`indices_loop15_exs`**, **`indices_loop21_exs`** for the material outer loop (five optional
+  texture indices + lods inner loop). Remaining: loops 3–6, 9, 14–16 and the
+  `tg3__indices_ok` composition.
+
+- **2026-11-29** — T2 indices, stage 11: added `SceneIdxArrayAt` and proved
+  **`indices_loop19_exs`** for the scene outer loop (nodes + audioEmitters
+  inner loops with outer local/ro preservation). Remaining: loops 3–6, 9,
+  14–16, 21 and the `tg3__indices_ok` composition.
+
+- **2026-11-28** — T2 indices, stage 10: exposed locals/ro frames from
+  `indices_loop20_exs` and added `MaterialIdxArrayAt` layout relation for the
+  material outer loop.
+
+- **2026-11-27** — T2 indices, stage 9: exposed locals/ro frames from
+  `indices_loop7_exs`, `indices_loop8_exs`, `indices_loop17_exs` and
+  `indices_loop18_exs` (needed by the remaining node/scene outer loops).
+
+- **2026-11-26** — T2 indices, stage 8: exposed the ro frame from
+  `indices_loop12_exs` and proved **`indices_loop13_exs`** for the skin outer
+  loop (inverseBindMatrices/skeleton `validOptIdx` checks plus the inner
+  joints loop, preserving outer locals and ro). Remaining: loops 3–6, 9,
+  14–16, 19, 21 and the `tg3__indices_ok` composition.
+
+- **2026-11-25** — T2 indices, stage 7: extended the local loop frame with
+  read-only flag preservation (`st'.ro = ro`) in `local_array_loop_exs`, for
+  composing outer loops around inner loops.
+
+- **2026-11-24** — T2 indices, stage 6: strengthened
+  `local_array_loop_exs` with a frame clause (all locals other than the loop
+  counter are preserved) and exposed that frame from `indices_loop12_exs`,
+  preparing the outer loop compositions (skin/scene/node/material/animation)
+  that run inner loops and must retain outer locals.
+
+- **2026-11-23** — T2 indices, stage 5: added `TextureIdxArrayAt` and proved
+  `indices_loop10_exs` (texture source/sampler indices with both
+  `validOptIdx` checks). Remaining: loops 3–6, 9, 13–16, 19, 21 and the
+  `tg3__indices_ok` composition.
+
+- **2026-11-22** — T2 indices, stage 4: proved the local-pointer single-field
+  loops `indices_loop7_exs` (node children), `indices_loop8_exs` (node LODs),
+  `indices_loop12_exs` (skin joints), `indices_loop17_exs` (scene nodes),
+  `indices_loop18_exs` (scene audio emitters) and `indices_loop20_exs`
+  (material LODs). Remaining: loops 3–6, 9, 10, 13–16, 19, 21 and the
+  `tg3__indices_ok` composition.
+
+- **2026-11-21** — T2 indices, stage 3: added the local-base generic array
+  loop refinement `local_array_loop_exs` (arbitrary fixed-local invariant `Fix`,
+  base pointer local and counter local) and proved `indices_loop2_exs` for
+  primitive attribute indices (`tg3__indices_ok_loop2`). Remaining: loops
+  3–10, 12–21 and the `tg3__indices_ok` composition.
+
+- **2026-11-20** — T2 indices, stage 2: added `I32FieldArrayAt` and the
+  generic single-field array-loop refinement `idx_array_loop_exs` (plus the
+  direct-indexed load helper `evLoadI32IndexDirect`) in
+  `formal/GlTF/C/Proofs/T2Indices.lean`, and used them to prove
+  `indices_loop11_exs` (images), `indices_loop22_exs` (audioSources),
+  `indices_loop23_exs` (audioEmitters) and `indices_loop24_exs`
+  (thumbnails). Remaining: loops 2–10 and 12–21, then the
+  `tg3__indices_ok` composition.
+
+- **2026-11-19** — T2 indices, stage 1: new module
+  `formal/GlTF/C/Proofs/T2Indices.lean` with ro-generalized `idx_ok_correct` /
+  `opt_idx_ok_correct` call wrappers (`evCallIdxOk`, `evCallOptIdxOk`), the
+  generic range-all predicate `okRange` and `okRange_all`, a general
+  invariant-based loop refinement `loop_exs_gen`, the generic counter
+  increment `incStmt` / `incStep_exs`, indexed field-load helpers
+  (`evLoadI32IndexField`, `evLoadU32IndexField`), and proven
+  `indices_loop0_exs` (bufferViews) and `indices_loop1_exs`
+  (`accessorIdxOk` over accessors, including the sparse gate and both sparse
+  bufferView index checks). Remaining: loops 2–24 and the `tg3__indices_ok`
+  composition.
+
+- **2026-11-18** — T2 ranges, stage 3: proved the three validation loops
+  (`ranges_loop0_exs`, `ranges_loop1_exs`, `ranges_loop2_exs`) for
+  `tg3__ranges_ok_loop0/1/2` (each calls the corresponding validated helper
+  `tg3__buffer_ok`, `tg3__buffer_view_ok`, `tg3__accessor_ok`) and composed
+  them into `ranges_ok_correct`: from a model pointer plus the `BufArrayAt` /
+  `BVArrayAt` / `AccArrayAt` layout relations, `tg3__ranges_ok.body` returns
+  `1` iff `Validate.rangesOk` holds (and otherwise `0`), preserving memory and
+  local 0. Added the call wrappers `evCallBufferOk`,
+  `evCallBufferViewOk`, `evCallAccessorOk` and the loop step lemma
+  `rangeLoopStep_exs`. Remaining: `tg3__b64_decode`, `tg3__decode_data_uri`,
+  `tg3__indices_ok`, `tg3__spec_report`, `tg3__validate_model`.
+
+- **2026-11-17** — T2 ranges, stage 2: further split the accessor checks in
+  `tiny_gltf_v3.c` into pure scalar helpers (`tg3__accessor_span_ok`,
+  `tg3__sparse_count_ok`, `tg3__sparse_indices_ok`, `tg3__sparse_values_ok`),
+  regenerated `Gen.lean`, and proved their refinements plus read-only
+  generalized `ct_ok_for_accessor_correct_ro` /
+  `ct_ok_for_sparse_index_correct_ro` and call wrappers
+  (`evCallCtAccessor`, `evCallCtSparse`, `evCallComponentSizeExpr`,
+  `evCallNumComponentsExpr`, `exsCallComponentSizeDst`,
+  `exsCallNumComponentsDst`) and the `BVArrayAt` layout relation in
+  `formal/GlTF/C/Proofs/T2Ranges.lean`. `sparse_count_ok_correct`,
+  `sparse_values_ok_correct` and `sparse_indices_ok_correct` cover the sparse
+  count range, u64 product overflow checks, and `range_fits` calls. Added the
+  `spanCalc`/`accessorSpanSpec` definitions plus the `spanTail_fail_exs` /
+  `spanTail_ok_exs` and `spanTailCall_exs` lemmas for the last-element
+  overflow check, span addition, and the final `range_fits` call, and proved
+  `accessor_span_ok_correct` for `tg3__accessor_span_ok` (stride/element
+  ordering, zero-count path, `count - 1` overflow check, span calculation and
+  final `range_fits`), the `evCallSpanOk` call wrapper, and
+  `accessor_bv_ok_correct` for `tg3__accessor_bv_ok` (bufferView index check,
+  element size multiplication, byteStride fallback, span call, and
+  `Validate.accessorBVOk`), the `evCallSparseCount/Indices/Values` wrappers,
+  `accessorSparseSpec`/`accessorSparseSpec_eq`,
+  `accessor_sparse_ok_correct` for `tg3__accessor_sparse_ok` (isSparse gate,
+  sparse count/type checks, indices and values bufferView checks, component
+  size call, and `Validate.sparseOk`), the component-size/num-components
+  positivity bound lemmas, the `evCallAccessorBvOk`/`evCallAccessorSparseOk`
+  wrappers, and `accessor_ok_correct` for `tg3__accessor_ok` (CT validation,
+  size positivity, element multiplication, BV and sparse calls, and
+  `Validate.accessorOk`). Remaining: the three validation loops and
+  `ranges_ok_correct`.
+
+- **2026-11-16** — T2 ranges, stage 1: split `tg3__ranges_ok` into translatable
+  helpers (`tg3__buffer_ok`, `tg3__buffer_view_ok`, `tg3__accessor_bv_ok`,
+  `tg3__accessor_sparse_ok`, `tg3__accessor_ok`) while preserving the verdict,
+  regenerated `Gen.lean`, and added `GlTF/C/Proofs/T2Ranges.lean` with the
+  memory-layout helpers (`BufArrayAt`, field/array-index loaders) and proven
+  `buffer_ok_correct` + `buffer_view_ok_correct` against
+  `Validate.bufferOk` / `Validate.bufferViewOk` (including the signed
+  `bv.buffer` index and `bufSize` selection). Remaining: accessor helpers,
+  the three validation loops, and `Validate.rangesOk`.
+
+- **2026-11-15** — T3: `B64.parseDataUri` specification and the
+  `tg3__parse_data_uri` refinement (`formal/GlTF/B64.lean`,
+  `formal/GlTF/C/Proofs/T3Data.lean`). The spec describes the outcome
+  (`failStart`, `failNoSemi`, `failBase64 mime`, or `ok mime dataStart
+  dataLen`), the clamped media-type bytes, and the `base64,` marker check.
+  `tg3__parse_data_uri` was made translator-friendly (index-based scan and
+  explicit byte copy; byte-identical behaviour, same tests) and `Gen.lean` was
+  regenerated. `parse_data_uri_ptr_correct` and
+  `parse_data_uri_null_correct` prove the refinement: prefix/null/short
+  short-circuits, the `;` scan loop (`parseSemiLoop_exs`), the media-type copy
+  loop with the 63-byte clamp (`parseMimeLoop_exs`), the terminating NUL
+  write, the `base64,` marker `memcmp` and the `data_start`/`data_len` field
+  stores, with the final result block described by `parseResultBlock`.
+
+- **2026-11-14** — T3: `tg3_is_data_uri_correct` split into
+  `is_data_uri_ptr_correct` / `is_data_uri_null_correct`
+  (`formal/GlTF/C/Proofs/T3Data.lean`), refining `tg3_is_data_uri` against the
+  new `B64.isDataUri` specification (also reused by the differential-test
+  harness). The proof covers null-pointer and short-length short-circuits, the
+  `"data:"` literal block, `memcmpAt` zero-iff-prefix, and the result
+  boolean conversion.
+
+- **2026-11-13** — T3: `b64_decode_into_correct` refines
+  `tg3__b64_decode_into` against `GlTF.B64.decode`: the per-character stream
+  invariant ties the C locals (`i`, `j`, `accum`, `bits`) and the output block
+  `splice` to `B64.step`/`foldl`, covering invalid characters (`continue`),
+  unshifted accumulator updates, byte emission when `bits >= 8`, the
+  `j < out_cap` clamp (stores skipped once full) and the final return value.
+  Added the supporting exactness lemmas for the `u8`/`i8`/`i32`/`u32`/`u64`
+  casts and arithmetic, `store_byte`/`splice_append` memory update, and the
+  loop induction lemma `b64Loop_exs`.
+
+- **2026-11-12** — T3: `accessor_byte_stride_correct` refines
+  `tg3_accessor_byte_stride` against the new `GlTF.accessorByteStride`
+  specification. Added block/field encodings for the accessor and optional
+  bufferView, `ExS.call_dst` refinements for `tg3_component_size` /
+  `tg3_num_components`, the nullable-pointer and stride-short-circuit
+  conditions, negative-component checks, and the `componentSize` /
+  `numComponents` case/bounds lemmas (`compSize_cases`, `numComp_cases`,
+  `compNum_mul_eq`, `evalBin_mul_comp_num`).
+
+- **2026-11-11** — spec-mask refinement proofs for the remaining simple masks in
+  `GlTF/C/Proofs/T2Spec.lean`: `sampler_mask_correct`,
+  `buffer_view_mask_correct`, `light_mask_correct`, `camera_mask_correct` and
+  `accessor_mask_correct` (each with its `*_toNat` bridge to `Validate.*Mask`),
+  including the offset-generalized `varLoadAt`/`strEqCstrPtrAt` helpers, the
+  `F64` comparison bridges to `GlTF.C.Semantics.f64IsNaN`/`f64Key`, the
+  struct-relative string literals at memory block 4096, and the int32/u64
+  bridge lemmas (`int32_pos_toInt_toNat`, `evalBin_mod_u64`,
+  `evCastI32ToU64Pos`, `minMaxBadN`, `alignCond_eq`, `evCallNumComponents`,
+  `evCallComponentSize`). `material_mask_correct` was added on top of that:
+  `tg3__unit_interval` refinement (`unit_interval_correct`,
+  `evCallUnitInterval`), indexed f64 loads (`evLoadF64IdxAt`), repeated-bit
+  flag accumulation (`exs_set_flag_or`), the finite `for`-loop lemma
+  `factorLoop_exs` for the base-colour and emissive factor loops
+  (`factorLoopStmt`), and the alpha-mode / cutoff / scalar-factor / texcoord
+  checks. `mesh_mask_correct` followed: `evBadModeCond` (mode ≠ -1 and
+  0 ≤ mode ≤ 6), primitive-array pointer/index loads (`evLoadPtrAt`,
+  `evLoadModeAt`) and the primitives loop lemma `meshLoop_exs` (variable bound
+  read from the struct, per-iteration mode load, `exs_set_flag_or` for bit 1).
+  `animation_mask_correct` followed: the two indexed string loops share one
+  generic induction lemma `animLoop_exs` (variable bound read from the struct,
+  element pointer + nested field offsets, per-element string path load, bit
+  accumulation via `exs_set_flag_or`, `factorStep_exs` counter update), with
+  `evAnimPtr1`/`evAnimPtr2`, `evStrNeVar` and the condition evaluators
+  `animPathCond_evE` / `animInterpCond_evE` for the five target-path names and
+  the interpolation names.
+  `model_mask_correct` completed the mask set: `tg3__str_eq` was generalized to
+  arbitrary read-only mode (`str_eq_at_correct`, `evStrEqCallAt`, generalized
+  `str_eq_correct`/`ev_str_*` in `T2Masks`), followed by the inner scan
+  `modelInner_exs` (nested string-equality call, `found` flag, early break),
+  the outer required-extension loop `modelOuter_exs` (`prefixBad`,
+  `any_decide_eq_contains`, `exs_set_flag_or` for bit 0) and
+  `model_mask_correct`. All `tg3__spec_*_mask` functions are now proven
+  (`buffer`, `skin`, `buffer_view`, `sampler`, `light`, `camera`, `accessor`,
+  `material`, `mesh`, `animation`, `model`); the `tg3__spec_report` harness,
+  the two validators and `tg3__validate_model` remain.
+
+- **2026-11-10** — `tg3__str_eq` and `tg3__str_eq_cstr` refinement proofs
+  (`formal/GlTF/C/Proofs/T2Masks.lean`): `str_eq_correct` and the two branches
+  `str_eq_cstr_null` / `str_eq_cstr_ptr`, built on `commonPrefix`/`memcmpAt`
+  and `strlenFrom` characterisation lemmas (`commonPrefix_props`,
+  `memcmpAt_zero_iff`, `memcmpAt_result_lt`, `strlenFrom_eq_of`,
+  `ptrUnpack_pack`, `load_ptr_of_block`), plus new `EvE.memcmp` / `EvE.strlen`
+  proof rules in `Logic.lean`. `tools/cdiff.py` now also tests string equality
+  (`streq`, `streqc`, `streqcnull` cases; 10 891 cases, 0 mismatches).
+- **2026-11-09** — T2 predicate helpers proven: `idx_ok_correct`,
+  `opt_idx_ok_correct`, `range_fits_correct`, `ct_ok_for_accessor_correct` and
+  `ct_ok_for_sparse_index_correct` (plus the `Int32`/`u64` evaluation lemmas they
+  need: `evalBin_ge_i32_toInt`, `evalBin_gt_u64`, `evalBin_le_u64`,
+  `evalBin_sub_u64`, `evalBin_add_u64'`, `evalUn_neg_i32_one`, `evCastI32ToU32`,
+  `evCtChainStep`, `toInt_i32_inj`). `tools/cdiff.py` now also tests these five
+  predicates against the real C (`idx`, `optidx`, `fits`, `ct`, `sct` cases;
+  10 971 cases, 0 mismatches).
+- **2026-11-08** — T2 restructured: the two big validators are now split into
+  pure predicates (`tg3__indices_ok`, `tg3__ranges_ok`, plus the helpers
+  `tg3__idx_ok`, `tg3__opt_idx_ok`, `tg3__range_fits`, `tg3__ct_ok_for_accessor`,
+  `tg3__ct_ok_for_sparse_index`) that translate to MiniC, and reporting wrappers
+  that take their verdict from them. `tools/cdiff.py` now also differentially
+  tests `tg3_component_size`, `tg3_num_components`, `tg3__b64_decoded_len`,
+  `tg3__b64_decode_char`, `tg3_is_data_uri` and `tg3__unit_interval`
+  (1133 cases, 0 mismatches). Two real defects were found and fixed by those
+  cases: the translator kept the surrounding quotes of every C string literal
+  (`Gen.literals` used to spell `"data:"` rather than `data:`), and
+  `B64.decodedLen` did not model the `uint64_t` wrap of `n * 3`.
 - **2026-11-07** — T1 complete: GLB parse, byte writers, header writers, and
   `tg3__glb_layout` (`glb_layout_correct`). T3 helpers landed:
   `component_size`, `num_components`, `b64_decoded_len`, `b64_decode_char`.
@@ -49,11 +1212,11 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T1 (write) | `tg3__wr_u32le`, `tg3__wr_u64le` | **`wr_u32le_writes`** / **`wr_u64le_writes`**: for every offset and value the C writers store exactly `encodeLE 4 v` / `encodeLE 8 v` at `p + off`, touching nothing else (no UB, terminate). Supporting: `splice_append`, `splice_getElem?`, `read_prefix/suffix`, `store_int`, `stores4`, `encodeLE_add/mod/8_eq` | **done** |
 | T1 (header) | `tg3__glb_align4`, `tg3__glb_write_magic`, `tg3__glb_write_header32`, `tg3__glb_write_header64`, `tg3__glb_write_headers` | **`align4_correct`** (`align4` = `Glb.align4`), **`write_magic_writes`** (`"glTF"` at offset 0), **`write_header32_no_bin`/`write_header32_bin`/`write_header64_no_bin`/`write_header64_bin`** (exact field splices for both `has_bin` branches), and **`write_headers32_writes`/`write_headers64_writes`** (magic + dispatcher) | **done** |
 | T1 (layout) | `tg3__glb_layout` | **`glb_layout_correct`**: for every input, no UB, terminates, returns 1 iff `Glb.layout` is `some`, and on success leaves exactly the specified `tg3__glb_frame` (as `frameBytes`) and total size in `*total_out` | **done** |
-| T2 | `tg3__spec_*_mask`, `tg3__validate_indices`, `tg3__validate_resources` | masks/verdict equal `Validate.*` | **in progress**: **`buffer_mask_correct`** and **`skin_mask_correct`** landed (with generic `varLoad`, u64/u32/i32 evaluation helpers); remaining nine masks, the string helpers `tg3__str_eq`/`tg3__str_eq_cstr`, `tg3__validate_indices`/`tg3__validate_resources`, and `tg3__validate_model` composition |
-| T3 | base64, data-URI, `tg3_component_size`, `tg3_num_components`, `tg3_accessor_byte_stride` | `GlTF/B64.lean` specifies the decoder; **`component_size_correct`**, **`num_components_correct`**, **`b64_decoded_len_correct`**, **`b64_decode_char_correct`** (including the `u8`→`i32` promotion) are proven | **in progress**: remaining `tg3__b64_decode_into`, `tg3__b64_decode`, data-URI parsing, `tg3_accessor_byte_stride` |
-| T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | todo |
-| T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | todo |
-| T6 | `tg3_parse` / `tg3_parse_glb` | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`) | todo |
+| T2 | `tg3__spec_*_mask`, `tg3__indices_ok`, `tg3__ranges_ok`, `tg3__spec_ok`, `tg3__validate_code`, the reporting passes `tg3__validate_indices` / `tg3__validate_resources` / `tg3__validate_spec`, and `tg3__validate_model` | verdicts equal `Validate.*`; reporting passes are UB-free, terminate and do not change the verdict | **done**: all eleven `*_mask_correct`, **`ranges_ok_correct`**, **`indices_ok_correct`**, **`spec_ok_correct`**, **`validate_code_correct_layout`**, the reporting passes (**`validate_indices_call`**, **`validate_resources_call`**, **`validate_spec_call`**, with **`spec_report_call`** = `Report.specReport`), and **`validate_model_call`**: the real wrapper returns `Validate.validate o mo`. Only the sink's message text is unverified. `ModelLayout` locates arrays by block and offset and allows null pointers for empty arrays (`modelLayout_empty`) | **done** |
+| T3 | base64, data-URI, `tg3_component_size`, `tg3_num_components`, `tg3_accessor_byte_stride`, the arena (`tg3__arena_init/new_block/alloc/strdup/destroy`) | `GlTF/B64.lean`, `GlTF/Arena.lean`, `GlTF/DataUri.lean`; **`component_size_correct`**, **`num_components_correct`**, **`b64_decoded_len_correct`**, **`b64_decode_char_correct`**, **`accessor_byte_stride_correct`**, **`b64_decode_into_correct`**, **`b64_trim_len_correct`**, **`is_data_uri_ptr/null_correct`**, **`parse_data_uri_ptr/null_correct`**, **`decode_trimPad`** / **`decode_fits`**; arena: **`arena_init_call`**, **`new_block_call`**, **`arena_alloc_call`**, **`strdup_body`**, **`destroy_body`** with the invariant `ArenaAt` and `ArenaKeep` for T5; glue over the arena: **`b64_decode_arena`**, **`decode_data_uri_arena`**. `tg3__arena_create` is verified in T6 (`arena_create_raw`) | **done** |
+| T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | **done**: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. `tg3json__parse_impl` and the public wrappers are verified in the same sense (`parse_impl_call`, `parse_n_opts_correct`, `parse_n_correct`, `parse_correct`). Valid input is accepted unless the depth limit or a resource limit is reached (`DocPost.accept`) |
+| T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | without file, stream and original-JSON callbacks: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
+| T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5; `tg3_parse_file` is not covered |
 | T7 | serializer | `parse (write m) ≈ m` | optional |
 
 ## Layout
@@ -72,7 +1235,11 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | `GlTF/C/Lemmas.lean` | arithmetic / byte-encoding lemmas for symbolic execution |
 | `GlTF/C/Splice.lean` | byte-range rewrite algebra used by the writer (`splice*`, `read_*`, `store_int`) |
 | `GlTF/B64.lean` | base64 decoder specification (`charValue`, `step`, `decode`, `decodedLen`) |
-| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`) |
+| `GlTF/Report.lean` | push-counter specification of the spec-rule reporter (`specReport`) |
+| `GlTF/Arena.lean` | arena specification (`Arena.init`, `newBlock`, `alloc`, `allocMany`) |
+| `GlTF/DataUri.lean` | `tg3__decode_data_uri` specification over the arena (`DataUri.decode`, `mimeOut`) |
+| `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
+| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`) |
 | `CDiff.lean`, `tools/cdiff*.{py,c}` | three-way differential testing driver |
 
 ## What is trusted
@@ -84,7 +1251,9 @@ the trusted base is:
 * **the MiniC semantics** (`GlTF/C/Semantics.lean`, ~500 lines). Every
   operation that is undefined in C11 and can occur in the subset is `ub`:
   signed overflow, division by zero, oversized shifts, out-of-object loads,
-  stores and pointer arithmetic, reading an uninitialised local. Memory is
+  stores and pointer arithmetic, reading an uninitialised local. Pointer
+  difference is defined only within one object and is emitted only for
+  byte-sized pointees (MiniC offsets are bytes). Memory is
   little-endian and byte addressed. Not modelled: strict aliasing, alignment,
   `volatile`, concurrency;
 * **the translator** `tools/c2lean.py` and **clang's front end** (types and
@@ -93,21 +1262,55 @@ the trusted base is:
   outside the subset instead of guessing;
 * **the target**: proofs assume an LP64, little-endian ABI (x86-64,
   AArch64, RISC-V 64 in practice) — the layout the probe measured;
-* **the C compiler**: there is no link to compiled machine code.
+* **the C compiler**: there is no link to compiled machine code;
+* **the diagnostic sink**: `tg3__error_push` / `tg3__error_pushf` are
+  translated as `Stmt.sink` (arguments evaluated, no modelled effect). Their
+  C bodies (formatting, message pool, error-stack growth) and the message
+  text are outside the proof;
+* **the user allocator**: the arena's callbacks `alloc.alloc` / `alloc.free`
+  are modelled by `Stmt.alloc` (fresh ids from the allocator metadata
+  block, failure once its byte budget is spent) and `Stmt.free` (the block
+  must be live and freed with its exact size). Real address alignment is the
+  allocator's job: proofs give 8-byte alignment of offsets inside a block,
+  whose payload starts at offset 32; `user_data` is not evaluated.
+  `tg3__select_allocator` (choosing the default or user allocator) is not
+  translated;
+* **the public wrappers**: `tg3_parse`, `tg3_parse_glb` and `tg3_parse_auto`
+  declare the scratch objects on the stack, select the allocator and call the
+  verified `tg3__parse_*_core`;
+* **the JSON lexer's allocator wrappers**: `tg3json__mem_alloc(size)` /
+  `tg3json__mem_free(ptr, size)` in `tinygltf_json_c.h` are translated as
+  the same `Stmt.alloc` / `Stmt.free` primitives. Their bodies
+  (`TINYGLTF_JSON_MALLOC` / `TINYGLTF_JSON_FREE`) are outside the proof.
 
 The translator and semantics are validated by `tools/cdiff.py`, which runs
 the compiled C (with ASan/UBSan), the MiniC interpreter on the translated
-code, and the Lean specification on the same random and adversarial GLB
-inputs and requires all three to agree.
+code, and the Lean specification on the same random and adversarial inputs and
+requires all three to agree.  The inputs cover GLB framing and layout plus the
+T2/T3 helpers (`comp`, `ncomp`, `b64len`, `b64char`, `dur`, `unit`) and the
+reporting helpers (`specrep`, `reprange`, `idxrep`, which also check real
+error-stack pushes against the sink count) and the arena (`arena`, `astr`:
+allocation results, copied bytes, and free sizes checked by a counting
+allocator), plus the JSON lexer (`i64span`, and `jstr` for
+`tg3json__parse_string_raw`: decoded bytes, end position and leaks; on a
+reject the error position is compared between C and MiniC only, since the
+spec has none), the model builder (`mdl`, `mdlspec`) and the public parse
+functions (`entry`, `entryspec`).
 
 ## Spec ↔ C mapping
 
 | Lean | C |
 |---|---|
-| `Validate.indicesOk` | `tg3__validate_indices` |
-| `Validate.rangesOk` | `tg3__validate_resources` |
+| `Validate.indicesOk` | `tg3__indices_ok` (reported by `tg3__validate_indices`) |
+| `Validate.rangesOk` | `tg3__ranges_ok` (reported by `tg3__validate_resources`) |
+| `Validate.specOk` | `tg3__spec_ok` (reported by `tg3__validate_spec`) |
 | `Validate.bufferMask`, …, `Validate.modelMask` | `tg3__spec_buffer_mask`, …, `tg3__spec_model_mask` (same bit numbers as the `TG3__R_*` macros) |
-| `Validate.validate` | `tg3__validate_model` / `tg3_validate` |
+| `Validate.validate` | `tg3__validate_code` (returned by `tg3__validate_model` / `tg3_validate`) |
+| `GlTF.B64.trimLenFrom` | `tg3__b64_trim_len` |
+| `GlTF.B64.isDataUri` | `tg3_is_data_uri` |
+| `GlTF.B64.parseDataUri` | `tg3__parse_data_uri` |
+| `Validate.bufferOk`, `Validate.bufferViewOk` | `tg3__buffer_ok`, `tg3__buffer_view_ok` |
+| sparse range helpers | `tg3__sparse_count_ok`, `tg3__sparse_indices_ok`, `tg3__sparse_values_ok`, `tg3__accessor_span_ok` |
 | `Glb.parseFrame` | `tg3__glb_frame_parse` |
 | `Glb.layout` | `tg3__glb_layout` |
 

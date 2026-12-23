@@ -57,7 +57,81 @@ def step (st : St) (c : UInt8) : St :=
 def decode (cs : List UInt8) : List UInt8 :=
   (cs.foldl step {}).out
 
-/-- Length of the decoded output: `n * 3 / 4`. -/
-def decodedLen (n : Nat) : Nat := n * 3 / 4
+/-- Length of the decoded output: `n * 3 / 4` evaluated in `uint64_t`, i.e.
+    the product wraps modulo `2^64` exactly as the C code does.  (The
+    refinement theorem additionally assumes `n * 3 < 2^64`, where wrapping
+    cannot happen.) -/
+def decodedLen (n : Nat) : Nat := (n * 3 % 18446744073709551616) / 4
+
+/-- Specification for `tg3_is_data_uri`: the byte sequence is at least five
+    bytes long and starts with `"data:"`. -/
+def isDataUri (d : List UInt8) : Nat :=
+  if 5 ≤ d.length ∧ d.take 5 = [0x64, 0x61, 0x74, 0x61, 0x3a] then 1 else 0
+
+/-- The `"data:"` prefix required by a data URI. -/
+def dataUriPrefix : List UInt8 := [0x64, 0x61, 0x74, 0x61, 0x3a]
+
+/-- The `"base64,"` marker required after the media type. -/
+def base64Marker : List UInt8 := [0x62, 0x61, 0x73, 0x65, 0x36, 0x34, 0x2c]
+
+/-- First occurrence of `';'` at or after index `k`. -/
+def firstSemiFrom : Nat → List UInt8 → Option Nat
+  | _, [] => none
+  | k, b :: bs => if b = 0x3b then some k else firstSemiFrom (k + 1) bs
+
+/-- Result of parsing a `data:` URI prefix: either an early failure, a
+    base64-marker failure after the media type was copied, or success with
+    the copied media type (`mime`, at most 63 bytes), the data start offset
+    relative to the URI, and the payload length. -/
+inductive DataUriOutcome where
+  | failStart
+  | failNoSemi
+  | failBase64 (mime : List UInt8)
+  | ok (mime : List UInt8) (dataStart dataLen : Nat)
+  deriving DecidableEq, Repr
+
+namespace DataUriOutcome
+
+def code : DataUriOutcome → Nat
+  | .ok _ _ _ => 1
+  | _ => 0
+
+def wroteMime : DataUriOutcome → Bool
+  | .failStart => false
+  | .failNoSemi => false
+  | .failBase64 _ => true
+  | .ok _ _ _ => true
+
+def mimeBytes : DataUriOutcome → List UInt8
+  | .failStart => []
+  | .failNoSemi => []
+  | .failBase64 mime => mime ++ [0]
+  | .ok mime _ _ => mime ++ [0]
+
+end DataUriOutcome
+
+/-- Parse a data URI prefix (length `len`, bytes from `d`). -/
+def parseDataUri (d : List UInt8) (len : Nat) : DataUriOutcome :=
+  let bytes := List.take len d
+  if 5 ≤ len ∧ bytes.take 5 = dataUriPrefix then
+    let rest := bytes.drop 5
+    match firstSemiFrom 0 rest with
+    | none => .failNoSemi
+    | some rel =>
+      let mime := List.take (min rel 63) rest
+      let p := 5 + rel + 1
+      if 7 ≤ len - p ∧ (bytes.drop p).take 7 = base64Marker then
+        .ok mime (p + 7) (len - (p + 7))
+      else .failBase64 mime
+  else .failStart
+
+/-- Length of `cs[0:n]` after removing trailing `'='` (0x3d) padding, as
+    computed by `tg3__b64_trim_len`. -/
+def trimLenFrom (cs : List UInt8) : Nat → Nat
+  | 0 => 0
+  | n + 1 => if cs[n]? = some 0x3d then trimLenFrom cs n else n + 1
+
+/-- `cs` without its trailing `'='` padding. -/
+def trimPad (cs : List UInt8) : List UInt8 := cs.take (trimLenFrom cs cs.length)
 
 end GlTF.B64
