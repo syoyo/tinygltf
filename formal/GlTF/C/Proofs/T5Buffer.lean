@@ -38,17 +38,19 @@ variable {w : World} {m m' : Mem} {A A' : Arena} {c c' : Block} {q qo N : Nat} {
 theorem To.grow (S : w.St m A c) (hA : ArenaAt m' w.ap A') (hk : ArenaKeep m m' A)
     (hsub : ∀ B ∈ A.blocks, ∃ C ∈ A'.blocks, C.id = B.id ∧ B.used ≤ C.used) (hbud : A'.budget = A.budget)
     (hc : m' w.cb = some c') (hct : CtxTo c c') (hinv : oomErr c' → hasErr c')
-    (hfor : ∀ x blk, m x = some blk → x ∉ ids A → ¬ Own w.ap w.cb x ∨ x = w.cb → x ∉ ids A')
-    (hf : ∀ x, ¬ Own w.ap w.cb x → x ∉ ids A' → m' x = m x) : w.To m A c m' A' c' Nil := by
+    (hfor : ∀ x blk, m x = some blk → x ∉ ids A → ¬ Own w.ap w.cb x ∨ x = w.cb ∨ x = extBlockId → x ∉ ids A')
+    (hext : m' extBlockId = m extBlockId) (hf : ∀ x, ¬ Own w.ap w.cb x → x ∉ ids A' → m' x = m x) : w.To m A c m' A' c' Nil := by
   have E := S.env
-  have hcb := hfor _ _ E.ctx E.cbIds (Or.inr rfl)
+  have hcb := hfor _ _ E.ctx E.cbIds (Or.inr (Or.inl rfl))
+  obtain ⟨xb, hxb⟩ := E.extMem
+  have hxi := hfor _ _ hxb E.extIds (Or.inr (Or.inr rfl))
   have hne : ∀ x ∈ ids A', x ≠ w.ap ∧ x ≠ allocMetaBlockId := by
     intro x hx
     obtain ⟨B, hB, rfl⟩ := List.mem_map.mp hx
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hids, _, _, hnx, _⟩ := hA
     exact ⟨(hids B hB).2, by have := (hids B hB).1; simp [allocMetaBlockId]; omega⟩
-  refine S.next ⟨hA, hc, by rw [hct.len]; exact E.ctxLen, E.ctxArena.ctxTo hct (by omega), E.ctxErr.ctxTo hct, E.cbAp, E.cbMeta, hcb,
-    by rw [hbud]; exact E.budget⟩ hct hinv ⟨hsub, fun x hx => ?_, fun x blk ho hm => ?_⟩ fun _ _ _ h => h
+  refine S.next ⟨hA, hc, by rw [hct.len]; exact E.ctxRoom, E.ctxArena.ctxTo hct (by omega), E.ctxErr.ctxTo hct, E.cbAp, E.cbMeta, hcb,
+    ⟨xb, hext.trans hxb⟩, E.apExt, E.cbExt, hxi, by rw [hbud]; exact E.budget⟩ hct hinv ⟨⟨hsub, fun x hx => ?_, fun x blk ho hm => ?_⟩, hext⟩ fun _ _ _ h => h
   · by_cases hin : x ∈ ids A
     · exact Or.inl hin
     · right
@@ -57,7 +59,7 @@ theorem To.grow (S : w.St m A c) (hA : ArenaAt m' w.ap A') (hk : ArenaKeep m m' 
       | some blk =>
         have := hne x hx
         have hcx : x ≠ w.cb := fun e => hcb (e ▸ hx)
-        exact absurd hx (hfor x blk hm hin (Or.inl (by rintro (h | h | h) <;> simp_all)))
+        exact absurd hx (hfor x blk hm hin (Or.inl (by rintro (h | h | h | h) <;> simp_all)))
   · by_cases hx : x ∈ ids A
     · obtain ⟨B, hB, rfl⟩ := List.mem_map.mp hx
       obtain ⟨blk', g1, g2, g3⟩ := hk B hB blk hm
@@ -100,20 +102,39 @@ theorem bufErr_step (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) {code msg 
     ⟨_, EvE.const _⟩, ⟨_, EvE.const _⟩, ⟨_, EvE.cast (EvE.un (EvE.const _) rfl) rfl⟩⟩
 
 /-- `tg3__arena_alloc(ctx->arena, n)`: no error is recorded here. -/
+theorem raw_allocX {n d : Nat} {args : List Expr} (S : w.St m A c) (hn : n < 18446744073709551616)
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.ap 0, .int IntTy.u64 n]) :
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 70 args) .normal ⟨lc.upd d (resVal (A.alloc n).1), m', false⟩ ∧
+      w.To m A c m' (A.alloc n).2 c Nil ∧ m' extBlockId = m extBlockId ∧
+      ∀ b o, (A.alloc n).1 = some (b, o) → w.Out m' (A.alloc n).2 b o n ∧ b < 4294967295 ∧ o + n < 4294967296 ∧
+        ∀ i, o ≤ i → i < o + n → ¬ Old m A b i := by
+  obtain ⟨m1, hx, hA1, hF1⟩ := arena_alloc_call lc m d args w.ap n A S.env.arena ha hn
+  obtain ⟨E1, S1⟩ := S.env.alloc hA1 hF1.keep hF1.1 (fun _ _ => False)
+  have T := S.next E1 (CtxTo.refl c) S.inv S1 (fun _ _ _ h => h)
+  refine ⟨m1, hx, T, S1.ext, fun b o h => ?_⟩
+  have hf := S.env.fresh E1 h
+  obtain ⟨blk, hb, _, hl, _⟩ := alloc_region hA1 h
+  exact ⟨⟨⟨blk, hb, hl, E1.own b hf.mem, hf.now⟩, fun hJ => (T.st.ro b hJ).2.2.2 hf.mem⟩, hf.small.1, hf.small.2,
+    fun i h1 h2 ⟨⟨blk', hb⟩, hv⟩ => hf.before i h1 h2 blk' hb hv⟩
+
+/-- `tg3__arena_alloc(ctx->arena, n)`: no error is recorded here. -/
 theorem raw_alloc {n d : Nat} {args : List Expr} (S : w.St m A c) (hn : n < 18446744073709551616)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.ap 0, .int IntTy.u64 n]) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 70 args) .normal ⟨lc.upd d (resVal (A.alloc n).1), m', false⟩ ∧
       w.To m A c m' (A.alloc n).2 c Nil ∧
       ∀ b o, (A.alloc n).1 = some (b, o) → w.Out m' (A.alloc n).2 b o n ∧ b < 4294967295 ∧ o + n < 4294967296 ∧
         ∀ i, o ≤ i → i < o + n → ¬ Old m A b i := by
-  obtain ⟨m1, hx, hA1, hF1⟩ := arena_alloc_call lc m d args w.ap n A S.env.arena ha hn
-  obtain ⟨E1, S1⟩ := S.env.alloc hA1 hF1.keep hF1.1 (fun _ _ => False)
-  have T := S.next E1 (CtxTo.refl c) S.inv S1 (fun _ _ _ h => h)
-  refine ⟨m1, hx, T, fun b o h => ?_⟩
-  have hf := S.env.fresh E1 h
-  obtain ⟨blk, hb, _, hl, _⟩ := alloc_region hA1 h
-  exact ⟨⟨⟨blk, hb, hl, E1.own b hf.mem, hf.now⟩, fun hJ => (T.st.ro b hJ).2.2.2 hf.mem⟩, hf.small.1, hf.small.2,
-    fun i h1 h2 ⟨⟨blk', hb⟩, hv⟩ => hf.before i h1 h2 blk' hb hv⟩
+  obtain ⟨m1, h1, h2, _, h3⟩ := raw_allocX S hn ha
+  exact ⟨m1, h1, h2, h3⟩
+
+/-- A part that either ends normally with `Mid` or finishes the function. -/
+theorem Goal.either {Post : Outcome → State → Prop} (Mid : Locals → Mem → Prop) {lc : Locals} {a rest : Stmt}
+    (h1 : Wp (fun o s => (o = .normal ∧ s.ro = false ∧ Mid s.locals s.mem) ∨ ((∃ r, o = .ret r) ∧ Post o s)) lc m a)
+    (h2 : ∀ lc' m', Mid lc' m' → Wp Post lc' m' rest) : Wp Post lc m (.seq a rest) := by
+  obtain ⟨o, ⟨lc', m', ro⟩, hx, ⟨rfl, hro, h⟩ | ⟨⟨r, rfl⟩, h⟩⟩ := h1
+  · obtain rfl : ro = false := hro
+    exact Goal.seq hx (h2 _ _ h)
+  · exact ⟨_, _, ExS.seq_ret hx, h⟩
 
 /-! ### Data URIs -/
 
@@ -223,7 +244,7 @@ theorem decode_call {d sb vb : Nat} {args : List Expr} {s : Bytes} {sblk vblk : 
   obtain ⟨v1, _, v3, v4⟩ := S.ro vb hvJ
   obtain ⟨l1, _, l3, l4⟩ := S.ro 4096 S.litJ
   have own : ∀ {x}, ¬ Own w.ap w.cb x → x ≠ w.ap ∧ x ≠ allocMetaBlockId ∧ x ≠ w.cb :=
-    fun h => ⟨fun e => h (Or.inl e), fun e => h (Or.inr (Or.inl e)), fun e => h (Or.inr (Or.inr e))⟩
+    fun h => ⟨fun e => h (Or.inl e), fun e => h (Or.inr (Or.inl e)), fun e => h (Or.inr (Or.inr (Or.inl e)))⟩
   have hs := own s3; have hv := own v3; have hL := own l3
   have hd0 : List.take s.length (List.drop 0 sblk) = s := by simpa using hst
   obtain ⟨lc', m', hx, hA', hK, hFr, hOb, hMb, hData⟩ := decode_data_uri_arena
@@ -248,9 +269,14 @@ theorem decode_call {d sb vb : Nat} {args : List Expr} {s : Bytes} {sblk vblk : 
   have T := To.grow S hA' hK hsub.1 hsub.2 hOb hct.1 (fun ho => hct.2.1.2 (S.inv (hct.2.2.1 ho)))
     (fun x blk hm hx ho => by
       rw [← hR]
-      rcases ho with ho | rfl
+      rcases ho with ho | rfl | rfl
       · exact dec_foreign S.env.arena hm hx (own ho).1 (own ho).2.1
-      · exact dec_foreign S.env.arena hm hx S.env.cbAp S.env.cbMeta)
+      · exact dec_foreign S.env.arena hm hx S.env.cbAp S.env.cbMeta
+      · exact dec_foreign S.env.arena hm hx S.env.apExt (by decide))
+    (by
+      obtain ⟨xb, hxb⟩ := S.env.extMem
+      refine hFr _ S.env.apExt (by decide) ?_ S.env.cbExt fun e => v3 (Or.inr (Or.inr (Or.inr e.symm)))
+      rw [← hR]; exact dec_foreign S.env.arena hxb S.env.extIds S.env.apExt (by decide))
     (fun x ho hx => by
       by_cases e : x = vb
       · rw [e]; exact hMb'
@@ -333,32 +359,32 @@ theorem probe_call {d sb rb ro : Nat} {args : List Expr} {s : Bytes} {sblk : Blo
 def CntC (q qo : Nat) (x : UInt64) (m : Mem) : Prop := U64 q (qo + 8) x m
 
 /-- A parser of the payload: returns 0 only after an error. -/
-def PayOk (w : World) (m : Mem) (A : Arena) (c : Block) (lc : Locals) (q qo : Nat) (st : Stmt) (spec : Option UInt64) : Prop :=
+def PayOk (w : World) (m : Mem) (A : Arena) (c : Block) (lc : Locals) (q qo : Nat) (st : Stmt) (P : UInt64 → Prop) : Prop :=
   ∃ b m' A' c' x, ExS Gen.prog ⟨lc, m, false⟩ st .normal ⟨lc.upd 4 (boolVal b), m', false⟩ ∧
     w.To m A c m' A' c' (Reg q (qo + 24) 16) ∧ Holds w.ap w.cb m' A' (Rest m A q (qo + 24) 16) (CntC q (qo + 24) x) ∧
-    (¬ hasErr c' → b = true ∧ spec = some x)
+    (¬ hasErr c' → b = true ∧ P x)
 
-def PayR (w : World) (m : Mem) (A : Arena) (c : Block) (q qo : Nat) (spec : Option UInt64) (o : Outcome) (s : State) : Prop :=
+def PayR (w : World) (m : Mem) (A : Arena) (c : Block) (q qo : Nat) (P : UInt64 → Prop) (o : Outcome) (s : State) : Prop :=
   ∃ b A' c' x, o = .ret (some (boolVal b)) ∧
     w.To m A c s.mem A' c' (Reg q (qo + 24) 16) ∧ Holds w.ap w.cb s.mem A' (Rest m A q (qo + 24) 16) (CntC q (qo + 24) x) ∧
-    (¬ hasErr c' → b = true ∧ spec = some x)
+    (¬ hasErr c' → b = true ∧ P x)
 
-theorem PayOk.of {f : Nat} {fn : Func} {args : List Expr} {vs : List Val} {spec : Option UInt64} (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs)
+theorem PayOk.of {f : Nat} {fn : Func} {args : List Expr} {vs : List Val} {P : UInt64 → Prop} (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs)
     (hf : Gen.prog f = some fn) (hl : fn.params.length = vs.length)
-    (h : Wp (w.PayR m A c q qo spec) (frameLocals fn.params vs) m fn.body) : w.PayOk m A c lc q qo (.call (some 4) f args) spec := by
+    (h : Wp (w.PayR m A c q qo P) (frameLocals fn.params vs) m fn.body) : w.PayOk m A c lc q qo (.call (some 4) f args) P := by
   obtain ⟨o, s', hx, b, A', c', x, rfl, h⟩ := h
   exact ⟨b, s'.mem, A', c', x, ExS.call_dst ha hf hl hx, h⟩
 
-theorem pay_fail {spec : Option UInt64} (O : w.Out m A q qo 128) (hz : U64 q (qo + 32) 0 m) (T : w.To m A c m' A' c' Nil)
-    (he : hasErr c') : Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo spec o s) lc m' (.ret (some (.const (.int IntTy.i32 0)))) :=
+theorem pay_fail {P : UInt64 → Prop} (O : w.Out m A q qo 128) (hz : U64 q (qo + 32) 0 m) (T : w.To m A c m' A' c' Nil)
+    (he : hasErr c') : Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo P o s) lc m' (.ret (some (.const (.int IntTy.i32 0)))) :=
   ⟨_, _, ExS.ret (EvE.const _), ⟨_, rfl⟩, false, A', c', 0, rfl, T.any,
     (O.sub (qo' := qo + 24) (n' := 16) (by omega) (by omega)).holds T (T.at O hz (by omega) (by simp) fun _ _ _ h => h) (by omega) (by simp),
     fun h => absurd he h⟩
 
-theorem pay_store {spec : Option UInt64} {j : Nat} {pE nE : Expr} {p : Val} {x : UInt64} (O : w.Out m A q qo 128) (T : w.To m A c m' A' c' Nil)
+theorem pay_store {P : UInt64 → Prop} {j : Nat} {pE nE : Expr} {p : Val} {x : UInt64} (O : w.Out m A q qo 128) (T : w.To m A c m' A' c' Nil)
     (hj : lc j = some (.ptr q qo)) (hp : EvE Gen.prog ⟨lc, m', false⟩ pE p)
-    (hn : ∀ m1, w.St m1 A' c' → EvE Gen.prog ⟨lc, m1, false⟩ nE (.int IntTy.u64 x.toNat)) (hs : ¬ hasErr c' → spec = some x) :
-    Wp (w.PayR m A c q qo spec) lc m' (.seq (.store .ptr (.field (.field (.var j) 24) 0) pE)
+    (hn : ∀ m1, w.St m1 A' c' → EvE Gen.prog ⟨lc, m1, false⟩ nE (.int IntTy.u64 x.toNat)) (hs : ¬ hasErr c' → P x) :
+    Wp (w.PayR m A c q qo P) lc m' (.seq (.store .ptr (.field (.field (.var j) 24) 0) pE)
       (.seq (.store (.int IntTy.u64) (.field (.field (.var j) 24) 8) nE) (.ret (some (.const (.int IntTy.i32 1)))))) := by
   have O' := O.next T
   have ef : ∀ {m A} k, k ≤ 16 → w.Out m A q qo 128 → EvE Gen.prog ⟨lc, m, false⟩ (.field (.field (.var j) 24) k) (.ptr q (qo + 24 + k)) :=
@@ -373,9 +399,16 @@ theorem pay_store {spec : Option UInt64} {j : Nat} {pE nE : Expr} {p : Val} {x :
   exact Goal.seq y1 (Goal.seq y2 ⟨_, _, ExS.ret (EvE.const _), true, A', c', x, rfl, TT,
     (O.sub (qo' := qo + 24) (n' := 16) (by omega) (by omega)).holds TT a2 (by omega) (by simp), fun he => ⟨rfl, hs he⟩⟩)
 
+/-- `opts.base_dir` with its length: null or a readable string. -/
+def BaseOk (w : World) : Prop := ∃ bv bl, Fld w.c0 248 (ptrPack bv) ∧ Fld32 w.c0 256 bl ∧ (bv = .null ∨
+    ∃ b o blk, bv = .ptr b o ∧ w.J b ∧ b < 4294967295 ∧ o < 4294967296 ∧ w.mj b = some blk ∧ o + bl ≤ blk.length)
+
 /-- The options and the container as seen by the buffer parser. -/
 structure BinOk (w : World) (bin : Bin) : Prop where
-  noFile : Fld w.c0 88 0
+  base : w.BaseOk
+  read : ∃ v, Fld w.c0 88 v
+  free : ∃ v, Fld w.c0 96 v
+  maxSize : ∃ v, Fld w.c0 240 v
   zeroCopy : ∃ v, Fld32 w.c0 224 v
   isBin : ∃ v, Fld32 w.c0 280 v ∧ (v ≠ 0 ↔ bin ≠ none)
   chunk : ∀ n, bin = some (some n) → ∃ b blk, w.J b ∧ b < 4294967295 ∧ w.mj b = some blk ∧
@@ -399,7 +432,7 @@ theorem truthy_ptr (b o : Nat) : truthy (.ptr b o) = .ok true := rfl
 theorem bin_ok {chunk : Option Nat} (hb : w.BinOk (some chunk)) {args : List Expr} {bl : UInt64} (S : w.St m A c) (O : w.Out m A q qo 128)
     (hz : U64 q (qo + 32) 0 m) (hbl : U64 q (qo + 16) bl m)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr q qo]) :
-    w.PayOk m A c lc q qo (.call (some 4) 163 args) (binSpec chunk bl) := by
+    w.PayOk m A c lc q qo (.call (some 4) 163 args) (binSpec chunk bl = some ·) := by
   refine PayOk.of (fn := Gen.tg3__parse_buffer_bin) ha rfl rfl ?_
   have hlt : bl.toNat < 18446744073709551616 := bl.toNat_lt
   obtain ⟨blk, hO⟩ := O.ex
@@ -411,7 +444,7 @@ theorem bin_ok {chunk : Option Nat} (hb : w.BinOk (some chunk)) {args : List Exp
   have b1 : l0 1 = some (.ptr q qo) := by rw [← hl0]; rfl
   have b2 : l0 2 = some (.int IntTy.u64 bl.toNat) := by rw [← hl0]; rfl
   have fail : ∀ {l' : Locals} {m' A' c'}, l' 0 = some (.ptr w.cb 0) → w.To m A c m' A' c' Nil → ∀ {code msg}, code < 2147483648 →
-      Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (binSpec chunk bl) o s) l' m'
+      Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (binSpec chunk bl = some ·) o s) l' m'
         (.seq (bufErr code msg) (.ret (some (.const (.int IntTy.i32 0))))) := fun h0 T _ _ hc => by
     obtain ⟨m2, c2, hx, T2, he⟩ := bufErr_step T.st h0 hc
     exact Goal.seq hx (pay_fail O hz (T.trans T2 fun _ _ _ _ h => h) he)
@@ -431,7 +464,7 @@ theorem bin_ok {chunk : Option Nat} (hb : w.BinOk (some chunk)) {args : List Exp
     have hspec : binSpec (some n) bl = some bl := by simp [binSpec]; omega
     obtain ⟨zv, hzv⟩ := hb.zeroCopy
     refine Goal.guard (opt_ev (a := 16) (b := 208) S b0 hzv (by omega)) (truthy_i32 _) (fun _ => ?_) fun _ => ?_
-    · obtain ⟨o, s', hx, h⟩ := pay_store (spec := binSpec (some n) bl) O (S.refl _) b1 (e1 b0 S) (fun _ _ => EvE.var b2) fun _ => hspec
+    · obtain ⟨o, s', hx, h⟩ := pay_store (P := (binSpec (some n) bl = some ·)) O (S.refl _) b1 (e1 b0 S) (fun _ _ => EvE.var b2) fun _ => hspec
       obtain ⟨_, _, _, _, rfl, _⟩ := id h
       exact ⟨_, _, hx, ⟨_, rfl⟩, h⟩
     have e3 : EvE Gen.prog ⟨l0, m, false⟩ (.un .lnot IntTy.i32 (.call 162 [(.var 2)])) (boolVal false) :=
@@ -480,7 +513,7 @@ theorem data_uri_ok {args : List Expr} {op : Val} {ov : Value} {s : Bytes} {bl :
     (hv : w.JV op (some ov)) (hg : get? ov (str "uri") = some (.string s)) (hs : s ≠ []) (hsx : StrC q (qo + 40) s m)
     (hz : U64 q (qo + 32) 0 m) (hbl : U64 q (qo + 16) bl m)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, op, .ptr q qo]) :
-    w.PayOk m A c lc q qo (.call (some 4) 164 args) (uriSpec s bl) := by
+    w.PayOk m A c lc q qo (.call (some 4) 164 args) (uriSpec s bl = some ·) := by
   refine PayOk.of (fn := Gen.tg3__parse_buffer_data_uri) ha rfl rfl ?_
   have hlt : bl.toNat < 18446744073709551616 := bl.toNat_lt
   have hslen : s.length < 4294967295 := by
@@ -538,7 +571,7 @@ theorem data_uri_ok {args : List Expr} {op : Val} {ov : Value} {s : Bytes} {bl :
   -- no bytes are declared: look again whether there is a payload
   have finish : ∀ {l' : Locals} {m3 A3 c3}, l' 0 = some (.ptr w.cb 0) → l' 2 = some (.ptr q qo) → l' 4 = some .null →
       w.To m2 A2 c2 m3 A3 c2 Nil → c3 = c2 → dataUriCount s = none →
-      Wp (w.PayR m A c q qo (uriSpec s bl)) l' m3 (.seq (.store .ptr (.field (.field (.var 2) 24) 0) (.var 4))
+      Wp (w.PayR m A c q qo (uriSpec s bl = some ·)) l' m3 (.seq (.store .ptr (.field (.field (.var 2) 24) 0) (.var 4))
         (.seq (.store (.int IntTy.u64) (.field (.field (.var 2) 24) 8) (.load (.int IntTy.u64) (.field (.var 0) 296))) (.ret (some (.const (.int IntTy.i32 1)))))) :=
     fun h0 h2 h4 T _ hc => pay_store (x := 0) O (T12.trans T fun _ _ _ _ h => h) h2 (EvE.var h4) (fun m1 S => en h0 _ _ S) fun _ => hspec hc
   obtain ⟨r5, m3, A3, c3, x3, T3, hr⟩ := alloc_call (d := 5) (path := .null) (n := 80) (lc := l0.upd 4 .null)
@@ -547,13 +580,13 @@ theorem data_uri_ok {args : List Expr} {op : Val} {ov : Value} {s : Bytes} {bl :
   have T13 := T12.trans T3 fun _ _ _ _ h => h
   have hneg : EvE Gen.prog ⟨l0.upd 4 .null, m2, false⟩ (.un .lnot IntTy.i32 (.var 4)) (boolVal true) := evLnotNull (EvE.var (i := 4) rfl)
   -- the nested block either returns 0 after an error or falls through
-  have branch : ∀ {o s'} {rest : Stmt}, ExS Gen.prog ⟨(l0.upd 4 .null).upd 5 (resVal r5), m3, false⟩ rest o s' → o ≠ .normal → w.PayR m A c q qo (uriSpec s bl) o s' →
-      ∀ rest', Wp (w.PayR m A c q qo (uriSpec s bl)) (l0.upd 4 .null) m2 (.seq (.ite (.un .lnot IntTy.i32 (.var 4))
+  have branch : ∀ {o s'} {rest : Stmt}, ExS Gen.prog ⟨(l0.upd 4 .null).upd 5 (resVal r5), m3, false⟩ rest o s' → o ≠ .normal → w.PayR m A c q qo (uriSpec s bl = some ·) o s' →
+      ∀ rest', Wp (w.PayR m A c q qo (uriSpec s bl = some ·)) (l0.upd 4 .null) m2 (.seq (.ite (.un .lnot IntTy.i32 (.var 4))
         (.seq (.call (some 5) 133 [(.var 0), (.const (.int IntTy.u64 80)), (.const .null)]) rest) .skip) rest') := fun hx ho hp rest' => by
     obtain ⟨b, A', c', x, rfl, _⟩ := id hp
     exact ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) hneg rfl (ExS.seq x3 hx)), hp⟩
   rcases hr with ⟨rfl, he, _⟩ | ⟨rb, ro, rfl, rfl, OB, hb32, ho32, hnew⟩
-  · obtain ⟨o, s', hx, ⟨r, rfl⟩, hp⟩ := pay_fail (lc := (l0.upd 4 .null).upd 5 .null) (spec := uriSpec s bl) O hz T13 he
+  · obtain ⟨o, s', hx, ⟨r, rfl⟩, hp⟩ := pay_fail (lc := (l0.upd 4 .null).upd 5 .null) (P := (uriSpec s bl = some ·)) O hz T13 he
     exact branch (ExS.seq_ret (ExS.ite (bc := true) (evLnotNull (EvE.var (i := 5) rfl)) rfl hx)) (by simp) hp _
   obtain ⟨k, m4, x4, T4, hk⟩ := probe_call (d := 6) (lc := (l0.upd 4 .null).upd 5 (.ptr rb ro)) T13.st OB hsJ hsm hsl hst hslen
     (EvArgs.cons (hpay T13.st (j := 3) b3) (EvArgs.cons (elen (l' := (l0.upd 4 .null).upd 5 (.ptr rb ro)) b2 T13) (EvArgs.cons (EvE.var (i := 5) rfl) EvArgs.nil)))
@@ -562,7 +595,7 @@ theorem data_uri_ok {args : List Expr} {op : Val} {ov : Value} {s : Bytes} {bl :
   have g5 : EvE Gen.prog ⟨(l0.upd 4 .null).upd 5 (.ptr rb ro), m3, false⟩ (.un .lnot IntTy.i32 (.var 5)) (boolVal false) :=
     evLnotPtr (EvE.var (i := 5) (v := .ptr rb ro) rfl)
   have through : ∀ {cnd a}, EvE Gen.prog ⟨((l0.upd 4 .null).upd 5 (.ptr rb ro)).upd 6 (.int IntTy.i32 k), m4, false⟩ cnd (boolVal false) →
-      dataUriCount s = none → Wp (w.PayR m A c q qo (uriSpec s bl)) (l0.upd 4 .null) m2 (.seq (.ite (.un .lnot IntTy.i32 (.var 4))
+      dataUriCount s = none → Wp (w.PayR m A c q qo (uriSpec s bl = some ·)) (l0.upd 4 .null) m2 (.seq (.ite (.un .lnot IntTy.i32 (.var 4))
         (.seq (.call (some 5) 133 [(.var 0), (.const (.int IntTy.u64 80)), (.const .null)])
           (.seq (.ite (.un .lnot IntTy.i32 (.var 5)) (.ret (some (.const (.int IntTy.i32 0)))) .skip)
             (.seq (.call (some 6) 39 [(.load .ptr (.field (.field (.field (.var 3) 8) 0) 0)), (.load (.int IntTy.u32) (.field (.field (.var 2) 40) 8)), (.var 5)])
@@ -585,7 +618,7 @@ theorem data_uri_ok {args : List Expr} {op : Val} {ov : Value} {s : Bytes} {bl :
         (args := [(.var 0), (.const .null)]) rfl (EvArgs.cons (EvE.var (i := 0) b0) (EvArgs.cons (EvE.const _) EvArgs.nil)) T14.st.env.ctx T14.st.env.ctxLen T14.st.inv T14.st.env.ctxErr
       obtain ⟨E5, S5⟩ := T14.st.env.setCtx hct (fun _ _ => False)
       have T5 := T14.trans (T14.st.next E5 hct (fun _ => he5) S5 fun _ _ _ h => h) fun _ _ _ _ h => h
-      obtain ⟨o, s', hx, ⟨r, rfl⟩, hp⟩ := pay_fail (lc := ((l0.upd 4 .null).upd 5 (.ptr rb ro)).upd 6 (.int IntTy.i32 1)) (spec := uriSpec s bl) O hz T5 he5
+      obtain ⟨o, s', hx, ⟨r, rfl⟩, hp⟩ := pay_fail (lc := ((l0.upd 4 .null).upd 5 (.ptr rb ro)).upd 6 (.int IntTy.i32 1)) (P := (uriSpec s bl = some ·)) O hz T5 he5
       exact branch (ExS.seq (ExS.ite (bc := false) g5 rfl ExS.skip) (ExS.seq x4 (ExS.ite (bc := true) e7 (by simp [h, truthy_boolVal]) (ExS.seq x5 hx)))) (by simp) hp _
     · exact through (by rw [decide_eq_false h] at e7; exact e7) (hc (by omega))
 

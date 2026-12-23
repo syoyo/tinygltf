@@ -536,6 +536,143 @@ static int check_parse_file_callback(void) {
   return 1;
 }
 
+/* A file system with two files: anything ending in ".gltf" or ".glb" is
+ * `main_data`, everything else is `ext_data`. Every read is a fresh block, so
+ * that a use after free_file shows up under a sanitizer. */
+typedef struct fake_fs {
+  const void *main_data;
+  size_t main_size;
+  const void *ext_data; /* NULL: succeed without data */
+  size_t ext_size;
+  int reads;
+  int open;
+  int bad_free;
+  char last_path[8192];
+} fake_fs;
+
+static int32_t fake_read(uint8_t **out_data, uint64_t *out_size, const char *path,
+                         uint32_t path_len, void *user_data) {
+  fake_fs *fs = (fake_fs *)user_data;
+  int is_main = strstr(path, ".gltf") != NULL || strstr(path, ".glb") != NULL;
+  const void *src = is_main ? fs->main_data : fs->ext_data;
+  size_t size = is_main ? fs->main_size : fs->ext_size;
+  uint8_t *copy = NULL;
+  if (path[path_len] != '\0') return 0;
+  fs->reads++;
+  if (path_len < sizeof(fs->last_path)) memcpy(fs->last_path, path, (size_t)path_len + 1);
+  if (src) {
+    copy = (uint8_t *)malloc(size ? size : 1);
+    if (!copy) return 0;
+    memcpy(copy, src, size);
+    fs->open++;
+  }
+  *out_data = copy;
+  *out_size = size;
+  return 1;
+}
+
+static void fake_free(uint8_t *data, uint64_t size, void *user_data) {
+  fake_fs *fs = (fake_fs *)user_data;
+  if (!data || (size != fs->main_size && size != fs->ext_size)) fs->bad_free = 1;
+  else fs->open--;
+  free(data);
+}
+
+static tg3_stream_action abort_on_node(const tg3_node *n, int32_t idx, void *ud) {
+  (void)n;
+  (void)idx;
+  ++*(int *)ud;
+  return TG3_STREAM_ABORT;
+}
+
+static int check_external_files(void) {
+  static const char doc[] =
+      "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"b.bin\",\"byteLength\":4}],"
+      "\"nodes\":[{},{}]}";
+  static char name[6100];
+  static char long_doc[5200];
+  static const char glb_json[] = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4}]}  ";
+  uint8_t glb[128];
+  uint32_t jl = (uint32_t)(sizeof(glb_json) - 1) & ~3u;
+  uint32_t word;
+  int i;
+  for (i = 0; i < 7; ++i) {
+    fake_fs fs;
+    tg3_parse_options opts;
+    tg3_stream_callbacks stream;
+    tg3_model model;
+    tg3_error_stack errors;
+    tg3_error_code err;
+    int nodes_seen = 0;
+    int ok = 0;
+    memset(&fs, 0, sizeof(fs));
+    memset(&stream, 0, sizeof(stream));
+    fs.main_data = doc;
+    fs.main_size = sizeof(doc) - 1;
+    fs.ext_data = "abcd";
+    fs.ext_size = 4;
+    tg3_parse_options_init(&opts);
+    opts.fs.read_file = fake_read;
+    opts.fs.free_file = fake_free;
+    opts.fs.user_data = &fs;
+    strcpy(name, "d/m.gltf");
+    if (i == 1) strcpy(name, "/m.gltf"); /* the root directory */
+    if (i == 2) { /* a directory longer than any path buffer */
+      memset(name, 'a', 6000);
+      strcpy(name + 6000, "/m.gltf");
+    }
+    if (i == 3) { /* a uri that does not fit a path */
+      strcpy(long_doc, "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4,\"uri\":\"");
+      memset(long_doc + strlen(long_doc), 'u', 4500);
+      strcat(long_doc, "\"}]}");
+      fs.main_data = long_doc;
+      fs.main_size = strlen(long_doc);
+    }
+    if (i == 4) { /* the file is freed, so its bytes must not be borrowed */
+      strcpy(name, "m.glb");
+      memcpy(glb, "glTF", 4);
+      word = 2; memcpy(glb + 4, &word, 4);
+      word = 12 + 8 + jl + 8 + 4; memcpy(glb + 8, &word, 4);
+      memcpy(glb + 12, &jl, 4);
+      word = 0x4E4F534Au; memcpy(glb + 16, &word, 4);
+      memcpy(glb + 20, glb_json, jl);
+      word = 4; memcpy(glb + 20 + jl, &word, 4);
+      word = 0x004E4942u; memcpy(glb + 24 + jl, &word, 4);
+      memcpy(glb + 28 + jl, "wxyz", 4);
+      fs.main_data = glb;
+      fs.main_size = 32 + jl;
+      opts.borrow_input_buffers = 1;
+    }
+    if (i == 5) fs.ext_data = NULL; /* success, but no data */
+    if (i == 6) {
+      stream.on_node = abort_on_node;
+      stream.user_data = &nodes_seen;
+      opts.stream = &stream;
+    }
+    tg3_error_stack_init(&errors);
+    err = tg3_parse_file(&model, &errors, name, (uint32_t)strlen(name), &opts);
+    switch (i) {
+      case 0: ok = err == TG3_OK && !strcmp(fs.last_path, "d/b.bin") && model.buffers[0].data.count == 4 &&
+                   !memcmp(model.buffers[0].data.data, "abcd", 4); break;
+      case 1: ok = err == TG3_OK && !strcmp(fs.last_path, "/b.bin"); break;
+      case 2:
+      case 3: ok = err != TG3_OK && tg3_errors_has_error(&errors) && fs.reads == 1; break;
+      case 4: ok = err == TG3_OK && !memcmp(model.buffers[0].data.data, "wxyz", 4); break;
+      case 5: ok = err != TG3_OK && tg3_errors_has_error(&errors) && fs.reads == 2; break;
+      default: ok = err == TG3_ERR_STREAM_ABORTED && nodes_seen == 1; break;
+    }
+    ok = ok && fs.open == 0 && !fs.bad_free;
+    tg3_model_free(&model);
+    tg3_error_stack_free(&errors);
+    if (!ok) {
+      fprintf(stderr, "external files, case %d: err=%d reads=%d open=%d bad_free=%d path=%.60s\n", i, (int)err,
+              fs.reads, fs.open, fs.bad_free, fs.last_path);
+      return 0;
+    }
+  }
+  return 1;
+}
+
 typedef struct chunk_capture {
   int calls;
   uint64_t size;
@@ -2474,6 +2611,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_sparse_accessor_range_rejected()) {
+    return 1;
+  }
+  if (!check_external_files()) {
     return 1;
   }
   if (!check_skip_extras_values_opt_in()) {

@@ -134,9 +134,26 @@ def dataUriCount (uri : Bytes) : Option Nat :=
     if payload = [] then none else some (B64.decode (B64.trimPad payload)).length
   | _ => none
 
-/-- `idx` is the position in the `buffers` array. Files outside the document
-    need file system callbacks and are not covered. -/
-def buffer (bin : Bin) (idx : Nat) (o : Value) : Option Buffer := do
+def isSep (c : UInt8) : Prop := c = 47 ∨ c = 92
+instance (c : UInt8) : Decidable (isSep c) := by unfold isSep; infer_instance
+
+/-- URIs of files that may be read: not empty, no NUL, not absolute (`/x`,
+    `\\x`, `C:x`), and no segment `..` between separators `/` and `\\`. -/
+def uriSafe (u : Bytes) : Prop :=
+  u ≠ [] ∧ (∀ i, i < u.length → u.getD i 0 ≠ 0) ∧ ¬ isSep (u.getD 0 0) ∧
+  ¬ (2 ≤ u.length ∧ u.getD 1 0 = 58 ∧
+      ((65 ≤ (u.getD 0 0).toNat ∧ (u.getD 0 0).toNat ≤ 90) ∨ (97 ≤ (u.getD 0 0).toNat ∧ (u.getD 0 0).toNat ≤ 122))) ∧
+  ∀ i, i < u.length - 1 → ¬ (u.getD i 0 = 46 ∧ u.getD (i + 1) 0 = 46 ∧
+    (i = 0 ∨ isSep (u.getD (i - 1) 0)) ∧ (i + 2 = u.length ∨ isSep (u.getD (i + 2) 0)))
+instance (u : Bytes) : Decidable (uriSafe u) := by unfold uriSafe; infer_instance
+
+/-- The files outside the document: size of the file that was read for each
+    entry of `buffers`, `none` if there is no such file. -/
+abbrev Files := Nat → Option Nat
+
+/-- `idx` is the position in the `buffers` array, `file` the size of the file
+    for this buffer. As in the C code, the size need not match `byteLength`. -/
+def buffer (bin : Bin) (file : Option Nat) (idx : Nat) (o : Value) : Option Buffer := do
   let _ ← string o "name"
   let uri ← string o "uri"
   let byteLength ← uint64 o "byteLength" true
@@ -151,6 +168,10 @@ def buffer (bin : Bin) (idx : Nat) (o : Value) : Option Buffer := do
     match dataUriCount uri with
     | some n => return { byteLength, dataCount := n.toUInt64 }
     | none => if 0 < byteLength.toNat then none else return { byteLength }
+  else if uriSafe uri then
+    match file with
+    | some n => return { byteLength, dataCount := n.toUInt64 }
+    | none => none
   else none
 
 def bufferView (o : Value) : Option BufferView := do
@@ -338,7 +359,7 @@ def section' {α : Type} (f : Value → Option α) : Value → String → Option
 
 /-- The model of a document. `requireAsset` is the parse option
     `TG3_REQUIRE_VERSION`. -/
-def fromJson (bin : Bin) (requireAsset : Bool) (doc : Value) : Option Model := do
+def fromJson (bin : Bin) (files : Files) (requireAsset : Bool) (doc : Value) : Option Model := do
   let version ← match obj? doc "asset" with
     | some a => asset a
     | none => if requireAsset then none else some []
@@ -350,7 +371,7 @@ def fromJson (bin : Bin) (requireAsset : Bool) (doc : Value) : Option Model := d
            extensionsRequired := strings doc "extensionsRequired"
            thumbnails := ← ints doc "thumbnails"
            defaultScene := ← int doc "scene" (-1)
-           buffers := ← sectionIdx (buffer bin) doc "buffers"
+           buffers := ← sectionIdx (fun i => buffer bin (files i) i) doc "buffers"
            bufferViews := ← section' bufferView doc "bufferViews"
            accessors := ← section' accessor doc "accessors"
            meshes := ← section' mesh doc "meshes"

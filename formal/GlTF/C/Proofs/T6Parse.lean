@@ -36,33 +36,49 @@ theorem OptArg.move {opv : Val} {P : POpts} (h : OptArg m S opv P) (k : ∀ ob o
   · exact Or.inl h
   · exact Or.inr ⟨ob, oo, bs, rfl, h1, h2.same (k ob oo rfl), h3, h4⟩
 
+theorem RoArg.keep {v : Val} {y : Nat} (h : RoArg m S v n) (k : ∀ x, x ≠ y → m' x = m x) (hy : y ∈ S ∨ ∀ b o, v = .ptr b o → b ≠ y := by simp) : RoArg m' S v n := by
+  rcases h with h | ⟨b, o, blk, rfl, h1, h2, h3, h4⟩
+  · exact Or.inl h
+  · refine Or.inr ⟨b, o, blk, rfl, h1, h2, (k b ?_).trans h3, h4⟩
+    rcases hy with hy | hy
+    · exact fun e => h1 (e ▸ hy)
+    · exact hy b o rfl
+
 /-- The set-up survives the initialization of the model. -/
-theorem Env6.initModel {cb db wb ib : Nat} {inp : Bytes} {opv : Val} {P : POpts} (E : Env6 m cb db wb q qo ib inp opv P)
-    (w : Wr q qo 536 m m') : Env6 m' cb db wb q qo ib inp opv P := by
+theorem Env6.initModel {cb db wb ib : Nat} {inp : Bytes} {opv bv : Val} {bl : Nat} {P : POpts} (E : Env6 m cb db wb q qo ib inp opv P bv bl)
+    (w : Wr q qo 536 m m') : Env6 m' cb db wb q qo ib inp opv P bv bl := by
   have hnd := E.nodup
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd
-  obtain ⟨⟨n1, n2, n3, n4, n5, n6⟩, ⟨n7, n8, n9, n10, n11⟩, ⟨n12, n13, n14, n15⟩, ⟨n16, n17, n18⟩, ⟨n19, n20⟩, n21⟩ := hnd
+  obtain ⟨⟨n1, n2, n3, n4, n5, n6, v1⟩, ⟨n7, n8, n9, n10, n11, v2⟩, ⟨n12, n13, n14, n15, v3⟩, ⟨n16, n17, n18, v4⟩, ⟨n19, n20, v5⟩, ⟨n21, v6⟩, v7⟩ := hnd
   refine ⟨w.inv n18 E.inv, (w.other _ (Ne.symm n17)).trans E.lit, w.has E.ctx, w.has E.doc, w.has E.work, w.has E.model,
-    (w.other _ (Ne.symm n16)).trans E.input, E.len, ?_, E.budget, E.nodup⟩
+    (w.other _ (Ne.symm n16)).trans E.input, E.len, ?_, E.budget, by rw [w.other _ (Ne.symm v4)]; exact E.ext, E.base.keep w.other, E.baseLen,
+    E.stream.imp id fun ⟨b, o, h, h'⟩ => ⟨b, o, h, h'.keep w.other⟩, E.nodup⟩
   rcases E.opts with h | ⟨ob, oo, bs, rfl, h1, h2, h3, h4⟩
   · exact Or.inl h
   · exact Or.inr ⟨ob, oo, bs, rfl, h1, h2.same (w.other _ fun e => h4 (by simp [e])), h3, h4⟩
 
 /-- The set-up survives a change of the block `y` of the GLB frame. -/
-theorem Env6.frame {cb db wb ib y : Nat} {inp : Bytes} {opv : Val} {P : POpts} (E : Env6 m cb db wb q qo ib inp opv P)
-    (k : ∀ x, x ≠ y → m' x = m x) (hy : ∃ b, m y = some b) (hn : y ∉ [cb, db, wb, q, ib, 4096, allocMetaBlockId])
-    (ho : ∀ ob oo, opv = .ptr ob oo → ob ≠ y) : Env6 m' cb db wb q qo ib inp opv P := by
+theorem Env6.frame {cb db wb ib y : Nat} {inp : Bytes} {opv bv : Val} {bl : Nat} {P : POpts} (E : Env6 m cb db wb q qo ib inp opv P bv bl)
+    (k : ∀ x, x ≠ y → m' x = m x) (hy : ∃ b, m y = some b) (hn : y ∉ [cb, db, wb, q, ib, 4096, allocMetaBlockId, extBlockId])
+    (ho : ∀ ob oo, opv = .ptr ob oo → ob ≠ y) (hbv : ∀ b o, bv = .ptr b o → b ≠ y) (hst : ∀ b o, P.stream = ptrPack (.ptr b o) → o < 4294967296 → b ≠ y) : Env6 m' cb db wb q qo ib inp opv P bv bl := by
   simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hn
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hn
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := hn
   exact ⟨E.inv.other k hy h7, (k _ (Ne.symm h6)).trans E.lit, E.ctx.same (k _ (Ne.symm h1)), E.doc.same (k _ (Ne.symm h2)),
     E.work.same (k _ (Ne.symm h3)), E.model.same (k _ (Ne.symm h4)), (k _ (Ne.symm h5)).trans E.input, E.len,
-    E.opts.move fun ob oo h => k _ (ho ob oo h), E.budget, E.nodup⟩
+    E.opts.move fun ob oo h => k _ (ho ob oo h), E.budget, by rw [k _ (Ne.symm h8)]; exact E.ext, E.base.keep k (Or.inr hbv), E.baseLen,
+    E.stream.imp id fun ⟨b, o, h, h'⟩ => ⟨b, o, h, h'.keep k (Or.inr fun _ _ e => by
+      cases e
+      rcases h' with h' | ⟨_, _, _, e, _, h2, _⟩
+      · cases h'
+      · cases e; exact hst _ _ h h2)⟩, E.nodup⟩
 
 /-- What an entry point leaves behind, with return code `r`: only the scratch
     objects `S` and the output model have changed among the blocks of the
-    caller, the allocator is consistent, and `TG3_OK` (0) implies `Q`. -/
-def CorePost (S : List Nat) (m m' : Mem) (q qo r : Nat) (Q : Prop) : Prop :=
-  r < 4294967296 ∧ AllocInv m' ∧ Fr S q qo m m' ∧ (r = 0 → Q)
+    caller, the allocator is consistent, and `TG3_OK` (0) implies `Q`, also after the
+    blocks of the caller are gone. With a
+    `free_file` callback every file that was opened is closed again. -/
+def CorePost (P : POpts) (S : List Nat) (m m' : Mem) (q qo r : Nat) (Q : Mem → Prop) : Prop :=
+  r < 4294967296 ∧ AllocInv m' ∧ Fr S q qo m m' ∧ (r = 0 → Kept m q Q m') ∧ World.ExtTo (P.free ≠ 0) m m'
 
 theorem valueSlice_all (inp : Bytes) : valueSlice inp 0 (0 + inp.length) = inp := by simp [valueSlice]
 
@@ -97,13 +113,13 @@ theorem json_core_no_data {i : Nat} {vs : List Val} (hl : vs.length = 10) (h3 : 
     ends without undefined behaviour, and `TG3_OK` means that those bytes are
     a document whose model is valid and held by the output struct. -/
 theorem json_core_ok {cb db wb ib jo jl bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts}
-    (E : Env6 m cb db wb q qo ib inp opv P) (hj : jo + jl ≤ inp.length) (herr : errArg ev = true)
+    (E : Env6 m cb db wb q qo ib inp opv P bv bl) (hj : jo + jl ≤ inp.length) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 214 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      CorePost [cb, db, wb, allocMetaBlockId] m m' q qo r (Parsed m' q qo (valueSlice inp jo (jo + jl)) P none) := by
+      CorePost P [cb, db, wb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => Parsed m' q qo (valueSlice inp jo (jo + jl)) P none) := by
   let L := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl, bv, .int IntTy.u32 bl, opv]
   obtain ⟨m1, x1, w1, hM⟩ := model_init_raw (lc := L) (args := [.var 3]) E.model (EvArgs.cons (EvE.var rfl) EvArgs.nil)
-  obtain ⟨r, m2, x2, h1, h2, h3, h4⟩ := text_ok (lc := L) (i := 10) (bin := none) (isb := 0) (bdv := .null) (bsz := 0) (ev := ev) (bv := bv) (bl := bl)
+  obtain ⟨r, m2, x2, h1, h2, h3, h4, h5⟩ := text_ok (lc := L) (i := 10) (bin := none) (isb := 0) (bdv := .null) (bsz := 0) (ev := ev) (bv := bv) (bl := bl)
     (wv := .ptr 4096 6683) (E.initModel w1) hM hj ⟨by omega, by omega, Or.inl ⟨rfl, rfl, rfl⟩⟩ herr
     (args := [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .const (.int IntTy.i32 0), .const .null, .cast IntTy.u64 (.const (.int IntTy.i32 0)), .var 7, .var 8, .var 9, .const (.ptr 4096 6683)])
     (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl) (EvArgs.cons (EvE.var rfl)
@@ -112,7 +128,7 @@ theorem json_core_ok {cb db wb ib jo jl bl i : Nat} {inp : Bytes} {opv ev bv : V
   exact ⟨r, m2, ExS.call_dst (fn := Gen.tg3__parse_json_core) ha rfl rfl
     (ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 3) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x1
       (ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 5) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x2 (ExS.ret (EvE.var (i := 10) rfl)))))),
-    h1, h2, (Fr.wr w1 (by omega) (by omega)).trans h3, h4⟩
+    h1, h2, (Fr.wr w1 (by omega) (by omega)).trans h3, fun h => (h4 h).of w1.live, (World.ExtTo.same (w1.other _ (by have := E.nodup; simp at this; exact Ne.symm this.2.2.2.1.2.2.2))).trans h5⟩
 
 /-! ### `tg3__parse_glb_core` -/
 
@@ -164,10 +180,12 @@ def ParsedGlb (m' : Mem) (q qo : Nat) (inp : Bytes) (P : POpts) : Prop :=
   ∃ f, Glb.parseFrame inp = .ok f ∧ Parsed m' q qo (valueSlice inp f.jsonOff (f.jsonOff + f.jsonLen)) P (Glb.Frame.bin f)
 
 /-- The scratch object for the GLB frame, in a block of its own. -/
-structure FrameArg (m : Mem) (fb cb db wb q ib : Nat) (opv : Val) : Prop where
+structure FrameArg (m : Mem) (fb cb db wb q ib : Nat) (opv bv : Val) (P : POpts) : Prop where
   room : ∃ blk, m fb = some blk ∧ blk.length = 48
-  fresh : fb ∉ [cb, db, wb, q, ib, 4096, allocMetaBlockId]
+  fresh : fb ∉ [cb, db, wb, q, ib, 4096, allocMetaBlockId, extBlockId]
   opts : ∀ ob oo, opv = .ptr ob oo → ob ≠ fb
+  base : ∀ b o, bv = .ptr b o → b ≠ fb
+  stream : ∀ b o, P.stream = ptrPack (.ptr b o) → o < 4294967296 → b ≠ fb
 
 theorem evIndex1 {e k : Expr} {b o n : Nat} {blk : Block} (he : EvE Gen.prog ⟨lc, m, false⟩ e (.ptr b o)) (hk : EvE Gen.prog ⟨lc, m, false⟩ k (.int IntTy.u64 n))
     (hb : m b = some blk) (hl : o + n ≤ blk.length) : EvE Gen.prog ⟨lc, m, false⟩ (.index e k 1) (.ptr b (o + n)) :=
@@ -177,13 +195,13 @@ theorem evIndex1 {e k : Expr} {b o n : Nat} {blk : Block} (he : EvE Gen.prog ⟨
     behaviour, and `TG3_OK` means that the container is well formed and its
     JSON chunk is a document whose model is valid and held by the output. -/
 theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts}
-    (E : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv) (herr : errArg ev = true)
+    (E : Env6 m cb db wb q qo ib inp opv P bv bl) (F : FrameArg m fb cb db wb q ib opv bv P) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 215 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      CorePost [cb, db, wb, fb, allocMetaBlockId] m m' q qo r (ParsedGlb m' q qo inp P) := by
-  obtain ⟨⟨fblk, hfb, hfl⟩, hfn, hfo⟩ := F
+      CorePost P [cb, db, wb, fb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedGlb m' q qo inp P) := by
+  obtain ⟨⟨fblk, hfb, hfl⟩, hfn, hfo, hfb', hfs'⟩ := F
   have hil := E.len
-  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost [cb, db, wb, fb, allocMetaBlockId] m s.mem q qo r (ParsedGlb s.mem q qo inp P))
+  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost P [cb, db, wb, fb, allocMetaBlockId, extBlockId] m s.mem q qo r (fun m' => ParsedGlb m' q qo inp P))
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv])
       m Gen.tg3__parse_glb_core.body by
     obtain ⟨o, s', hx, r, rfl, h⟩ := X
@@ -199,16 +217,17 @@ theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} 
   have E1 := E.initModel w1
   have hfn' := hfn
   simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hfn'
-  obtain ⟨p1, p2, p3, p4, p5, p6, p7⟩ := hfn'
+  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8⟩ := hfn'
   have hfb1 : m1 fb = some fblk := (w1.other _ p4).trans hfb
   -- the container
   obtain ⟨s2, x2, hE, hok⟩ := frame_parse_correct m1 ib fb inp fblk E1.input hfb1 hfl (Ne.symm p5) (by omega)
-  have E2 : Env6 s2.mem cb db wb q qo ib inp opv P := E1.frame hE.other ⟨_, hfb1⟩ hfn hfo
+  have E2 : Env6 s2.mem cb db wb q qo ib inp opv P bv bl := E1.frame hE.other ⟨_, hfb1⟩ hfn hfo hfb' hfs'
+  have Xf : World.ExtTo (P.free ≠ 0) m s2.mem := .same ((hE.other _ (Ne.symm p8)).trans (w1.other _ (by have := E.nodup; simp at this; exact Ne.symm this.2.2.2.1.2.2.2)))
   have hqm : ∀ {x}, x = q → s2.mem x = m1 x := fun h => hE.other _ (by rw [h]; exact Ne.symm p4)
-  have Ff : Fr [cb, db, wb, fb, allocMetaBlockId] q qo m s2.mem :=
+  have Ff : Fr [cb, db, wb, fb, allocMetaBlockId, extBlockId] q qo m s2.mem :=
     (Fr.wr w1 (by omega) (by omega)).trans (Fr.of (fun x b hx h => (hE.other x (by simp at h; exact h.2.2.2.1)).trans hx) E1.model
       (by have := E.nodup; simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at this ⊢
-          exact ⟨Ne.symm this.1.2.2.1, Ne.symm this.2.1.2.1, Ne.symm this.2.2.1.1, Ne.symm p4, this.2.2.2.1.2.2⟩))
+          exact ⟨Ne.symm this.1.2.2.1, Ne.symm this.2.1.2.1, Ne.symm this.2.2.1.1, Ne.symm p4, this.2.2.2.1.2.2.1, this.2.2.2.1.2.2.2⟩))
   refine World.Goal.seq (ExS.call_dst (d := 13) (f := 2) (fn := Gen.tg3__glb_frame_parse) (args := [.var 6, .var 7, .var 3])
     (EvArgs.cons (EvE.var (i := 6) rfl) (EvArgs.cons (EvE.var (i := 7) rfl) (EvArgs.cons (EvE.var (i := 3) rfl) EvArgs.nil))) rfl rfl x2) ?_
   show World.Wp _ (L.upd 13 _) s2.mem _
@@ -221,12 +240,16 @@ theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} 
         rcases hc with rfl | rfl | rfl | rfl | rfl <;> rfl
     refine World.Goal.guard hcond (truthy_boolVal true) (fun _ => ?_) fun h => by cases h
     refine ⟨_, _, ExS.seq (glb_error_ok (ev := ev) hc herr (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 13) rfl) EvArgs.nil))) (ExS.ret (EvE.var (i := 13) rfl)),
-      ⟨_, rfl⟩, c, rfl, by omega, E2.inv, Ff, fun h => by omega⟩
+      ⟨_, rfl⟩, c, rfl, by omega, E2.inv, Ff, fun h => by omega, Xf⟩
   | ok f =>
     obtain ⟨_, hjl, hbn⟩ := Glb.parseFrame_ok_in inp f hp
     refine World.Goal.guard (x := false) (v := boolVal false) (EvE.bin (EvE.cast (EvE.var (i := 13) (v := .int IntTy.u32 0) rfl) (v := .int IntTy.u32 0) rfl) (EvE.cast (EvE.const _) rfl) rfl)
       (truthy_boolVal false) (fun h => by cases h) fun _ => ?_
     have hfr := hok f hp
+    have hlv : ∀ x b, m x = some b → ∃ b, s2.mem x = some b := fun x b hb => by
+      by_cases hx : x = fb
+      · exact ⟨_, hx ▸ hfr⟩
+      · obtain ⟨b', g⟩ := w1.live x b hb; exact ⟨b', (hE.other x hx).trans g⟩
     generalize hL2 : L.upd 13 (.int IntTy.u32 (code (.ok f))) = L2
     have g : ∀ i v, L.upd 13 (.int IntTy.u32 0) i = some v → L2 i = some v := fun i v h => by rw [← hL2]; exact h
     have g3 := g 3 (.ptr fb 0) rfl
@@ -280,13 +303,13 @@ theorem glb_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} 
       rwa [Nat.zero_add] at this
     have e2 := evIndex1 (EvE.var (k 6 (.ptr ib 0) (by omega) (by omega) rfl)) (ld_u64 (fld3 0 (by omega)) a0 (by omega)) E2.input (by omega)
     rw [Nat.zero_add] at e2
-    obtain ⟨r, m3, x4, h1, h2, h3, h4⟩ := text_ok (lc := L3) (i := 13) (ev := ev) (bv := bv) (bl := bl) (wv := .ptr 4096 6763) E2 (hM.same (hqm rfl)) hjl hB herr
+    obtain ⟨r, m3, x4, h1, h2, h3, h4, h5⟩ := text_ok (lc := L3) (i := 13) (ev := ev) (bv := bv) (bl := bl) (wv := .ptr 4096 6763) E2 (hM.same (hqm rfl)) hjl hB herr
       (EvArgs.cons (EvE.var (k 0 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 1 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 2 _ (by omega) (by omega) rfl))
         (EvArgs.cons (EvE.var (k 4 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 5 _ (by omega) (by omega) rfl)) (EvArgs.cons e2
         (EvArgs.cons (ld_u64 (fld3 8 (by omega)) a8 (by omega)) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.var h11) (EvArgs.cons (EvE.var h12)
         (EvArgs.cons (EvE.var (k 8 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 9 _ (by omega) (by omega) rfl)) (EvArgs.cons (EvE.var (k 10 _ (by omega) (by omega) rfl))
         (EvArgs.cons (EvE.const _) EvArgs.nil))))))))))))))
-    exact ⟨_, _, ExS.seq x4 (ExS.ret (EvE.var (i := 13) rfl)), r, rfl, h1, h2, Ff.trans (h3.mono (by simp)), fun h => ⟨f, hp, h4 h⟩⟩
+    exact ⟨_, _, ExS.seq x4 (ExS.ret (EvE.var (i := 13) rfl)), r, rfl, h1, h2, Ff.trans (h3.mono (by simp)), fun h => ((h4 h).of hlv).imp fun _ h => ⟨f, hp, h⟩, Xf.trans h5⟩
 
 /-! ### `tg3__parse_auto_core` -/
 
@@ -340,12 +363,12 @@ theorem isGlb_null (h6 : lc 6 = some .null) : EvE Gen.prog ⟨lc, m, false⟩ is
 /-- **T6 (auto).** `tg3_parse_auto` picks the GLB parser for inputs that start
     with `glTF` and the JSON parser for all others. -/
 theorem auto_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts}
-    (E : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv) (herr : errArg ev = true)
+    (E : Env6 m cb db wb q qo ib inp opv P bv bl) (F : FrameArg m fb cb db wb q ib opv bv P) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 216 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      CorePost [cb, db, wb, fb, allocMetaBlockId] m m' q qo r (ParsedAuto m' q qo inp P) := by
+      CorePost P [cb, db, wb, fb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedAuto m' q qo inp P) := by
   have hil := E.len
-  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost [cb, db, wb, fb, allocMetaBlockId] m s.mem q qo r (ParsedAuto s.mem q qo inp P))
+  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost P [cb, db, wb, fb, allocMetaBlockId, extBlockId] m s.mem q qo r (fun m' => ParsedAuto m' q qo inp P))
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv])
       m Gen.tg3__parse_auto_core.body by
     obtain ⟨o, s', hx, r, rfl, h⟩ := X
@@ -355,20 +378,19 @@ theorem auto_core_ok {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val}
   change World.Wp _ L m _
   have hc := isGlb_ev (lc := L) (m := m) (ib := ib) (inp := inp) rfl rfl E.input (by omega)
   refine World.Goal.guard hc (truthy_boolVal _) (fun hg => ?_) fun hg => ?_
-  · obtain ⟨r, m1, x1, h1, h2, h3, h4⟩ := glb_core_ok (lc := L) (i := 11) (ev := ev) (bv := bv) (bl := bl) E F herr
+  · obtain ⟨r, m1, x1, h1, h2, h3, h4, h5⟩ := glb_core_ok (lc := L) (i := 11) (ev := ev) (bv := bv) (bl := bl) E F herr
       (EvArgs.cons (EvE.var (i := 0) rfl) (EvArgs.cons (EvE.var (i := 1) rfl) (EvArgs.cons (EvE.var (i := 2) rfl) (EvArgs.cons (EvE.var (i := 3) rfl)
         (EvArgs.cons (EvE.var (i := 4) rfl) (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 6) rfl) (EvArgs.cons (EvE.var (i := 7) rfl)
         (EvArgs.cons (EvE.var (i := 8) rfl) (EvArgs.cons (EvE.var (i := 9) rfl) (EvArgs.cons (EvE.var (i := 10) rfl) EvArgs.nil)))))))))))
     exact ⟨_, _, ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 4) (v := .ptr q qo) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x1 (ExS.ret (EvE.var (i := 11) rfl))),
-      ⟨_, rfl⟩, r, rfl, h1, h2, h3, fun h => by simpa [ParsedAuto, hg] using h4 h⟩
-  · obtain ⟨r, m1, x1, h1, h2, h3, h4⟩ := json_core_ok (lc := L) (i := 11) (jo := 0) (jl := inp.length) (ev := ev) (bv := bv) (bl := bl) E (by omega) herr
+      ⟨_, rfl⟩, r, rfl, h1, h2, h3, fun h => (h4 h).imp fun _ h => by simpa [ParsedAuto, hg] using h, h5⟩
+  · obtain ⟨r, m1, x1, h1, h2, h3, h4, h5⟩ := json_core_ok (lc := L) (i := 11) (jo := 0) (jl := inp.length) (ev := ev) (bv := bv) (bl := bl) E (by omega) herr
       (EvArgs.cons (EvE.var (i := 0) rfl) (EvArgs.cons (EvE.var (i := 1) rfl) (EvArgs.cons (EvE.var (i := 2) rfl)
         (EvArgs.cons (EvE.var (i := 4) rfl) (EvArgs.cons (EvE.var (i := 5) rfl) (EvArgs.cons (EvE.var (i := 6) rfl) (EvArgs.cons (EvE.var (i := 7) rfl)
         (EvArgs.cons (EvE.var (i := 8) rfl) (EvArgs.cons (EvE.var (i := 9) rfl) (EvArgs.cons (EvE.var (i := 10) rfl) EvArgs.nil))))))))))
-    exact ⟨_, _, ExS.seq x1 (ExS.ret (EvE.var (i := 11) rfl)), r, rfl, h1, h2, h3.mono (by simp), fun h => by
-      have := h4 h
+    exact ⟨_, _, ExS.seq x1 (ExS.ret (EvE.var (i := 11) rfl)), r, rfl, h1, h2, h3.mono (by simp), fun h => (h4 h).imp fun _ this => by
       rw [valueSlice_all] at this
-      simpa [ParsedAuto, hg] using this⟩
+      simpa [ParsedAuto, hg] using this, h5⟩
 
 /-- Without a model struct nothing is written. -/
 theorem auto_core_no_model {ib i n : Nat} {inp : Bytes} {dv v0 v1 v2 v3 v5 v8 v9 v10 : Val}
@@ -410,7 +432,7 @@ theorem auto_core_no_data {i : Nat} {v0 v1 v2 v3 v5 v7 v8 v9 v10 : Val} (hq : Ro
 /-- With index and range validation on, as in the default options, a parsed
     model is `WellFormedSafe`. -/
 theorem Parsed.safe {src : Bytes} {P : POpts} {bin : Bin} (h : Parsed m q qo src P bin) (hi : P.indices ≠ 0) (hr : P.ranges ≠ 0) :
-    ∃ doc mo, parseDocument P.f32 src = some doc ∧ fromJson bin P.reqAsset doc = some mo ∧ Validate.WellFormedSafe mo ∧ World.ModelC q qo mo m := by
+    ∃ doc mo, parseDocument P.f32 src = some doc ∧ ParsesP P bin doc mo ∧ Validate.WellFormedSafe mo ∧ World.ModelC q qo mo m := by
   obtain ⟨doc, mo, ap, A, mblk, h1, h2, h3, _, _, h6, _⟩ := h
   refine ⟨doc, mo, h1, h2, ?_, h6⟩
   unfold Validate.validate POpts.vo at h3
@@ -420,7 +442,7 @@ theorem Parsed.safe {src : Bytes} {P : POpts} {bin : Bin} (h : Parsed m q qo src
 
 /-- In strict mode it is `WellFormedStrict` as well. -/
 theorem Parsed.strict {src : Bytes} {P : POpts} {bin : Bin} (h : Parsed m q qo src P bin) (hi : P.indices ≠ 0) (hr : P.ranges ≠ 0) (hs : P.strict = 1) :
-    ∃ doc mo, parseDocument P.f32 src = some doc ∧ fromJson bin P.reqAsset doc = some mo ∧ Validate.WellFormedStrict mo ∧ World.ModelC q qo mo m := by
+    ∃ doc mo, parseDocument P.f32 src = some doc ∧ ParsesP P bin doc mo ∧ Validate.WellFormedStrict mo ∧ World.ModelC q qo mo m := by
   obtain ⟨doc, mo, ap, A, mblk, h1, h2, h3, _, _, h6, _⟩ := h
   refine ⟨doc, mo, h1, h2, ?_, h6⟩
   unfold Validate.validate POpts.vo at h3
@@ -431,33 +453,51 @@ theorem Parsed.strict {src : Bytes} {P : POpts} {bin : Bin} (h : Parsed m q qo s
 /-! ### The assumptions can be met -/
 
 /-- The memory of a caller: input, scratch objects with arbitrary contents, the
-    output struct, options `ob` and an allocator with `rm` bytes left. -/
-def callerMem (inp ob : Bytes) (rm : Nat) : Mem := fun b =>
+    output struct, options `ob`, an allocator with `rm` bytes left, a base
+    directory, a table of stream callbacks and the script `sc`. -/
+def callerMem (inp ob : Bytes) (rm : Nat) (dir tab sc : Bytes) : Mem := fun b =>
   if b = 0 then some inp
-  else if b = 1 then some (List.replicate 304 0x11)
+  else if b = 1 then some (List.replicate 4416 0x11)
   else if b = 2 then some (List.replicate 24 0x11)
   else if b = 3 then some (List.replicate 312 0x11)
   else if b = 4 then some (List.replicate 48 0x11)
   else if b = 5 then some (List.replicate 536 0x11)
   else if b = 6 then some ob
   else if b = allocMetaBlockId then some (encodeLE 8 5000 ++ encodeLE 8 rm)
-  else if b = 4096 then some Gen.literals else none
+  else if b = 4096 then some Gen.literals
+  else if b = 7 then some dir
+  else if b = 8 then some tab
+  else if b = extBlockId then some (extMk [] sc) else none
 
 /-- `T6` is not vacuous: every input below 4 GiB, with null options or with
-    options that `OptB` describes, meets the assumptions. -/
-theorem callerMem_env {inp ob : Bytes} {rm : Nat} {opv : Val} {P : POpts} (hl : inp.length < 4294967296) (hr : rm < 18446744073709551616)
-    (ho : opv = .null ∧ P = .default ∨ opv = .ptr 6 0 ∧ OptB ob P) (hb : P.budget < 4294967296) :
-    Env6 (callerMem inp ob rm) 1 2 3 5 0 0 inp opv P ∧ FrameArg (callerMem inp ob rm) 4 1 2 3 5 0 opv := by
+    options that `OptB` describes, meets the assumptions, for every base
+    directory and every behaviour `sc` of the callbacks. -/
+theorem callerMem_env {inp ob dir tab sc : Bytes} {rm : Nat} {opv : Val} {P : POpts} (hl : inp.length < 4294967296) (hr : rm < 18446744073709551616)
+    (ho : opv = .null ∧ P = .default ∨ opv = .ptr 6 0 ∧ OptB ob P) (hb : P.budget < 4294967296) (hd : dir.length < 4294967296)
+    (ht : tab.length = 128) (hs : P.stream = 0 ∨ P.stream = ptrPack (.ptr 8 0)) :
+    Env6 (callerMem inp ob rm dir tab sc) 1 2 3 5 0 0 inp opv P (.ptr 7 0) dir.length ∧
+      FrameArg (callerMem inp ob rm dir tab sc) 4 1 2 3 5 0 opv (.ptr 7 0) P := by
   refine ⟨⟨?_, by simp [callerMem, allocMetaBlockId], ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, rfl, hl, ?_, hb,
-    by simp [allocMetaBlockId]⟩, ⟨⟨_, rfl, by simp⟩, by simp [allocMetaBlockId], ?_⟩⟩
+    ⟨[], sc, by simp [callerMem, allocMetaBlockId, extBlockId], by simp⟩, Or.inr ⟨7, 0, dir, rfl, by simp [allocMetaBlockId, extBlockId], by omega, rfl, by omega⟩, hd,
+    ?_, by simp [allocMetaBlockId, extBlockId]⟩, ⟨⟨_, rfl, by simp⟩, by simp [allocMetaBlockId, extBlockId], ?_, fun b o h => by cases h; omega, fun b o h ho => ?_⟩⟩
   · refine ⟨5000, rm, ?_, by omega, fun k h1 h2 => ?_⟩
     · simp [readAllocMeta, callerMem, allocMetaBlockId, List.take_append, List.drop_append, List.take_of_length_le, List.drop_of_length_le, decodeLE_encodeLE, Nat.mod_eq_of_lt hr]
-    · unfold callerMem
+    · unfold callerMem extBlockId
       repeat rw [if_neg (by omega)]
   · rcases ho with h | ⟨rfl, h⟩
     · exact Or.inl h
-    · refine Or.inr ⟨6, 0, ob, rfl, by omega, ⟨ob, rfl, by simp, by simp⟩, h, by simp [allocMetaBlockId]⟩
+    · refine Or.inr ⟨6, 0, ob, rfl, by omega, ⟨ob, rfl, by simp, by simp⟩, h, by simp [allocMetaBlockId, extBlockId]⟩
+  · rcases hs with h | h
+    · exact Or.inl h
+    · exact Or.inr ⟨8, 0, h, Or.inr ⟨8, 0, tab, rfl, by simp [allocMetaBlockId, extBlockId], by omega, by simp [callerMem, allocMetaBlockId], by omega⟩⟩
   · rintro b o h rfl
     rcases ho with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases h
+  · have e : (8 : Nat) = b ∨ ptrPack (.ptr b o) = 0 := by
+      rcases hs with h' | h'
+      · exact Or.inr (h.symm.trans h')
+      · rw [h'] at h; simp only [ptrPack] at h; omega
+    rcases e with rfl | e
+    · decide
+    · simp only [ptrPack] at e; omega
 
 end GlTF.C.Proofs

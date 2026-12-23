@@ -235,6 +235,13 @@ inductive Expr where
   | f64ToInt (t : IntTy) (a : Expr)
   deriving Repr, Inhabited
 
+/-- The callbacks of the caller. `ExtCall.stream` has the size of the element. -/
+inductive ExtCall where
+  | readFile
+  | freeFile
+  | stream (size : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
 inductive Stmt where
   | skip
   | set (id : Nat) (e : Expr)
@@ -255,6 +262,11 @@ inductive Stmt where
       the C functions behind it, and `ErrLink` proves that they succeed at
       every push. -/
   | sink (args : List Expr)
+  /-- Call a callback of the caller: `fs.read_file`, `fs.free_file` or one of
+      the stream callbacks. `extStep` states the contract: what the callback
+      must be given (anything else is UB here, so a proof that the parser has
+      no UB is a proof that it keeps its side), and what it may do. -/
+  | ext (k : ExtCall) (dst : Option Nat) (args : List Expr)
   /-- Release a block through the allocator callback (`arena->alloc.free`).
       `p` must be the start `(b, 0)` of a live block other than the
       allocator metadata, and `size` must equal that block's length (the
@@ -633,6 +645,86 @@ def allocStep (m : Mem) (size : Nat) : Res (Option Nat × Mem) :=
           (List.replicate size 0)
         .ok (some next, m1)
 
+/-! ### Callbacks
+
+Block `extBlockId` stands for the world of the callbacks. It holds the ids of
+the files that `read_file` handed out and `free_file` has not taken back, the
+last one first, and then a script: arbitrary bytes that decide what the
+callbacks will do. The program never looks at the block, and the theorems hold
+for every script, so for every behaviour the contract allows. A script that has
+run out reads as zeros (files cannot be read, streaming continues). -/
+
+def extBlockId : Nat := 4099
+
+def extHead (blk : Block) : Nat := 4 + 8 * decodeLE (blk.take 4)
+
+def extMk (opens : List Nat) (script : List UInt8) : Block :=
+  encodeLE 4 opens.length ++ opens.flatMap (encodeLE 8) ++ script
+
+/-- The first `n` bytes of a script. -/
+def scriptTake (s : List UInt8) (n : Nat) : List UInt8 := s.take n ++ List.replicate (n - s.length) 0
+
+/-- What `read_file` does: the return value, the bytes it leaves in `*out_data`
+    and `*out_size`, the memory with the new file, the file's id, and the rest
+    of the script.
+
+    * It returns 0, and the outputs hold garbage.
+    * It returns nonzero without data: `*out_data` is null, `*out_size` is
+      anything.
+    * It returns nonzero with a file: a fresh block of `*out_size` bytes (less
+      than 4 GiB) with arbitrary contents. This needs memory, and a free entry
+      in the list of open files (`full`), which has 2^32 - 1. -/
+def extAnswer (m : Mem) (full : Bool) (s : List UInt8) : Res (Nat × List UInt8 × List UInt8 × Mem × Option Nat × List UInt8) :=
+  match (scriptTake s 1).headD 0 with
+  | 0 => .ok (0, scriptTake (s.drop 1) 8, scriptTake (s.drop 9) 8, m, none, s.drop 17)
+  | 1 => .ok (1, encodeLE 8 0, scriptTake (s.drop 1) 8, m, none, s.drop 9)
+  | tag =>
+    let data := (s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))
+    match (if full then .ok (none, m) else allocStep m data.length) with
+    | .ok (some id, m') => .ok (tag.toNat, encodeLE 8 (ptrPack (.ptr id 0)), encodeLE 8 data.length,
+        m'.upd id data, some id, (s.drop 5).drop data.length)
+    | _ => .ok (0, encodeLE 8 0, encodeLE 8 0, m, none, (s.drop 5).drop data.length)
+
+/-- The contract of the callbacks. The function pointer comes first in the
+    arguments and must not be null; `user_data` is left out.
+
+    `read_file(out_data, out_size, path, path_len)`: `path` holds `path_len`
+    readable bytes and a NUL after them, and both outputs are writable.
+
+    `free_file(data, size)`: `data` and `size` are what the last `read_file`
+    whose file is still open returned. Afterwards the block is gone.
+
+    `on_...(item)`: all bytes of the element are readable. The result is any
+    32-bit number. -/
+def extStep (k : ExtCall) (m : Mem) (vs : List Val) : Res (Val × Mem) :=
+  match m extBlockId with
+  | none => .ub
+  | some blk =>
+    let h := extHead blk
+    match k, vs with
+    | .readFile, [.ptr _ _, .ptr pb po, .ptr nb no, .ptr b o, .int _ len] => do
+      let path ← readBytes m b o (len + 1)
+      guard (path[len]? == some 0)
+      let (r, pv, nv, m1, id, s) ← extAnswer m (decide (4294967295 ≤ decodeLE (blk.take 4))) (blk.drop h)
+      let m2 ← writeBytes m1 pb po pv
+      let m3 ← writeBytes m2 nb no nv
+      let blk' := match id with
+        | none => blk.take h ++ s
+        | some id => encodeLE 4 (decodeLE (blk.take 4) + 1) ++ encodeLE 8 id ++ (blk.take h).drop 4 ++ s
+      pure (.int IntTy.i32 r, m3.upd extBlockId blk')
+    | .freeFile, [.ptr _ _, .ptr b 0, .int _ n] => do
+      guard (b != allocMetaBlockId && b != extBlockId && 12 ≤ h && h ≤ blk.length && decodeLE ((blk.drop 4).take 8) == b)
+      match m b with
+      | none => .ub
+      | some f => do
+        guard (f.length == n)
+        pure (.null, (m.erase b).upd extBlockId (encodeLE 4 (decodeLE (blk.take 4) - 1) ++ blk.drop 12))
+    | .stream size, [.ptr _ _, .ptr b o] => do
+      let _ ← readBytes m b o size
+      let s := blk.drop h
+      pure (.int IntTy.u32 (decodeLE (scriptTake s 4)), m.upd extBlockId (blk.take h ++ s.drop 4))
+    | _, _ => .ub
+
 mutual
 def evalExpr (p : Prog) : Nat → State → Expr → Res Val
   | 0, _, _ => .timeout
@@ -779,6 +871,14 @@ def execStmt (p : Prog) : Nat → State → Stmt → Res (Outcome × State)
       guard (!s.ro)
       guard (sinkOk vs)
       pure (.normal, s)
+    | .ext k dst args => do
+      let vs ← evalArgs p fuel s args
+      guard (!s.ro)
+      let (v, m') ← extStep k s.mem vs
+      let s2 : State := { s with mem := m' }
+      match dst with
+      | some d => pure (.normal, { s2 with locals := s2.locals.upd d v })
+      | none => pure (.normal, s2)
     | .memcpy de se ne => do
       let dv ← evalExpr p fuel s de
       let sv ← evalExpr p fuel s se

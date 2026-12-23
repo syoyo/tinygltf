@@ -607,6 +607,79 @@ def entry_cases(rng, n):
     return out
 
 
+def cb_cases(rng, n):
+    """`cbf` / `cbferr` lines: parses with `read_file`, `free_file` and stream
+    callbacks that follow a script, through all four entry points."""
+    out = []
+
+    def doc():
+        bufs = []
+        for _ in range(rng.choice([0, 1, 1, 2, 3])):
+            b = {"byteLength": rng.choice([0, 1, 4, 16])}
+            r = rng.random()
+            if r < 0.75:
+                b["uri"] = rng.choice(["a.bin", "d/b.bin", "../x", "/x", "c:x", "\\\\x", "a/../b", "", "x" * rng.choice([1, 200, 4090, 4094, 4095, 4096, 5000])])
+            elif r < 0.85:
+                b["uri"] = "data:application/octet-stream;base64,AAAA"
+            if rng.random() < 0.1:
+                b["extras"] = {"k": 1}
+            bufs.append(b)
+        o = {"asset": {"version": "2.0"}}
+        if bufs or rng.random() < 0.5:
+            o["buffers"] = bufs
+        if bufs and rng.random() < 0.5:
+            o["bufferViews"] = [{"buffer": 0, "byteLength": rng.choice([0, 1, 4])}]
+        for k, v in (("accessors", {"componentType": 5126, "count": 0, "type": "VEC3"}), ("meshes", {"primitives": [{"attributes": {}}]}),
+                     ("nodes", {}), ("materials", {}), ("textures", {}), ("samplers", {}), ("images", {"uri": "i.png"}), ("skins", {"joints": [0]}),
+                     ("animations", {"channels": [], "samplers": []}), ("cameras", {"type": "perspective", "perspective": {"yfov": 1, "znear": 1}}),
+                     ("scenes", {"nodes": []})):
+            if rng.random() < 0.25:
+                o[k] = [v] * rng.choice([1, 2])
+        if rng.random() < 0.2:
+            o["extensions"] = {"KHR_lights_punctual": {"lights": [{"type": "point"}]}}
+        return json.dumps(o).encode()
+
+    def answer(data=None):
+        r = rng.random()
+        if r < 0.08:
+            return b"\0" + rng.randbytes(16)
+        if r < 0.14:
+            return b"\1" + struct.pack("<Q", rng.choice([0, 1, 2**40]))
+        if data is None:
+            data = rng.randbytes(rng.choice([0, 1, 4, 16, 17]))
+        return bytes([rng.choice([2, 2, 3, 255])]) + struct.pack("<I", len(data)) + data
+
+    def action():
+        return struct.pack("<I", rng.choice([0] * 30 + [1, 2, 3, 2**32 - 1]))
+
+    for _ in range(n):
+        kind = rng.choice("jgaffff")
+        flags = rng.choice([1, 3, 3, 3, 4, 7, 7, 7, 0, 5, 2])
+        d = doc()
+        if kind == "g" or (kind != "j" and rng.random() < 0.3):
+            d = glb_file(rng, d, rng.choice([None, 0, 4, 100]), rng.random() < 0.3)
+        script = b""
+        if kind == "f":
+            script, d = answer(d), b""
+        # answers to files and to elements come in one sequence; a zero word
+        # is "continue" as well as the start of a failed read
+        for _ in range(rng.randrange(12)):
+            script += answer() if flags & 1 and rng.random() < (0.35 if flags & 4 else 1) else action()
+        if kind == "f":
+            name = rng.choice([b"m.gltf", b"/m.gltf", b"d/m.gltf", b"\\m", b"", b"d/", b"d/" + b"e" * 100,
+                               b"p" * rng.choice([4080, 4094, 4095, 4096, 5000]) + b"/m.gltf"])
+        else:
+            name = rng.choice([None, b"", b"d", b"d/", b"/", b"p" * rng.choice([4080, 4094, 4096])])
+        dr = "-" if name is None else name.hex() or "."
+        bud = rng.choice([10**7, 10**7, 10**7, rng.randint(1, 4000)])
+        opt = f"{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{bud},{rng.choice([0, 0, 0, 4, 16])}"
+        tail = f"{kind} {flags} {opt} {dr} {script.hex() or '.'} {d.hex() or '.'}"
+        out.append("cbf " + tail)
+        out.append("cbferr " + tail)
+    out.append("cbf f 3 1,1,1,1,0,10000000,0 - . .")
+    return out
+
+
 def run_sharded(cmd, lines):
     """Run the line-in/line-out program `cmd` over `lines` in parallel shards;
     every line is an independent case, and the output order is that of `lines`."""
@@ -636,7 +709,7 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
+    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n) + cb_cases(rng, n)
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",

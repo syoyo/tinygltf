@@ -135,36 +135,76 @@ def BinArg (ib : Nat) (inp : Bytes) (bin : Bin) (isb : Nat) (bdv : Val) (bsz : N
   ((bin = none ∧ isb = 0 ∧ bdv = .null) ∨ (bin = some none ∧ isb = 1 ∧ bdv = .null) ∨
    ∃ bo, bin = some (some bsz) ∧ isb = 1 ∧ bdv = .ptr ib bo ∧ bo + bsz ≤ inp.length)
 
+/-- Null, or `n` readable bytes in a block that the parse does not write. -/
+def RoArg (m : Mem) (S : List Nat) (v : Val) (n : Nat) : Prop :=
+  v = .null ∨ ∃ b o blk, v = .ptr b o ∧ b ∉ S ∧ o < 4294967296 ∧ m b = some blk ∧ o + n ≤ blk.length
+
+theorem RoArg.move {v : Val} (h : RoArg m S v n) (k : ∀ b o, v = .ptr b o → m' b = m b) : RoArg m' S v n := by
+  rcases h with h | ⟨b, o, blk, rfl, h1, h2, h3, h4⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨b, o, blk, rfl, h1, h2, (k b o rfl).trans h3, h4⟩
+
 /-- What the caller of the core provides: the scratch objects `ctx`, `doc` and
     `work`, the output model, the input block and the options, in different
     blocks. The input may hold any bytes. -/
-structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P : POpts) : Prop where
+structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P : POpts) (bv : Val) (bl : Nat) : Prop where
   inv : AllocInv m
   lit : m 4096 = some Gen.literals
-  ctx : Room m cb 304
+  ctx : Room m cb 4416
   doc : Room m db 24
   work : Room m wb 312
   model : Room m q (qo + 536)
   input : m ib = some inp
   len : inp.length < 4294967296
-  opts : OptArg m [cb, db, wb, q, allocMetaBlockId] opv P
+  opts : OptArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] opv P
   budget : P.budget < 4294967296
-  nodup : [cb, db, wb, q, ib, 4096, allocMetaBlockId].Nodup
+  /-- the state of the callbacks: any open files and any script -/
+  ext : ∃ os s, m extBlockId = some (extMk os s) ∧ os.length < 4294967296
+  /-- the base directory with its length -/
+  base : RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] bv bl
+  baseLen : bl < 4294967296
+  /-- the table of stream callbacks: null, or 128 readable bytes -/
+  stream : P.stream = 0 ∨ ∃ b o, P.stream = ptrPack (.ptr b o) ∧ RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] (.ptr b o) 128
+  nodup : [cb, db, wb, q, ib, 4096, allocMetaBlockId, extBlockId].Nodup
+
+/-- `mo` is the model of `doc` by the specification, for some answers of
+    `read_file` about the external buffers; without `read_file` there are none. -/
+def ParsesP (P : POpts) (bin : Bin) (doc : Value) (mo : Model) : Prop :=
+  ∃ files : Files, (P.read = 0 → files = fun _ => none) ∧ fromJson bin files P.reqAsset doc = some mo
 
 /-- The text `src` is a JSON document that has a model by the specification,
     the model passes validation, and the output struct holds it, in the memory
     of the arena that the struct owns. -/
 def Parsed (m' : Mem) (q qo : Nat) (src : Bytes) (P : POpts) (bin : Bin) : Prop :=
-  ∃ doc mo ap A mblk, parseDocument P.f32 src = some doc ∧ fromJson bin P.reqAsset doc = some mo ∧
+  ∃ doc mo ap A mblk, parseDocument P.f32 src = some doc ∧ ParsesP P bin doc mo ∧
     Validate.validate P.vo mo = .ok ∧ ArenaAt m' ap A ∧ At m' q qo (encodeLE 8 (ptrPack (.ptr ap 0))) ∧
     World.ModelC q qo mo m' ∧ Nonempty (ModelLayout m' q qo mblk mo)
+
+/-- `m2` is `m'` except for blocks other than the model that existed in `m0`
+    already, before the parse: those may have been overwritten or released. -/
+def Loses (m0 : Mem) (q : Nat) (m' m2 : Mem) : Prop :=
+  ∀ x, m2 x = m' x ∨ (x ≠ q ∧ x ≠ allocMetaBlockId ∧ x ≠ 4096 ∧ (∃ b, m0 x = some b) ∧ (m' x = none → m2 x = none))
+
+/-- `Q` is true at `m'` and stays true whatever becomes of the caller's blocks
+    (input text, options, scratch objects, file contents). -/
+def Kept (m0 : Mem) (q : Nat) (Q : Mem → Prop) (m' : Mem) : Prop := ∀ m2, Loses m0 q m' m2 → Q m2
+
+theorem Kept.now {Q : Mem → Prop} (h : Kept m q Q m') : Q m' := h m' fun _ => Or.inl rfl
+theorem Kept.imp {Q Q' : Mem → Prop} (h : Kept m q Q m') (hQ : ∀ m, Q m → Q' m) : Kept m q Q' m' := fun m2 l => hQ _ (h m2 l)
+theorem Kept.of {Q : Mem → Prop} (h : Kept m1 q Q m') (hk : ∀ x b, m x = some b → ∃ b, m1 x = some b) : Kept m q Q m' :=
+  fun m2 l => h m2 fun x => (l x).imp id fun ⟨a, b, c, ⟨d, e⟩, f⟩ => ⟨a, b, c, hk x d e, f⟩
+
+theorem Wr.live {d n : Nat} (h : Wr q d n m m') : ∀ x b, m x = some b → ∃ b, m' x = some b := fun x b hb => by
+  by_cases hx : x = q
+  · obtain ⟨_, _, b', _, e, _⟩ := h; exact ⟨b', hx ▸ e⟩
+  · exact ⟨b, (h.other x hx).trans hb⟩
 
 /-- What a parse with return code `r` leaves behind. Whatever the code, only
     the scratch objects and the output model have changed among the blocks of
     the caller, and the allocator is consistent. Code 0 (`TG3_OK`) means `Parsed`. -/
 def TextPost (m m' : Mem) (cb db wb q qo : Nat) (src : Bytes) (P : POpts) (bin : Bin) (r : Nat) : Prop :=
-  r < 4294967296 ∧ AllocInv m' ∧ Fr [cb, db, wb, allocMetaBlockId] q qo m m' ∧
-  (r = 0 → Parsed m' q qo src P bin)
+  r < 4294967296 ∧ AllocInv m' ∧ Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo m m' ∧
+  (r = 0 → Kept m q (fun m' => Parsed m' q qo src P bin) m') ∧ World.ExtTo (P.free ≠ 0) m m'
 
 theorem World.ModelInit.arena {av : Nat} (h : World.ModelInit 0 q qo m) (w : Wr q (qo + 0) 8 m m') (a : At m' q (qo + 0) (encodeLE 8 av)) :
     World.ModelInit av q qo m' :=
@@ -174,29 +214,29 @@ theorem World.ModelInit.same {av : Nat} (h : World.ModelInit av q qo m) (e : m' 
   ⟨h.1.same e, h.2.1.same e, h.2.2.1.same e, h.2.2.2.same e⟩
 
 /-- The world of the model builder after a successful JSON parse. -/
-def world6 (ap cb db ib : Nat) (ids : List Nat) (mj : Mem) (c0 : Block) : World :=
-  ⟨ap, cb, fun x => x = 4096 ∨ x = ib ∨ x = db ∨ x ∈ ids, mj, c0⟩
+def world6 (ap cb db ib : Nat) (ids : List Nat) (R : Nat → Prop) (mj : Mem) (c0 : Block) : World :=
+  ⟨ap, cb, fun x => x = 4096 ∨ x = ib ∨ x = db ∨ x ∈ ids ∨ R x, mj, c0⟩
 
 theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv bv wv : Val} {P : POpts} {bin : Bin}
-    (E : Env6 m cb db wb q qo ib inp opv P) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp bin isb bdv bsz) (herr : errArg ev = true)
+    (E : Env6 m cb db wb q qo ib inp opv P bv bl) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp bin isb bdv bsz) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
       .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 213 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
       TextPost m m' cb db wb q qo (valueSlice inp jo (jo + jl)) P bin r := by
-  obtain ⟨hI, hlit, hRc, hRd, hRw, hRq, hinp, hil, hopt, hbud, hnd⟩ := E
+  obtain ⟨hI, hlit, hRc, hRd, hRw, hRq, hinp, hil, hopt, hbud, hext, hbase, hbll, hstr, hnd⟩ := E
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd
-  obtain ⟨⟨n1, n2, n3, n4, n5, n6⟩, ⟨n7, n8, n9, n10, n11⟩, ⟨n12, n13, n14, n15⟩, ⟨n16, n17, n18⟩, ⟨n19, n20⟩, n21⟩ := hnd
+  obtain ⟨⟨n1, n2, n3, n4, n5, n6, v1⟩, ⟨n7, n8, n9, n10, n11, v2⟩, ⟨n12, n13, n14, n15, v3⟩, ⟨n16, n17, n18, v4⟩, ⟨n19, n20, v5⟩, ⟨n21, v6⟩, v7⟩ := hnd
   suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ TextPost m s.mem cb db wb q qo (valueSlice inp jo (jo + jl)) P bin r)
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
         .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) m Gen.tg3__parse_text.body by
     obtain ⟨o, s', hx, r, rfl, h⟩ := X
     exact ⟨r, s'.mem, ExS.call_dst (fn := Gen.tg3__parse_text) ha rfl rfl hx, h⟩
   clear ha
-  have hSq : q ∉ [cb, db, wb, allocMetaBlockId] := by simp; exact ⟨Ne.symm n3, Ne.symm n8, Ne.symm n12, n18⟩
-  have L : ∀ {x : Nat}, x = 4096 ∨ x = ib → x ∉ [cb, db, wb, allocMetaBlockId] ∧ x ≠ q := by
+  have hSq : q ∉ [cb, db, wb, allocMetaBlockId, extBlockId] := by simp; exact ⟨Ne.symm n3, Ne.symm n8, Ne.symm n12, n18, v4⟩
+  have L : ∀ {x : Nat}, x = 4096 ∨ x = ib → x ∉ [cb, db, wb, allocMetaBlockId, extBlockId] ∧ x ≠ q := by
     rintro x (rfl | rfl)
-    · simp; exact ⟨⟨Ne.symm n5, Ne.symm n10, Ne.symm n14, n21⟩, Ne.symm n17⟩
-    · simp; exact ⟨⟨Ne.symm n4, Ne.symm n9, Ne.symm n13, n20⟩, Ne.symm n16⟩
+    · simp; exact ⟨⟨Ne.symm n5, Ne.symm n10, Ne.symm n14, n21, v6⟩, Ne.symm n17⟩
+    · simp; exact ⟨⟨Ne.symm n4, Ne.symm n9, Ne.symm n13, n20, v5⟩, Ne.symm n16⟩
   -- options
   obtain ⟨l1, ma, ob, oo, bs, x1, hl1, l12, wa, oa, hB, hob⟩ := opts_step (wb := wb) (lc := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl, .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv])
@@ -222,10 +262,10 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   have ka : ∀ x, x ≠ wb → ma x = m x := fun x hx => by rcases wa with rfl | w; exacts [rfl, w.other x hx]
   have hIa : AllocInv ma := by rcases wa with rfl | w; exacts [hI, w.inv n15 hI]
   have hRwa : Room ma wb 312 := by rcases wa with rfl | w; exacts [hRw, w.has hRw]
-  have Fa : Fr [cb, db, wb, allocMetaBlockId] q qo m ma := Fr.of (fun x b hx h => (ka x (by simp at h; exact h.2.2.1)).trans hx) hRq hSq
+  have Fa : Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo m ma := Fr.of (fun x b hx h => (ka x (by simp at h; exact h.2.2.1)).trans hx) hRq hSq
   have obN : ob ≠ cb ∧ ob ≠ db ∧ ob ≠ q ∧ ob ≠ allocMetaBlockId := by
     rcases hob with h | ⟨rfl, _⟩
-    · simp at h; exact ⟨h.1, h.2.1, h.2.2.2.1, h.2.2.2.2⟩
+    · simp at h; exact ⟨h.1, h.2.1, h.2.2.2.1, h.2.2.2.2.1⟩
     · exact ⟨Ne.symm n2, Ne.symm n7, n12, n15⟩
   have obW : ob ≠ wb ∨ oo = 0 := by
     rcases hob with h | ⟨_, h⟩
@@ -245,12 +285,12 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   · refine World.Goal.guard (evLnotNull (EvE.var (i := 14) rfl)) (truthy_boolVal true) (fun _ => ?_) fun h => by cases h
     exact ⟨_, _, ExS.seq (ExS.sink (EvArgs.cons (EvE.var (i := 4) a4) (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.cast (EvE.const _) rfl)
       (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.un (EvE.const _) rfl) rfl) EvArgs.nil)))))) rfl (by simp only [sinkOk, herr, u32Arg]; rfl))
-      (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 50) from rfl))), ⟨_, rfl⟩, 50, rfl, by omega, hIa, Fa, fun h => by omega⟩
+      (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 50) from rfl))), ⟨_, rfl⟩, 50, rfl, by omega, hIa, Fa, fun h => by omega, World.ExtTo.same (ka _ (Ne.symm v3))⟩
   refine World.Goal.guard (evLnotPtr (EvE.var (i := 14) rfl)) (truthy_boolVal false) (fun h => by cases h) fun _ => ?_
   -- a block that exists now is not the arena
   have apN : ∀ {x}, (∃ b, ma x = some b) → x ≠ ap := fun h e => by obtain ⟨b, h⟩ := h; rw [e, hnone] at h; cases h
-  have Fb : Fr [cb, db, wb, allocMetaBlockId] q qo ma mb :=
-    Fr.of (fun x b hx h => (kb x (apN ⟨b, hx⟩) (by simp at h; exact h.2.2.2)).trans hx) (hRq.same (ka q (Ne.symm n12))) hSq
+  have Fb : Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo ma mb :=
+    Fr.of (fun x b hx h => (kb x (apN ⟨b, hx⟩) (by simp at h; exact h.2.2.2.1)).trans hx) (hRq.same (ka q (Ne.symm n12))) hSq
   have kab : ∀ x, x ≠ wb → x ≠ allocMetaBlockId → (∃ b, m x = some b) → mb x = m x := fun x h1 h2 h3 => by
     have e := ka x h1
     rw [kb x (apN (by rw [e]; exact h3)) h2, e]
@@ -302,7 +342,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   have kce : ∀ x, x ≠ wb → me x = mc x := fun x hx => (we.other x hx).trans (wd.other x hx)
   have kbe : ∀ x, x ≠ wb → x ≠ q → me x = mb x := fun x hx hq => (kce x hx).trans (wc.other x hq)
   have hIe : AllocInv me := we.inv n15 (wd.inv n15 (wc.inv n18 hA.inv))
-  have Fe : Fr [cb, db, wb, allocMetaBlockId] q qo m me := (Fa.trans Fb).trans ((Fr.wr wc (by omega) (by omega)).trans
+  have Fe : Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo m me := (Fa.trans Fb).trans ((Fr.wr wc (by omega) (by omega)).trans
     (Fr.of (fun x b hx h => (kce x (by simp at h; exact h.2.2.1)).trans hx) (wc.has hRqb) hSq))
   have litE : me 4096 = some Gen.literals := Fe.keep _ _ hlit (L (Or.inl rfl)).1 (L (Or.inl rfl)).2
   have inpE : me ib = some inp := Fe.keep _ _ hinp (L (Or.inr rfl)).1 (L (Or.inr rfl)).2
@@ -341,8 +381,8 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     · cases h
     · cases h; exact ⟨_, h2, by omega⟩
   have hRqe : Room me q (qo + 536) := by have := hRqb; exact ((wc.has this).same (kce q (Ne.symm n12))).le (by omega)
-  have Ff : Fr [cb, db, wb, allocMetaBlockId] q qo m mf := Fe.trans (Fr.of (fun x b hx h => by
-    simp at h; rw [kf' ⟨b, hx⟩ h.2.1 h.2.2.1 h.2.2.2, hx]) hRqe hSq)
+  have Ff : Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo m mf := Fe.trans (Fr.of (fun x b hx h => by
+    simp at h; rw [kf' ⟨b, hx⟩ h.2.1 h.2.2.1 h.2.2.2.1, hx]) hRqe hSq)
   have b0 : (l.upd 17 (.int IntTy.i32 r)) 0 = _ := a0
   have b1 : (l.upd 17 (.int IntTy.i32 r)) 1 = _ := a1
   have b2 : (l.upd 17 (.int IntTy.i32 r)) 2 = _ := a2
@@ -395,7 +435,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     obtain ⟨ml, x7, hIl, kl⟩ := hfin
     refine ⟨_, _, ExS.seq (ExS.set (hev (ew b2 hRwf (by omega)))) (ExS.seq (ExS.sink (EvArgs.cons (EvE.var (i := 4) c4) (EvArgs.cons (EvE.cast (EvE.const _) rfl)
       (EvArgs.cons (EvE.cast (EvE.const _) rfl) (EvArgs.cons (EvE.var (i := 13) b13) (EvArgs.cons (EvE.const _) (EvArgs.cons hdv EvArgs.nil)))))) rfl (by simp only [sinkOk, herr, u32Arg]; rfl))
-      (ExS.seq x7 (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 10) from rfl))))), ⟨_, rfl⟩, 10, rfl, by omega, hIl, ?_, fun h => by omega⟩
+      (ExS.seq x7 (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 10) from rfl))))), ⟨_, rfl⟩, 10, rfl, by omega, hIl, ?_, fun h => by omega, ?_⟩
     refine ⟨fun x b hx hS hq => ?_, ?_⟩
     · have e1 := Ff.keep x b hx hS hq
       have e0 := Fe.keep x b hx hS hq
@@ -404,6 +444,10 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     · have : ml q = mf q := kl q (Ne.symm n8) (hidE hRqe.ex)
       show ∃ b b' : Block, m q = some b ∧ ml q = some b' ∧ _
       rw [this]; exact Ff.model
+    · obtain ⟨os, sc, hx0, hos⟩ := hext
+      have e0 : me extBlockId = m extBlockId := (kbe _ (Ne.symm v3) (Ne.symm v4)).trans (kab _ (Ne.symm v3) (Ne.symm v7) ⟨_, hx0⟩)
+      have he : ∃ b, me extBlockId = some b := ⟨_, e0.trans hx0⟩
+      exact World.ExtTo.same ((kl _ (Ne.symm v2) (hidE he)).trans ((kf' he (Ne.symm v2) (Ne.symm v3) (Ne.symm v7)).trans e0))
   have hrt : r = 1 ∧ t = 6 := by simp at hok; exact ⟨by omega, hok.2⟩
   obtain ⟨rfl, rfl⟩ := hrt
   have hp : parseDocument P.f32 (valueSlice inp jo (jo + jl)) = some doc := by rcases hr with ⟨_, h⟩ | h; exacts [h, by cases h]
@@ -416,12 +460,12 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     · by_cases h : ob = wb
       · subst h; exact errSlot_at hES oE (by omega)
       · exact oE.same (kf' oE.ex obN.2.1 h obN.2.2.2)
-  have hRcf : Room mf cb (0 + 304) := (hRc.same cbF).le (by omega)
-  obtain ⟨mg, x7, wg, c0', c8, c16, cz⟩ := ctx_init_raw (lc := l2) (m := mf) (cb := cb) (ap := ap) (ev := ev) (bv := bv) (bl := bl) (args := [.var 0, .var 14, .var 4, .var 12, .var 10, .var 11])
+  have hRcf : Room mf cb (0 + 4416) := (hRc.same cbF).le (by omega)
+  obtain ⟨mg, x7, wg, c0', c8, c16, cz, c248, c256⟩ := ctx_init_raw (lc := l2) (m := mf) (cb := cb) (ap := ap) (ev := ev) (bv := bv) (bl := bl) (args := [.var 0, .var 14, .var 4, .var 12, .var 10, .var 11])
     hRcf oF hbl (Ne.symm obN.1) (EvArgs.cons (EvE.var b0) (EvArgs.cons (EvE.var b14) (EvArgs.cons (EvE.var b4) (EvArgs.cons (EvE.var b12) (EvArgs.cons (EvE.var b10)
       (EvArgs.cons (EvE.var b11) EvArgs.nil))))))
   refine World.Goal.seq x7 ?_
-  have hRcg : Room mg cb (0 + 304) := wg.has hRcf
+  have hRcg : Room mg cb (0 + 4416) := wg.has hRcf
   obtain ⟨mh, x8, wh, d280⟩ := raw_i32 (lc := l2) (m := mg) (q := cb) (d := 0 + 280) (v := isb) (hRcg.le (by omega)) (raw_field (EvE.var b0) (hRcg.le (by omega))) (EvE.var b7)
   refine World.Goal.seq x8 ?_
   have hRch := wh.has hRcg
@@ -430,16 +474,18 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   have hRci := wi.has hRch
   obtain ⟨mj, x10, wj, d272⟩ := raw_u64 (lc := l2) (m := mi) (q := cb) (d := 0 + 272) (v := bsz) (hRci.le (by omega)) (raw_field (EvE.var b0) (hRci.le (by omega))) (EvE.var b9)
   refine World.Goal.seq x10 ?_
-  have W : Wr cb 0 304 mf mj := wg.trans ((wh.mono (by omega) (by omega)).trans ((wi.mono (by omega) (by omega)).trans (wj.mono (by omega) (by omega))))
+  have W : Wr cb 0 4416 mf mj := wg.trans ((wh.mono (by omega) (by omega)).trans ((wi.mono (by omega) (by omega)).trans (wj.mono (by omega) (by omega))))
   clear x7 x8 x9 x10
   have g0 : At mj cb 0 (encodeLE 8 (ptrPack (.ptr ap 0))) := wj.at (wi.at (wh.at c0' (by simp)) (by simp)) (by simp)
   have g8 : At mj cb 8 (encodeLE 8 (ptrPack ev)) := wj.at (wi.at (wh.at c8 (by simp)) (by simp)) (by simp)
   have g16 : At mj cb 16 bs := wj.at (wi.at (wh.at c16 (by omega)) (by omega)) (by omega)
   have g264 : At mj cb 264 (encodeLE 8 (ptrPack bdv)) := wj.at d264 (by simp)
   have g280 : At mj cb 280 (encodeLE 4 isb) := wj.at (wi.at d280 (by simp)) (by simp)
-  have gz : World.Zs cb 284 20 mj := (((cz.sub (by omega) (by omega)).wr wh (by omega)).wr wi (by omega)).wr wj (by omega)
+  have g248 : At mj cb 248 (encodeLE 8 (ptrPack bv)) := wj.at (wi.at (wh.at c248 (by simp)) (by simp)) (by simp)
+  have g256 : At mj cb 256 (encodeLE 4 bl) := wj.at (wi.at (wh.at c256 (by simp)) (by simp)) (by simp)
+  have gz : World.Zs cb 284 4132 mj := (((cz.sub (by omega) (by omega)).wr wh (by omega)).wr wi (by omega)).wr wj (by omega)
   have g272 : At mj cb 272 (encodeLE 8 bsz) := d272
-  clear c0' c8 c16 cz d280 d264 d272 wg wh wi wj hRcg hRch hRci mg mh mi
+  clear c0' c8 c16 cz c248 c256 d280 d264 d272 wg wh wi wj hRcg hRch hRci mg mh mi
   obtain ⟨c0, hc0, hc0l⟩ := W.has hRcf
   have hIj : AllocInv mj := W.inv n6 hIf
   have kj : ∀ {x}, (∃ b, me x = some b) → x ≠ db → x ≠ wb → x ≠ allocMetaBlockId → x ≠ cb → mj x = me x := fun h h1 h2 h3 h4 =>
@@ -461,26 +507,45 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   have haI : ap ∉ ids := hidE hapE
   have hVj : ValAt mj db 0 doc ids := hV.congr (W.other _ (Ne.symm n1)) fun x hx => W.other _ fun e => hcI (e ▸ hx)
   have liveJ : ∀ x ∈ ids, ∃ b, mj x = some b := fun x hx => Option.isSome_iff_exists.1 (hVj.ids_live x hx)
-  let w := world6 ap cb db ib ids mj c0
-  have flg : ∀ k, 284 ≤ k → k + 4 ≤ 304 → flagAt c0 k = 0 := fun k h1 h2 => by
+  -- the blocks of the caller that nothing writes
+  let R : Nat → Prop := fun x => x ∉ [cb, db, wb, q, allocMetaBlockId, extBlockId] ∧ ∃ b, m x = some b
+  have hRR : ∀ {x}, R x → mj x = m x ∧ (∃ b, me x = some b) := fun {x} h => by
+    obtain ⟨h, b, hb⟩ := h
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h
+    have e := Fe.keep x b hb (by simp; exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2⟩) h.2.2.2.1
+    exact ⟨(kj ⟨b, e⟩ h.2.1 h.2.2.1 h.2.2.2.2.1 h.1).trans (e.trans hb.symm), b, e⟩
+  obtain ⟨os, sc, hx0, hos⟩ := hext
+  have aext : ap ≠ extBlockId := fun e => apN (by rw [ka _ (Ne.symm v3)]; exact ⟨_, hx0⟩) e.symm
+  have extE : me extBlockId = m extBlockId := (kbe _ (Ne.symm v3) (Ne.symm v4)).trans (kab _ (Ne.symm v3) (Ne.symm v7) ⟨_, hx0⟩)
+  have extJ : mj extBlockId = m extBlockId := (kj ⟨_, extE.trans hx0⟩ (Ne.symm v2) (Ne.symm v3) (Ne.symm v7) (Ne.symm v1)).trans extE
+  have hxI : extBlockId ∉ ids := hidE ⟨_, extE.trans hx0⟩
+  let w := world6 ap cb db ib ids R mj c0
+  have flg : ∀ k, 284 ≤ k → k + 4 ≤ 4416 → flagAt c0 k = 0 := fun k h1 h2 => by
     have := ((gz.at (d := k) (k := 4) h1 (by omega)).get hc0).2
     rw [encodeLE_length] at this
     rw [flagAt, this, decodeLE_encodeLE]
   have S : w.St mj A c0 := {
-    env := { arena := hAj, ctx := hc0, ctxLen := Nat.le_trans (by omega) hc0l, ctxArena := g0.fld hc0 (ptrPack_lt2 hap (by omega)), ctxErr := ⟨ev, herr, by simpa [encodeLE_length] using g8.get hc0⟩, cbAp := acb.symm, cbMeta := n6,
-             cbIds := by rw [show w.cb = cb from rfl, hids]; exact List.not_mem_nil, budget := hAbud }
+    env := { arena := hAj, ctx := hc0, ctxRoom := Nat.le_trans (by omega) hc0l, ctxArena := g0.fld hc0 (ptrPack_lt2 hap (by omega)), ctxErr := ⟨ev, herr, by simpa [encodeLE_length] using g8.get hc0⟩, cbAp := acb.symm, cbMeta := n6,
+             cbIds := by rw [show w.cb = cb from rfl, hids]; exact List.not_mem_nil, budget := hAbud, extMem := ⟨_, extJ.trans hx0⟩, apExt := aext.symm, cbExt := Ne.symm v1,
+             extIds := by rw [hids]; exact List.not_mem_nil }
     inv := fun h => absurd (flg 288 (by omega) (by omega)) h
     ctx := CtxTo.refl _
     ro := by
       intro x hx
       refine ⟨rfl, ?_, ?_, by rw [hids]; exact List.not_mem_nil⟩
-      · rcases hx with rfl | rfl | rfl | hx
-        exacts [⟨_, litJ⟩, ⟨_, inpJ⟩, hVj.root.2, liveJ x hx]
-      · rintro (e | e | e) <;> subst e <;> rcases hx with e | e | e | hx
-        exacts [a4k e, aib e, adb e, haI hx, n21 e.symm, n20 e.symm, n11 e.symm, (hfr _ hx).1 rfl, n5 e, n4 e, n1 e, hcI hx]
+      · rcases hx with rfl | rfl | rfl | hx | hx
+        exacts [⟨_, litJ⟩, ⟨_, inpJ⟩, hVj.root.2, liveJ x hx, by obtain ⟨b, hb⟩ := hx.2; exact ⟨b, (hRR hx).1.trans hb⟩]
+      · have hr : R x → x ≠ ap ∧ x ≠ allocMetaBlockId ∧ x ≠ cb ∧ x ≠ extBlockId := fun h => by
+          have h1 := h.1
+          simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h1
+          exact ⟨apN (by rw [ka x h1.2.2.1]; exact h.2), h1.2.2.2.2.1, h1.1, h1.2.2.2.2.2⟩
+        rintro (e | e | e | e) <;> subst e <;> rcases hx with e | e | e | hx | hx
+        exacts [a4k e, aib e, adb e, haI hx, (hr hx).1 rfl, n21 e.symm, n20 e.symm, n11 e.symm, (hfr _ hx).1 rfl, (hr hx).2.1 rfl,
+          n5 e, n4 e, n1 e, hcI hx, (hr hx).2.2.1 rfl, v6 e.symm, v5 e.symm, v2 e.symm, hxI hx, (hr hx).2.2.2 rfl]
+    ext := ⟨os, sc, extJ.trans hx0, hos⟩
     litJ := Or.inl rfl
     lit := litJ }
-  have jv : w.JV (.ptr db 0) (some doc) := World.JV.of S ⟨db, 0, ids, rfl, hVj, Or.inr (Or.inr (Or.inl rfl)), fun x hx => Or.inr (Or.inr (Or.inr hx))⟩
+  have jv : w.JV (.ptr db 0) (some doc) := World.JV.of S ⟨db, 0, ids, rfl, hVj, Or.inr (Or.inr (Or.inl rfl)), fun x hx => Or.inr (Or.inr (Or.inr (Or.inl hx)))⟩
     (fun _ h => by cases h; exact parseDocument_fits hp) (fun _ h => by
       cases h
       exact parseDocument_small (by have : (valueSlice inp jo (jo + jl)).length ≤ inp.length := by simp [valueSlice]; omega
@@ -490,17 +555,38 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
   have O : w.Out mj A q qo 536 := by
     obtain ⟨b, h1, h2⟩ := hRqe
     refine ⟨⟨b, qJ.trans h1, h2, ?_, fun i _ _ B hB => by rw [hAb] at hB; cases hB⟩, ?_⟩
-    · rintro (e | e | e)
-      exacts [aq e.symm, n18 e, n3 e.symm]
-    · rintro (e | e | e | hx)
-      exacts [n17 e, n16 e, n8 e.symm, hqI hx]
+    · rintro (e | e | e | e)
+      exacts [aq e.symm, n18 e, n3 e.symm, v4 e]
+    · rintro (e | e | e | hx | hx)
+      exacts [n17 e, n16 e, n8 e.symm, hqI hx, hx.1 (by simp)]
   have f8 : ∀ {k v}, Fld bs k v → Fld c0 (16 + k) v := fun h => (g16.sub8 h).fld hc0 h.2.2
   have f4 : ∀ {k v}, Fld32 bs k v → Fld32 c0 (16 + k) v := fun h => (g16.sub4 h).fld32 hc0 h.2.2
   obtain ⟨B1, B2, B3⟩ := B
+  have ro : ∀ {b o n}, RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] (.ptr b o) n →
+      ∃ blk, w.J b ∧ b < 4294967295 ∧ o < 4294967296 ∧ mj b = some blk ∧ o + n ≤ blk.length := fun {b o n} h => by
+    rcases h with h | ⟨b', o', blk, h, h1, h2, h3, h4⟩
+    · cases h
+    · injection h with e1 e2; subst e1 e2
+      have hR : R b := ⟨h1, _, h3⟩
+      refine ⟨blk, Or.inr (Or.inr (Or.inr (Or.inr hR))), hlt (fun e => h1 (by simp [e])) (hRR hR).2, h2, (hRR hR).1.trans h3, h4⟩
+  have hbaseJ : w.BaseOk := by
+    rcases hbase with rfl | hb
+    · exact ⟨.null, bl, g248.fld hc0 (by decide), g256.fld32 hc0 hbll, Or.inl rfl⟩
+    · obtain ⟨b, o, _, rfl, _⟩ := id hb
+      obtain ⟨blk, h1, h2, h3, h4, h5⟩ := ro (Or.inr hb)
+      exact ⟨.ptr b o, bl, g248.fld hc0 (ptrPack_lt2 h2 h3), g256.fld32 hc0 hbll, Or.inr ⟨b, o, blk, rfl, h1, h2, h3, h4, h5⟩⟩
+  have hstrJ : w.StreamOk := by
+    rcases hstr with h | ⟨b, o, h, h'⟩
+    · exact Or.inl (h ▸ f8 hB.stream)
+    · obtain ⟨blk, h1, h2, h3, h4, h5⟩ := ro h'
+      exact Or.inr ⟨b, o, blk, h ▸ f8 hB.stream, h1, h2, h3, h4, h5⟩
   have H : w.DocOpts bin P.reqAsset P.vo := {
     base := ⟨by obtain ⟨v, h⟩ := hB.skip; exact ⟨v, f4 h⟩, f4 hB.noOrig⟩
     bin := {
-      noFile := f8 hB.noFile
+      base := hbaseJ
+      read := ⟨_, f8 hB.read⟩
+      free := ⟨_, f8 hB.free⟩
+      maxSize := by obtain ⟨v, h⟩ := hB.maxSize; exact ⟨v, f8 h⟩
       zeroCopy := by obtain ⟨v, h⟩ := hB.zeroCopy; exact ⟨v, f4 h⟩
       isBin := ⟨isb, g280.fld32 hc0 B1, by rcases B3 with ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, _⟩ | ⟨_, rfl, rfl, _⟩ <;> simp⟩
       chunk := by
@@ -517,7 +603,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
         · cases h
         · exact g264.fld hc0 (by decide)
         · cases h }
-    noStream := f8 hB.noStream
+    stream := hstrJ
     req := ⟨P.req, f4 hB.req, rfl⟩
     indices := ⟨P.indices, f4 hB.indices, rfl⟩
     ranges := ⟨P.ranges, f4 hB.ranges, rfl⟩
@@ -527,25 +613,25 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
     (EvArgs.cons (EvE.var b0) (EvArgs.cons (EvE.var b1) (EvArgs.cons (EvE.var b3) EvArgs.nil)))
   refine World.Goal.seq x11 ?_
   have hR' : ∃ mk, s'.mem = mk ∧ v < 4294967296 ∧ ∃ A' c', w.To mj A c0 mk A' c' (Reg q qo 536) ∧
-      (v = 0 → ∃ mo, fromJson bin P.reqAsset doc = some mo ∧ Validate.validate P.vo mo = .ok ∧
+      (v = 0 → ∃ mo, ParsesP P bin doc mo ∧ Validate.validate P.vo mo = .ok ∧
         Holds w.ap w.cb mk A' (World.Rest mj A q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ World.ModelC q qo mo m)) := by
     rcases hR with ⟨v', A', c', h1, h2, h3, h4, _⟩ | ⟨mo, A', c', h1, h2, h3, _, h4⟩
     · cases h3; exact ⟨_, rfl, h1, A', c', h4, fun h => absurd h h2⟩
     · cases h1
-      refine ⟨_, rfl, Nat.lt_trans World.code_ok (by omega), A', c', h3, fun h => ⟨mo, h2, ?_, h4⟩⟩
+      refine ⟨_, rfl, Nat.lt_trans World.code_ok (by omega), A', c', h3, fun h => ⟨mo, (by obtain ⟨files, g1, g2⟩ := h2; exact ⟨files, fun h => g1 (h ▸ f8 hB.read), g2⟩), ?_, h4⟩⟩
       revert h
       cases Validate.validate P.vo mo <;> simp [Code.toC]
   obtain ⟨mk, e, hv32, A', c', T, hok⟩ := hR'
   rw [e]; clear e hR x11
   have kk : ∀ {x}, w.J x → mk x = mj x := fun hx => (T.st.ro _ hx).1
-  have hVk : ValAt mk db 0 doc ids := hVj.congr (kk (Or.inr (Or.inr (Or.inl rfl)))) fun x hx => kk (Or.inr (Or.inr (Or.inr hx)))
+  have hVk : ValAt mk db 0 doc ids := hVj.congr (kk (Or.inr (Or.inr (Or.inl rfl)))) fun x hx => kk (Or.inr (Or.inr (Or.inr (Or.inl hx))))
   -- free the JSON tree
   obtain ⟨ml, x12, hF⟩ := value_free_call (l2.upd 16 (.int IntTy.u32 v)) mk db 0 doc ids _ (EvE.var (i := 1) b1) n11 hVk
   obtain ⟨_, ⟨rb, rb', _, hrb', _⟩, hnone', kl, _, hIl⟩ := hF
-  refine ⟨_, _, ExS.seq x12 (ExS.ret (EvE.var (i := 16) rfl)), v, rfl, hv32, hIl T.st.env.arena.inv, ?_, fun h0 => ?_⟩
+  refine ⟨_, _, ExS.seq x12 (ExS.ret (EvE.var (i := 16) rfl)), v, rfl, hv32, hIl T.st.env.arena.inv, ?_, fun h0 => ?_, ?_⟩
   · -- blocks of the caller
-    have old : ∀ {x b}, me x = some b → x ∉ [cb, db, wb, allocMetaBlockId] → mj x = some b := fun h hS => by
-      simp at hS; exact (kj ⟨_, h⟩ hS.2.1 hS.2.2.1 hS.2.2.2 hS.1).trans h
+    have old : ∀ {x b}, me x = some b → x ∉ [cb, db, wb, allocMetaBlockId, extBlockId] → mj x = some b := fun h hS => by
+      simp at hS; exact (kj ⟨_, h⟩ hS.2.1 hS.2.2.1 hS.2.2.2.1 hS.1).trans h
     refine ⟨fun x b hx hS hq => ?_, ?_⟩
     · have e0 := Fe.keep x b hx hS hq
       have e1 := old e0 hS
@@ -556,7 +642,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
           · exact absurd h hS.2.2.1
           · exact ⟨b, (ka x h).trans hx⟩
         exact apN h1 e
-      have e2 : mk x = some b := T.step.same (by rintro (h | h | h); exacts [hap h, hS.2.2.2 h, hS.1 h]) (by rw [hids]; exact List.not_mem_nil)
+      have e2 : mk x = some b := T.step.same (by rintro (h | h | h | h); exacts [hap h, hS.2.2.2.1 h, hS.1 h, hS.2.2.2.2 h]) (by rw [hids]; exact List.not_mem_nil)
         (fun i h => hq h.1) e1
       exact (kl x hS.2.1 (hidE ⟨b, e0⟩)).trans e2
     · obtain ⟨b, b1, h1, h2, h3, h4⟩ := Fe.model
@@ -565,29 +651,83 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp : Bytes} {opv ev bdv
       rw [g3 i (fun B hB => by rw [hAb] at hB; cases hB) (fun h => by have := h.2; omega), h4 i hi]
   · -- the model
     obtain ⟨mo, h1, h2, h3⟩ := hok h0
-    have hlost : Lost w.ap w.cb mk A' (World.Rest mj A q qo 536) mk ml := by
+    intro mz hmz
+    have live : ∀ x, (∃ b, m x = some b) → x ≠ allocMetaBlockId → ∃ b, mj x = some b := fun x hx hxm => by
+      by_cases h1 : x = cb
+      · exact ⟨c0, h1 ▸ hc0⟩
+      by_cases h2 : x = db
+      · exact h2 ▸ hVj.root.2
+      by_cases h3 : x = wb
+      · obtain ⟨b, g, _⟩ := hRwf
+        exact ⟨b, h3 ▸ (W.other wb (Ne.symm n2)).trans g⟩
+      by_cases h4 : x = q
+      · obtain ⟨b, g⟩ := hRqe.ex; exact ⟨b, h4 ▸ qJ.trans g⟩
+      by_cases h5 : x = extBlockId
+      · exact ⟨_, h5 ▸ extJ.trans hx0⟩
+      obtain ⟨b, hb⟩ := hx
+      exact ⟨b, (hRR ⟨by simp [h1, h2, h3, h4, h5, hxm], b, hb⟩).1.trans hb⟩
+    have hids' : ∀ x ∈ GlTF.C.Proofs.ids A', mj x = none := fun x hx => by
+      rcases T.step.fresh x hx with h | h
+      · rw [hids] at h; cases h
+      · exact h
+    -- the callbacks' block and the context may be anything
+    classical
+    let mk2 : Mem := fun x => if Own w.ap w.cb x then mz x else mk x
+    have hst : StepW w.ap w.cb mk mk2 A' A' (World.Rest mj A q qo 536) :=
+      ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ⟨blk, by simp only [mk2, if_neg ho]; exact hm, rfl, fun _ _ _ => rfl⟩⟩
+    have hlost : Lost w.ap w.cb mk A' (World.Rest mj A q qo 536) mk2 mz := by
       intro x
+      by_cases ho : Own w.ap w.cb x
+      · exact Or.inl (by simp only [mk2, if_pos ho])
+      simp only [mk2, if_neg ho]
       by_cases hx : x = db ∨ x ∈ ids
-      · have hJ : w.J x := Or.inr (Or.inr hx)
+      · have hJ : w.J x := by
+          rcases hx with h | h
+          exacts [Or.inr (Or.inr (Or.inl h)), Or.inr (Or.inr (Or.inr (Or.inl h)))]
         obtain ⟨_, ⟨b, hb⟩, ho, _⟩ := S.ro x hJ
         exact Or.inr ⟨ho, fun i _ => ⟨⟨⟨b, hb⟩, fun B hB => by rw [hAb] at hB; cases hB⟩, fun h => O.notJ (h.1 ▸ hJ)⟩⟩
       · simp only [not_or] at hx
-        exact Or.inl (kl x hx.1 hx.2)
-    obtain ⟨g1, g2⟩ := h3 mk A' ml (StepTo.refl _ _ _ _ _) T.st.env.own hlost
-    have hAl : ArenaAt ml ap A' := by
+        rcases hmz x with h | ⟨h1, h2, h3, h4, _⟩
+        · exact Or.inl (h.trans (kl x hx.1 hx.2))
+        · exact Or.inr ⟨ho, fun i _ => ⟨⟨live x h4 h2, fun B hB => by rw [hAb] at hB; cases hB⟩, fun h => h1 h.1⟩⟩
+    obtain ⟨g1, g2⟩ := h3 mk2 A' mz hst T.st.env.own hlost
+    have hAl : ArenaAt mz ap A' := by
       refine T.st.env.arena.same (fun x hx => ?_) fun x hx => ?_
       · have hd : x ≠ db ∧ x ∉ ids := by
           have hno : ¬ w.J x := fun hJ => by
             obtain ⟨_, _, ho, hi⟩ := T.st.ro x hJ
             rcases hx with h | h | h
             exacts [ho (Or.inl h), hi h, ho (Or.inr (Or.inl h))]
-          exact ⟨fun h => hno (Or.inr (Or.inr (Or.inl h))), fun h => hno (Or.inr (Or.inr (Or.inr h)))⟩
-        exact kl x hd.1 hd.2
-      · by_cases hi : x ∈ ids
-        · exact hnone' x hi
-        · rw [kl x (fun e => by obtain ⟨_, b, hb⟩ := hVk.root; rw [← e, hx] at hb; cases hb) hi]; exact hx
-    have litL : ml 4096 = some Gen.literals := (kl 4096 (Ne.symm n10) (hidE ⟨_, litE⟩)).trans T.st.lits
+          exact ⟨fun h => hno (Or.inr (Or.inr (Or.inl h))), fun h => hno (Or.inr (Or.inr (Or.inr (Or.inl h))))⟩
+        refine Eq.trans ?_ (kl x hd.1 hd.2)
+        rcases hmz x with h | ⟨h1, h2, h3, h4, _⟩
+        · exact h
+        · rcases hx with h | h | h
+          · refine absurd ?_ (apN (x := x) ?_)
+            · exact h
+            · by_cases hw : x = wb
+              · exact hw ▸ hRwa.ex
+              · rw [ka x hw]; exact h4
+          · obtain ⟨b, hb⟩ := live x h4 h2
+            rw [hids' x h] at hb; cases hb
+          · exact absurd h h2
+      · have hl : ml x = none := by
+          by_cases hi : x ∈ ids
+          · exact hnone' x hi
+          · rw [kl x (fun e => by obtain ⟨_, b, hb⟩ := hVk.root; rw [← e, hx] at hb; cases hb) hi]; exact hx
+        rcases hmz x with h | ⟨_, _, _, _, h⟩
+        exacts [h.trans hl, h hl]
+    have litL : mz 4096 = some Gen.literals := by
+      rcases hmz 4096 with h | ⟨_, _, h, _⟩
+      · exact h.trans ((kl 4096 (Ne.symm n10) (hidE ⟨_, litE⟩)).trans T.st.lits)
+      · exact absurd rfl h
     obtain ⟨mblk, hL⟩ := World.modelLayout litL g2
     exact ⟨doc, mo, ap, A', mblk, hp, h1, h2, hAl, g1, g2, hL⟩
+  · -- the callbacks
+    have hfre : P.free ≠ 0 → w.freeSet := fun h hf => h (World.Fld.inj (f8 hB.free) hf)
+    intro o1 s1 e1 l1
+    obtain ⟨l, s', g1, g2, g3⟩ := T.ext o1 s1 (extJ.trans e1) l1
+    have he : ∃ b, me extBlockId = some b := ⟨_, extE.trans hx0⟩
+    exact ⟨l, s', (kl _ (Ne.symm v2) hxI).trans g1, g2, fun h => g3 (hfre h)⟩
 
 end GlTF.C.Proofs

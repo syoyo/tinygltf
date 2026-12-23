@@ -2,6 +2,7 @@
   T5: from the JSON document to the model.
 -/
 import GlTF.C.Proofs.T5Layout
+import GlTF.C.Proofs.T5Stream
 
 namespace GlTF.C.Proofs
 open GlTF GlTF.C GlTF.Json GlTF.FromJson
@@ -32,30 +33,30 @@ theorem ne_ev {v : Nat} {i : Nat} (h : lc i = some (.int IntTy.u32 v)) (hv : v <
     (by simp [evalBin, isPtr, evalBinInt, binInt, intOf, IntTy.u32, IntTy.modulus, boolVal])
 
 /-- One top-level array. -/
-theorem sec_run {α : Type} {S sz : Nat} {C : Nat → Nat → α → Mem → Prop} {spec : Value → String → Option (List α)}
-    (hS : w.SecOk S sz C spec) (dst : Nat) (key : String) (r : w.Run m0 A0 c0 q qo N F Q m A c) (a : w.Args lc jo jp op ov q qo)
+theorem sec_run {α : Type} {S sz : Nat} {C : Nat → Nat → α → Mem → Prop} {P : Value → String → List α → Prop}
+    (hS : w.SecOkP S sz C P) (dst : Nat) (key : String) (r : w.Run m0 A0 c0 q qo N F Q m A c) (a : w.Args lc jo jp op ov q qo)
     (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hd2 : offE jp ce = some (d + 8)) (hN : d + 12 ≤ N)
     (hF : ⟨d, 12, ArrZ q (qo + d)⟩ ∈ F) :
     ∃ v m' A' c' x, v < 4294967296 ∧ ExS Gen.prog ⟨lc, m, false⟩ (.call (some dst) S [.var 0, .var jo, .const kp, pe, ce]) .normal
         ⟨lc.upd dst (.int IntTy.u32 v), m', false⟩ ∧
-      w.Run m0 A0 c0 q qo N (⟨d, 12, ArrC sz C q (qo + d) x⟩ :: cutFd d 12 F) (Q ∧ (if v = 0 then spec ov key else none) = some x) m' A' c' := by
+      w.Run m0 A0 c0 q qo N (⟨d, 12, ArrC sz (Full sz C) q (qo + d) x⟩ :: cutFd d 12 F) (Q ∧ (v = 0 ∧ P ov key x)) m' A' c' := by
   obtain ⟨v, m', hv, hx, hr⟩ := hS (d := dst) (args := [.var 0, .var jo, .const kp, pe, ce]) r.T.st (r.out.sub (qo' := qo + d) (n' := 12) (by omega) (by omega)) (r.now hF) a.jv hk
     (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.const _) (EvArgs.cons
       (r.out.offE a.hp hd (by omega)) (EvArgs.cons (by rw [Nat.add_assoc]; exact r.out.offE a.hp hd2 (by omega)) EvArgs.nil)))))
-  obtain ⟨A', c', x, r'⟩ := r.res hN hr
+  obtain ⟨A', c', x, r'⟩ := r.resP hN hr
   exact ⟨v, m', A', c', x, hv, hx, r'⟩
 
 /-- What a failing step leaves. -/
 def Bad (w : World) (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo N : Nat) (o : Outcome) (s : State) : Prop :=
-  ∃ v A' c', v < 4294967296 ∧ v ≠ 0 ∧ o = .ret (some (.int IntTy.u32 v)) ∧ w.To m0 A0 c0 s.mem A' c' (Reg q qo N) ∧ hasErr c'
+  ∃ v A' c', v < 4294967296 ∧ v ≠ 0 ∧ o = .ret (some (.int IntTy.u32 v)) ∧ w.To m0 A0 c0 s.mem A' c' (Reg q qo N) ∧ (hasErr c' ∨ v = 70)
 
 /-- `err = section(...); if (err) return err;` -/
-theorem Goal.sec {α : Type} {S sz : Nat} {C : Nat → Nat → α → Mem → Prop} {spec : Value → String → Option (List α)}
-    (hS : w.SecOk S sz C spec) (key : String) (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s)
+theorem Goal.sec {α : Type} {S sz : Nat} {C : Nat → Nat → α → Mem → Prop} {P : Value → String → List α → Prop}
+    (hS : w.SecOkP S sz C P) (key : String) (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s)
     (r : w.Run m0 A0 c0 q qo N F Q m A c) (a : w.Args lc jo jp op ov q qo)
     (hk : w.Key kp (str key)) (hd : offE jp pe = some d) (hd2 : offE jp ce = some (d + 8)) (hN : d + 12 ≤ N)
     (hF : ⟨d, 12, ArrZ q (qo + d)⟩ ∈ F)
-    (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 12, ArrC sz C q (qo + d) x⟩ :: cutFd d 12 F) (Q ∧ spec ov key = some x) m' A' c' →
+    (k : ∀ m' A' c' x, w.Run m0 A0 c0 q qo N (⟨d, 12, ArrC sz (Full sz C) q (qo + d) x⟩ :: cutFd d 12 F) (Q ∧ P ov key x) m' A' c' →
       Wp Post (lc.upd dst (.int IntTy.u32 0)) m' rest) :
     Wp Post lc m (.seq (.call (some dst) S [.var 0, .var jo, .const kp, pe, ce])
       (.seq (.ite (.bin .ne (some IntTy.u32) (.cast IntTy.u32 (.var dst)) (.cast IntTy.u32 (.const (.int IntTy.i32 0)))) (.ret (some (.var dst))) .skip) rest)) := by
@@ -63,26 +64,87 @@ theorem Goal.sec {α : Type} {S sz : Nat} {C : Nat → Nat → α → Mem → Pr
   have hd0 : (lc.upd dst (.int IntTy.u32 v)) dst = some (.int IntTy.u32 v) := by simp [Locals.upd]
   refine Goal.seq hx (Goal.guard (ne_ev hd0 hv) (truthy_boolVal _) (fun h => ?_) fun h => ?_)
   · have h0 : v ≠ 0 := by simpa using h
-    exact ⟨_, _, ExS.ret (EvE.var hd0), ⟨_, rfl⟩, fail _ _ ⟨v, A', c', hv, h0, rfl, r'.T, Classical.byContradiction fun he => by
-      have := (r'.sp he).2; simp [h0] at this⟩⟩
+    exact ⟨_, _, ExS.ret (EvE.var hd0), ⟨_, rfl⟩, fail _ _ ⟨v, A', c', hv, h0, rfl, r'.T, Or.inl (Classical.byContradiction fun he => h0 (r'.sp he).2.1)⟩⟩
   · have h0 : v = 0 := by simpa using h
     subst h0
-    simp only [if_true] at r'
-    exact k _ _ _ x r'
-
-/-- No stream callbacks. -/
-theorem stream_ev (hst : Fld w.c0 184 0) (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) :
-    EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.field (.var 0) 16) 168)) .null := by
-  have hcl := S.env.ctxLen
-  exact ctx_field_ptr (x := none) (o := 184) S (EvE.field (r := .ptr w.cb 184) (evFieldVar (o := 16) h0 S.env.ctx (by omega))
-    (by simp only [ptrAddN, S.env.ctx]; exact if_pos (by omega))) hst (by simp) (by omega)
-
-theorem Goal.stream {st : Stmt} (hst : Fld w.c0 184 0) (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) (k : Wp Post lc m rest) :
-    Wp Post lc m (.seq (.ite (.load .ptr (.field (.field (.var 0) 16) 168)) st .skip) rest) :=
-  Goal.seq (ExS.ite (bc := false) (stream_ev hst S h0) rfl ExS.skip) k
+    exact k _ _ _ x (r'.weaken (fun f hf => ⟨f, hf, rfl, rfl, fun _ h => h⟩) fun _ h => ⟨h.1, h.2.2⟩)
 
 theorem Args.upd {v : Val} (a : w.Args lc jo jp op ov q qo) (h : 0 ≠ dst ∧ jo ≠ dst ∧ jp ≠ dst) : w.Args (lc.upd dst v) jo jp op ov q qo :=
   ⟨by simp [Locals.upd, h.1, a.h0], by simp [Locals.upd, h.2.1, a.ho], by simp [Locals.upd, h.2.2, a.hp], a.jv⟩
+
+theorem stream_ptr (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) : EvE Gen.prog ⟨lc, m, false⟩ (.field (.field (.var 0) 16) 168) (.ptr w.cb 184) := by
+  have hcl := S.env.ctxLen
+  exact EvE.field (r := .ptr w.cb 184) (evFieldVar (o := 16) h0 S.env.ctx (by omega)) (by simp only [ptrAddN, S.env.ctx]; exact if_pos (by omega))
+
+/-- `if (opts.stream) { err = tg3__stream_x(opts.stream, ...); if (err) return err; }` -/
+theorem stream_blk {G : Nat} {fn : Func} {args : List Expr} {vs : List Val} (hst : w.StreamOk) (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s)
+    (r : w.Run m0 A0 c0 q qo N F Q m A c) (h0 : lc 0 = some (.ptr w.cb 0)) (hG : Gen.prog G = some fn) (hl : fn.params.length = vs.length + 1)
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs)
+    (h : ∀ b o blk, w.J b → w.mj b = some blk → o + 128 ≤ blk.length → Wp (w.StreamR m A c) (frameLocals fn.params (.ptr b o :: vs)) m fn.body)
+    (k : ∀ m' lc', (lc' = lc ∨ lc' = lc.upd dst (.int IntTy.u32 0)) → w.Run m0 A0 c0 q qo N F Q m' A c → Post .normal ⟨lc', m', false⟩) :
+    Wp Post lc m (.ite (.load .ptr (.field (.field (.var 0) 16) 168)) (.seq (.call (some dst) G (.load .ptr (.field (.field (.var 0) 16) 168) :: args))
+      (.ite (.bin .ne (some IntTy.u32) (.cast IntTy.u32 (.var dst)) (.cast IntTy.u32 (.const (.int IntTy.i32 0)))) (.ret (some (.var dst))) .skip)) .skip) := by
+  have S := r.T.st
+  rcases hst with hf | ⟨b, o, blk, hf, h1, h2, h3, h4, h5⟩
+  · exact ⟨_, _, ExS.ite (bc := false) (ctx_field_ptr (x := none) (o := 184) S (stream_ptr S h0) hf (by simp) (by omega)) rfl ExS.skip, k _ _ (Or.inl rfl) r⟩
+  have e : EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.field (.var 0) 16) 168)) (.ptr b o) :=
+    evLoadFldPtr' (stream_ptr S h0) S.env.ctx (hf.ctxTo S.ctx (by omega)) (by omega) h3
+  obtain ⟨o, s', hx, v, hv, rfl, T⟩ := h b o blk h1 h4 h5
+  have x := ExS.call_dst (d := dst) (EvArgs.cons e ha) hG (by simpa using hl) hx
+  have hd0 : (lc.upd dst (.int IntTy.u32 v)) dst = some (.int IntTy.u32 v) := by simp [Locals.upd]
+  have hv32 : v < 4294967296 := by omega
+  rcases hv with rfl | rfl
+  · exact ⟨_, _, ExS.ite (bc := true) e rfl (ExS.seq x (ExS.ite (bc := false) (ne_ev hd0 hv32) rfl ExS.skip)), k _ _ (Or.inr rfl) (r.nil T.to)⟩
+  · exact ⟨_, _, ExS.ite (bc := true) e rfl (ExS.seq x (ExS.ite (bc := true) (ne_ev hd0 hv32) rfl (ExS.ret (EvE.var hd0)))),
+      fail _ _ ⟨70, A, c, by omega, by omega, rfl, (r.nil T.to).T, Or.inr rfl⟩⟩
+
+/-- Streaming the array at `(q, qo + d)`. -/
+theorem stream_arr {G ko sz : Nat} {α : Type} {C : Nat → Nat → α → Mem → Prop} {xs : List α} (hG : Gen.prog G = some (streamF ko sz)) (hko : ko + 8 ≤ 128)
+    (hst : w.StreamOk) (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s) (r : w.Run m0 A0 c0 q qo N F Q m A c) (h0 : lc 0 = some (.ptr w.cb 0))
+    (hp : lc jp = some (.ptr q qo)) (hd : offE jp pe = some d) (hd2 : offE jp ce = some (d + 8)) (hN : d + 12 ≤ N)
+    (hF : ⟨d, 12, ArrC sz (Full sz C) q (qo + d) xs⟩ ∈ F)
+    (k : ∀ m' lc', (lc' = lc ∨ lc' = lc.upd dst (.int IntTy.u32 0)) → w.Run m0 A0 c0 q qo N F Q m' A c → Post .normal ⟨lc', m', false⟩) :
+    Wp Post lc m (.ite (.load .ptr (.field (.field (.var 0) 16) 168)) (.seq (.call (some dst) G [.load .ptr (.field (.field (.var 0) 16) 168), .load .ptr pe, .load (.int IntTy.u32) ce])
+      (.ite (.bin .ne (some IntTy.u32) (.cast IntTy.u32 (.var dst)) (.cast IntTy.u32 (.const (.int IntTy.i32 0)))) (.ret (some (.var dst))) .skip)) .skip) := by
+  obtain ⟨pv, e1, e2, hn, hel⟩ := elems_readable (w := w) ((r.fd _ hF).2.clean r.T.st.env.own)
+  exact stream_blk (vs := [pv, .int IntTy.u32 xs.length]) hst fail r h0 hG rfl
+    (EvArgs.cons (e1 (r.out.offE hp hd (by omega))) (EvArgs.cons (e2 (by rw [Nat.add_assoc]; exact r.out.offE hp hd2 (by omega))) EvArgs.nil))
+    (fun b o blk h1 h2 h3 => stream_body r.T.st h1 h2 h3 hko hn hel) k
+
+theorem Args.of {lc' : Locals} {v : Val} (a : w.Args lc jo jp op ov q qo) (h : 0 ≠ dst ∧ jo ≠ dst ∧ jp ≠ dst) (e : lc' = lc ∨ lc' = lc.upd dst v) :
+    w.Args lc' jo jp op ov q qo := by
+  rcases e with rfl | rfl
+  · exact a
+  · exact a.upd h
+
+theorem Goal.then {st : Stmt} (h : Wp (fun o s => (o = .normal ∧ s.ro = false ∧ Wp Post s.locals s.mem rest) ∨ ((∃ r, o = .ret r) ∧ Post o s)) lc m st) :
+    Wp Post lc m (.seq st rest) := Goal.either (fun l m => Wp Post l m rest) h fun _ _ h => h
+
+theorem Bad.ret {o : Outcome} {s : State} (h : w.Bad m0 A0 c0 q qo N o s) : ∃ r, o = .ret r := by
+  obtain ⟨_, _, _, _, _, rfl, _⟩ := h; exact ⟨_, rfl⟩
+
+theorem Goal.stream {G ko sz : Nat} {α : Type} {C : Nat → Nat → α → Mem → Prop} {xs : List α} (hG : Gen.prog G = some (streamF ko sz)) (hko : ko + 8 ≤ 128)
+    (hst : w.StreamOk) (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s) (r : w.Run m0 A0 c0 q qo N F Q m A c) (a : w.Args lc jo jp op ov q qo)
+    (hd : offE jp pe = some d) (hd2 : offE jp ce = some (d + 8)) (hN : d + 12 ≤ N)
+    (hF : ⟨d, 12, ArrC sz (Full sz C) q (qo + d) xs⟩ ∈ F) (hdst : 0 ≠ dst ∧ jo ≠ dst ∧ jp ≠ dst)
+    (k : ∀ m' lc', w.Args lc' jo jp op ov q qo → w.Run m0 A0 c0 q qo N F Q m' A c → Wp Post lc' m' rest) :
+    Wp Post lc m (.seq (.ite (.load .ptr (.field (.field (.var 0) 16) 168)) (.seq (.call (some dst) G [.load .ptr (.field (.field (.var 0) 16) 168), .load .ptr pe, .load (.int IntTy.u32) ce])
+      (.ite (.bin .ne (some IntTy.u32) (.cast IntTy.u32 (.var dst)) (.cast IntTy.u32 (.const (.int IntTy.i32 0)))) (.ret (some (.var dst))) .skip)) .skip) rest) :=
+  Goal.then (stream_arr hG hko hst (fun o s h => Or.inr ⟨h.ret, fail o s h⟩) r a.h0 a.hp hd hd2 hN hF fun m' lc' e r' => Or.inl ⟨rfl, rfl, k m' lc' (a.of hdst e) r'⟩)
+
+theorem Goal.streamAsset (hst : w.StreamOk) (fail : ∀ o s, w.Bad m0 A0 c0 q qo 536 o s → Post o s) (r : w.Run m0 A0 c0 q qo 536 F Q m A c)
+    (a : w.Args lc 1 2 op ov q qo) (k : ∀ m' lc', w.Args lc' 1 2 op ov q qo → w.Run m0 A0 c0 q qo 536 F Q m' A c → Wp Post lc' m' rest) :
+    Wp Post lc m (.seq (.ite (.load .ptr (.field (.field (.var 0) 16) 168)) (.seq (.call (some 4) 231 [.load .ptr (.field (.field (.var 0) 16) 168), .field (.var 2) 328])
+      (.ite (.bin .ne (some IntTy.u32) (.cast IntTy.u32 (.var 4)) (.cast IntTy.u32 (.const (.int IntTy.i32 0)))) (.ret (some (.var 4))) .skip)) .skip) rest) := by
+  obtain ⟨blk, hO⟩ := r.out.ex
+  have hOl := hO.len
+  exact Goal.then (stream_blk (vs := [.ptr q (qo + 328)]) (fn := Gen.tg3__stream_asset) hst (fun o s h => Or.inr ⟨h.ret, fail o s h⟩) r a.h0 rfl rfl
+    (EvArgs.cons (r.out.offE a.hp rfl (by omega)) EvArgs.nil) (fun b o blk h1 h2 h3 => stream_asset_body r.T.st h1 h2 h3 hO.mem (by omega))
+    fun m' lc' e r' => Or.inl ⟨rfl, rfl, k m' lc' (a.of (by omega) e) r'⟩)
+
+/-- Any answers of the caller's `read_file`; without that function there are no files. -/
+def BuffersP (w : World) (bin : Bin) (ov : Value) (key : String) (xs : List Buffer) : Prop :=
+  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ => none) ∧ sectionIdx (fun i => buffer bin (files i) i) ov key = some xs
 
 /-! ### The sections -/
 
@@ -90,7 +152,20 @@ section
 variable (hopt : w.Opts)
 include hopt
 theorem files_ok : w.SecOk 189 104 UnitC (section' file) := section_ok (f := 187) rfl (by omega) (ObjOk.el (file_ok hopt))
-theorem buffers_ok {bin : Bin} (hb : w.BinOk bin) : w.SecOk 190 128 BufferC (sectionIdx (buffer bin)) := section_ok (f := 165) rfl (by omega) (buffer_ok hopt hb)
+theorem buffers_ok {bin : Bin} (hb : w.BinOk bin) : w.SecOkP 190 128 BufferC (w.BuffersP bin) := by
+  intro m A c q qo d lc args op kp ov key S O hz hv hk ha
+  obtain ⟨r, m', hr, hx, A', c', x, T, H, hs⟩ := sectionP_ok (f := 165) (F := 190) rfl (by omega) (buffer_ok hopt hb) S O hz hv hk ha (d := d)
+  refine ⟨r, m', hr, hx, A', c', x, T, H, fun he => ?_⟩
+  obtain ⟨h0, h1, h2⟩ := hs he
+  have h3 : ∀ i, ∃ f : Option Nat, (Fld w.c0 88 0 → f = none) ∧ (i < (arr ov key).length → ∃ y es, x[i]? = some y ∧ (arr ov key)[i]? = some (.object es) ∧
+      buffer bin f i (.object es) = some y) := fun i => by
+    by_cases hi : i < (arr ov key).length
+    · obtain ⟨y, es, g1, g2, f, g3, g4⟩ := h2 i hi
+      exact ⟨f, g3, fun _ => ⟨y, es, g1, g2, g4⟩⟩
+    · exact ⟨none, fun _ => rfl, fun h => absurd h hi⟩
+  refine ⟨h0, fun i => (h3 i).choose, fun h => funext fun i => (h3 i).choose_spec.1 h, mapM_zipIdx h1 fun i hi => ?_⟩
+  obtain ⟨y, es, g1, g2, g3⟩ := (h3 i).choose_spec.2 hi
+  rw [g1, g2]; simpa using g3
 theorem bufferViews_ok : w.SecOk 191 128 BufferViewC (section' bufferView) := section_ok (f := 166) rfl (by omega) (ObjOk.el (bufferView_ok hopt))
 theorem accessors_ok : w.SecOk 192 416 AccessorC (section' accessor) := section_ok (f := 161) rfl (by omega) (ObjOk.el (accessor_ok hopt))
 theorem meshes_ok : w.SecOk 193 120 MeshC (section' mesh) := section_ok (f := 175) rfl (by omega) (ObjOk.el (mesh_ok hopt))
@@ -111,8 +186,8 @@ end
 /-! ### KHR_lights_punctual and KHR_audio -/
 
 def khrFds (q qo : Nat) (F : List Fd) (x : List Light) (y : List AudioSource) (z : List AudioEmitter) : List Fd :=
-  ⟨232, 12, ArrC 264 EmitterC q (qo + 232) z⟩ :: cutFd 232 12 (⟨248, 12, ArrC 128 AudioSourceC q (qo + 248) y⟩ :: cutFd 248 12
-    (⟨216, 12, ArrC 232 LightC q (qo + 216) x⟩ :: cutFd 216 12 F))
+  ⟨232, 12, ArrC 264 (Full 264 EmitterC) q (qo + 232) z⟩ :: cutFd 232 12 (⟨248, 12, ArrC 128 (Full 128 AudioSourceC) q (qo + 248) y⟩ :: cutFd 248 12
+    (⟨216, 12, ArrC 232 (Full 232 LightC) q (qo + 216) x⟩ :: cutFd 216 12 F))
 
 def khrQ (ov : Value) (x : List Light) (y : List AudioSource) (z : List AudioEmitter) : Prop :=
   ifObj (ext? ov "KHR_lights_punctual") [] (section' light · "lights") = some x ∧
@@ -130,7 +205,11 @@ theorem Run.absent {α : Type} {sz : Nat} {C : Nat → Nat → α → Mem → Pr
   · exact ⟨_, hF, rfl, rfl, fun _ h => arrC_zero h⟩
   · exact ⟨f, (mem_cutFd hf).1, rfl, rfl, fun _ h => h⟩
 
-theorem khr_ok (hopt : w.Opts) (hst : Fld w.c0 184 0) {args : List Expr} (r : w.Run m0 A0 c0 q qo 536 F Q m A c) (hv : w.JV op (some ov))
+theorem arrC_full {α : Type} {sz n : Nat} {C : Nat → Nat → α → Mem → Prop} {q qo : Nat} {xs : List α} {m : Mem} (h : ArrC sz (Full n C) q qo xs m) : ArrC sz C q qo xs m := by
+  obtain ⟨h1, h2, h3⟩ := h
+  exact ⟨h1, h2, h3.imp id fun ⟨b, o, g1, g2, g3, g4⟩ => ⟨b, o, g1, g2, g3, fun i hi => (g4 i hi).1⟩⟩
+
+theorem khr_ok (hopt : w.Opts) (hst : w.StreamOk) {args : List Expr} (r : w.Run m0 A0 c0 q qo 536 F Q m A c) (hv : w.JV op (some ov))
     (h1 : ⟨216, 12, ArrZ q (qo + 216)⟩ ∈ F) (h2 : ⟨248, 12, ArrZ q (qo + 248)⟩ ∈ F) (h3 : ⟨232, 12, ArrZ q (qo + 232)⟩ ∈ F)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, op, .ptr q qo]) :
     ∃ v s', v < 4294967296 ∧ ExS Gen.prog ⟨lc, m, false⟩ (.call (some 4) 206 args) .normal ⟨lc.upd 4 (.int IntTy.u32 v), s'.mem, false⟩ ∧
@@ -155,7 +234,7 @@ theorem khr_ok (hopt : w.Opts) (hst : Fld w.c0 184 0) {args : List Expr} (r : w.
       | none => rfl
       | some v => rw [hg] at h; cases v <;> simp [isObjV] at h <;> rfl
     refine ⟨_, _, ExS.ret (EvE.cast (EvE.const _) (vfree_cast_u32_i32 0 (by omega))), ⟨_, rfl⟩, Or.inr ⟨rfl, A, c, [], [], [], ?_⟩⟩
-    have r3 := ((r.absent (sz := 232) (C := LightC) h1 trivial).absent (sz := 128) (C := AudioSourceC) (List.mem_cons_of_mem _ h2') trivial).absent (sz := 264) (C := EmitterC)
+    have r3 := ((r.absent (sz := 232) (C := Full 232 LightC) h1 trivial).absent (sz := 128) (C := Full 128 AudioSourceC) (List.mem_cons_of_mem _ h2') trivial).absent (sz := 264) (C := Full 264 EmitterC)
       (List.mem_cons_of_mem _ (cutFd_keep (List.mem_cons_of_mem _ (cutFd_keep h3 (Or.inl (by simp)))) (Or.inr (by simp)))) trivial
     exact r3.weaken (fun f hf => ⟨f, hf, rfl, rfl, fun _ h => h⟩) fun _ h => ⟨h.1.1.1, by simp [khrQ, ext?, hn, ifObj]⟩
   obtain ⟨es, he⟩ : ∃ es, get? ov (str "extensions") = some (.object es) := by
@@ -173,12 +252,13 @@ theorem khr_ok (hopt : w.Opts) (hst : Fld w.c0 184 0) {args : List Expr} (r : w.
   have b5 : l' 5 = some p5 := by rw [← hl']; rfl
   clear hl' e1 a
   refine Goal.either (fun l1 m1 => (l1 0 = some (.ptr w.cb 0) ∧ l1 2 = some (.ptr q qo) ∧ l1 5 = some p5) ∧ ∃ A1 c1 x,
-      w.Run m0 A0 c0 q qo 536 (⟨216, 12, ArrC 232 LightC q (qo + 216) x⟩ :: cutFd 216 12 F)
+      w.Run m0 A0 c0 q qo 536 (⟨216, 12, ArrC 232 (Full 232 LightC) q (qo + 216) x⟩ :: cutFd 216 12 F)
         (Q ∧ ifObj (ext? ov "KHR_lights_punctual") [] (section' light · "lights") = some x) m1 A1 c1) ?_ ?_
   · refine Goal.isObj r.T.st b4 hp4 (fun v hov hv4 => ?_) fun hn => ?_
     · refine Goal.sec (lights_ok hopt) "lights" (fun o s h => Or.inr ⟨by obtain ⟨_, _, _, _, _, rfl, _⟩ := id h; exact ⟨_, rfl⟩, Or.inl h⟩) r
         ⟨b0, b4, b2, hv4⟩ (by key_lit r.T.st) rfl rfl (by omega) h1 fun m1 A1 c1 x r1 => ?_
-      refine ⟨_, _, ExS.ite (bc := false) (stream_ev hst r1.T.st (by exact b0)) rfl ExS.skip, Or.inl ⟨rfl, rfl, ⟨b0, b2, b5⟩, A1, c1, x, ?_⟩⟩
+      refine stream_arr (dst := 6) (jp := 2) (d := 216) (G := 245) (ko := 112) rfl (by omega) hst (fun o s h => Or.inr ⟨h.ret, Or.inl h⟩) r1 (by exact b0) (by exact b2) rfl rfl (by omega)
+        (List.mem_cons_self ..) fun m' lc' e r1 => Or.inl ⟨rfl, rfl, by rcases e with rfl | rfl <;> exact ⟨b0, b2, b5⟩, A1, c1, x, ?_⟩
       rw [hext, hov]; exact r1
     · refine Goal.skip (Or.inl ⟨rfl, rfl, ⟨b0, b2, b5⟩, A, c, [], r.absent h1 ?_⟩)
       rw [hext, hn]; rfl
@@ -193,15 +273,14 @@ theorem khr_ok (hopt : w.Opts) (hst : Fld w.c0 184 0) {args : List Expr} (r : w.
         (List.mem_cons_of_mem _ (cutFd_keep (List.mem_cons_of_mem _ (cutFd_keep h3 (Or.inl (by simp)))) (Or.inr (by simp))))
       refine Goal.seq hx (Goal.ite (ne_ev (i := 6) rfl hk) (truthy_boolVal _) (fun h => ?_) fun h => ?_)
       · have h0 : k ≠ 0 := by simpa using h
-        exact ⟨_, _, ExS.ret (EvE.var (i := 6) rfl), Or.inr ⟨⟨_, rfl⟩, Or.inl ⟨k, A3, c3, hk, h0, rfl, r3.T, Classical.byContradiction fun he => by
-          have := (r3.sp he).2; simp [h0] at this⟩⟩⟩
+        exact ⟨_, _, ExS.ret (EvE.var (i := 6) rfl), Or.inr ⟨⟨_, rfl⟩, Or.inl ⟨k, A3, c3, hk, h0, rfl, r3.T, Or.inl (Classical.byContradiction fun he => h0 (r3.sp he).2.1)⟩⟩⟩
       · have h0 : k = 0 := by simpa using h
         subst h0
         refine Goal.skip (Or.inl ⟨rfl, rfl, A3, c3, y, z, r3.weaken (fun f hf => ⟨f, hf, rfl, rfl, fun _ h => h⟩) fun _ h => ⟨h.1.1.1, h.1.1.2, ?_, ?_⟩⟩)
         · rw [hext, hov]; exact h.1.2
-        · rw [hext, hov]; exact h.2
+        · rw [hext, hov]; exact h.2.2
     · refine Goal.skip (Or.inl ⟨rfl, rfl, A1, c1, [], [], ?_⟩)
-      have r3 := (r1.absent (sz := 128) (C := AudioSourceC) (List.mem_cons_of_mem _ h2') trivial).absent (sz := 264) (C := EmitterC)
+      have r3 := (r1.absent (sz := 128) (C := Full 128 AudioSourceC) (List.mem_cons_of_mem _ h2') trivial).absent (sz := 264) (C := Full 264 EmitterC)
         (List.mem_cons_of_mem _ (cutFd_keep (List.mem_cons_of_mem _ (cutFd_keep h3 (Or.inl (by simp)))) (Or.inr (by simp)))) trivial
       exact r3.weaken (fun f hf => ⟨f, hf, rfl, rfl, fun _ h => h⟩) fun _ h => ⟨h.1.1.1, h.1.1.2, by rw [hext, hn]; rfl, by rw [hext, hn]; rfl⟩
   · rintro l2 m2 ⟨A2, c2, y, z, r2⟩
@@ -214,16 +293,20 @@ theorem khr_ok (hopt : w.Opts) (hst : Fld w.c0 184 0) {args : List Expr} (r : w.
 def ModelInit (av q qo : Nat) (m : Mem) : Prop :=
   At m q (qo + 0) (encodeLE 8 av) ∧ Zs q (qo + 8) 284 m ∧ I32 q (qo + 292) (-1) m ∧ Zs q (qo + 296) 240 m
 
-/-- The parse options as the specification sees them. Callbacks other than the
-    allocator are absent. -/
+/-- The parse options as the specification sees them. -/
 structure DocOpts (w : World) (bin : Bin) (req : Bool) (o : Validate.Options) : Prop where
   base : w.Opts
   bin : w.BinOk bin
-  noStream : Fld w.c0 184 0
+  stream : w.StreamOk
   req : ∃ n, Fld32 w.c0 16 n ∧ decide (n % 2 = 1) = req
   indices : ∃ n, Fld32 w.c0 232 n ∧ decide (n ≠ 0) = o.validateIndices
   ranges : ∃ n, Fld32 w.c0 236 n ∧ decide (n ≠ 0) = o.validateRanges
   strict : ∃ n, Fld32 w.c0 20 n ∧ decide (n = 1) = (o.strictness == .strict)
+
+/-- What the specification says about the model of a document, for some answers
+    of the caller's `read_file`. -/
+def Parses (w : World) (bin : Bin) (req : Bool) (doc : Value) (mo : Model) : Prop :=
+  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ => none) ∧ fromJson bin files req doc = some mo
 
 def assetSpec (req : Bool) (doc : Value) : Option Bytes :=
   match obj? doc "asset" with
@@ -283,7 +366,7 @@ theorem Goal.strings (key : String) (r : w.Run m0 A0 c0 q qo N F Q m A c) {par :
 def DocR (w : World) (av : Nat) (bin : Bin) (req : Bool) (vo : Validate.Options) (doc : Value) (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo : Nat)
     (o : Outcome) (s : State) : Prop :=
   w.Bad m0 A0 c0 q qo 536 o s ∨ ∃ mo A' c', o = .ret (some (.int IntTy.u32 (Code.toC (Validate.validate vo mo)))) ∧
-    fromJson bin req doc = some mo ∧ w.To m0 A0 c0 s.mem A' c' (Reg q qo 536) ∧ ¬ hasErr c' ∧
+    w.Parses bin req doc mo ∧ w.To m0 A0 c0 s.mem A' c' (Reg q qo 536) ∧ ¬ hasErr c' ∧
       Holds w.ap w.cb s.mem A' (Rest m0 A0 q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 av) ∧ ModelC q qo mo m)
 
 /-- `tg3__str_eq_cstr(s, "literal")`; an empty string may be a null pointer. -/
@@ -326,7 +409,7 @@ theorem Goal.oom (fail : ∀ o s, w.Bad m0 A0 c0 q qo N o s → Post o s) (r : w
     (k : Wp Post lc m rest) :
     Wp Post lc m (.seq (.ite (.load (.int IntTy.i32) (.field (.var 0) 288)) (.ret (some (.cast IntTy.u32 (.const (.int IntTy.i32 50))))) .skip) rest) :=
   Goal.guard (ctx_flag r.T.st h0 (by omega)) (truthy_i32 _) (fun h => ⟨_, _, ExS.ret (EvE.cast (EvE.const _) (vfree_cast_u32_i32 50 (by omega))), ⟨_, rfl⟩,
-    fail _ _ ⟨50, A, c, by omega, by omega, rfl, r.T, r.T.st.inv (show flagAt c 288 ≠ 0 from by simpa using h)⟩⟩) fun _ => k
+    fail _ _ ⟨50, A, c, by omega, by omega, rfl, r.T, Or.inl (r.T.st.inv (show flagAt c 288 ≠ 0 from by simpa using h))⟩⟩) fun _ => k
 
 theorem code_ok {x : Validate.Code} : Code.toC x < 2147483648 := by cases x <;> decide
 
@@ -346,7 +429,7 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   have r := init_fds S O hi
   clear ha
   have fail : ∀ o s, w.Bad m A c q qo 536 o s → w.DocR av bin req vo doc m A c q qo o s := fun _ _ h => Or.inl h
-  have hst := H.noStream
+  have hst := H.stream
   have hopt := H.base
   refine Goal.get "asset" S a.ho hv (by key_lit S) fun p hp => ?_
   replace a : w.Args (l.upd 3 p) 1 2 op doc q qo := a.upd (by omega)
@@ -372,7 +455,7 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
         rw [← hn2]; rcases Nat.mod_two_eq_zero_or_one n with h | h <;> rw [h] <;> rfl
       refine Goal.ite e2 ht (fun h => ?_) fun h => ?_
       · obtain ⟨m', c', hx, T, he⟩ := bufErr_step' (lc := l3) S a.h0 (code := 30) (msg := 6278) (p := .ptr 4096 1135) (by omega)
-        exact ⟨_, _, ExS.seq hx (ExS.ret (EvE.cast (EvE.const _) (vfree_cast_u32_i32 30 (by omega)))), Or.inr ⟨⟨_, rfl⟩, fail _ _ ⟨30, A, c', by omega, by omega, rfl, T.any, he⟩⟩⟩
+        exact ⟨_, _, ExS.seq hx (ExS.ret (EvE.cast (EvE.const _) (vfree_cast_u32_i32 30 (by omega)))), Or.inr ⟨⟨_, rfl⟩, fail _ _ ⟨30, A, c', by omega, by omega, rfl, T.any, Or.inl he⟩⟩⟩
       · refine Goal.skip (Or.inl ⟨rfl, rfl, rfl, A, c, [], r.weaken (fun f hf => ?_) fun _ h' => ⟨h', by rw [assetSpec, hn, h]; rfl⟩⟩)
         rcases List.mem_cons.1 hf with rfl | hf
         · exact ⟨⟨328, 136, AssetC q (qo + 328) []⟩, by unfold initFds; fd_mem, rfl, rfl, fun _ h => h⟩
@@ -384,7 +467,7 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   unfold initFds at r
   norm_run r
   refine Goal.oom fail r a.h0 ?_
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.streamAsset hst fail r a fun m1 l1 a r => ?_
   refine Goal.strings "extensionsUsed" r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) (fun _ => EvE.const _) fun m2 A2 c2 xU r => ?_
   norm_run r
   refine Goal.strings "extensionsRequired" r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) (fun _ => EvE.const _) fun m2 A2 c2 xR r => ?_
@@ -403,67 +486,67 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 232) (ko := 8) (d := 40) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (bufferViews_ok hopt) "bufferViews" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xV r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 233) (ko := 16) (d := 56) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (accessors_ok hopt) "accessors" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xA r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 234) (ko := 24) (d := 8) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (meshes_ok hopt) "meshes" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xM r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 235) (ko := 32) (d := 88) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (nodes_ok hopt) "nodes" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xN r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 236) (ko := 40) (d := 104) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (materials_ok hopt) "materials" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xMa r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 237) (ko := 48) (d := 72) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (textures_ok hopt) "textures" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xTe r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 238) (ko := 56) (d := 120) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (samplers_ok hopt) "samplers" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xSa r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 239) (ko := 72) (d := 168) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (images_ok hopt) "images" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xI r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 240) (ko := 64) (d := 136) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (skins_ok hopt) "skins" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xSk r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 241) (ko := 88) (d := 152) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (animations_ok hopt) "animations" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xAn r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 242) (ko := 80) (d := 24) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (cameras_ok hopt) "cameras" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xC r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 243) (ko := 96) (d := 184) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   refine Goal.sec (scenes_ok hopt) "scenes" fail r a (by key_lit r.T.st) rfl rfl (by omega) (by fd_mem) fun m2 A2 c2 xSc r => ?_
   norm_run r
   replace a := a.upd (dst := 4) (v := .int IntTy.u32 0) (by omega)
   generalize Locals.upd _ 4 (.int IntTy.u32 0) = l2 at a ⊢
-  have hsc : ArrC 120 SceneC q (qo + 200) xSc m2 := r.now (off := 200) (wd := 12) (by fd_mem)
+  have hsc : ArrC 120 (Full 120 SceneC) q (qo + 200) xSc m2 := r.now (off := 200) (wd := 12) (by fd_mem)
   have hver : AssetC q (qo + 328) ver m2 := r.now (off := 328) (wd := 136) (by fd_mem)
   have eg : EvE Gen.prog ⟨l2, m2, false⟩ (.bin .gt (some IntTy.u32) (.load (.int IntTy.u32) (.field (.var 2) 208)) (.cast IntTy.u32 (.const (.int IntTy.i32 1))))
       (boolVal (decide (xSc.length > 1))) :=
@@ -483,7 +566,7 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
     exact ⟨ctxp r.T.st a.h0 (by omega), ⟨_, EvE.cast (EvE.const _) rfl⟩, ⟨_, EvE.cast (EvE.const _) rfl⟩,
       ⟨_, EvE.const _⟩, ⟨_, EvE.const _⟩, ⟨_, EvE.cast (EvE.un (EvE.const _) rfl) rfl⟩⟩
   clear x1 e1 es eg hsc hver
-  refine Goal.stream hst r.T.st a.h0 ?_
+  refine Goal.stream (G := 244) (ko := 104) (d := 200) rfl (by omega) hst fail r a rfl rfl (by omega) (by fd_mem) (by omega) fun m2 l2 a r => ?_
   obtain ⟨v, s', hv32, hx, hr⟩ := khr_ok hopt hst (args := [.var 0, .var 1, .var 2]) r hv (by fd_mem) (by fd_mem) (by fd_mem)
     (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.var a.hp) EvArgs.nil)))
   refine Goal.seq hx ?_
@@ -505,30 +588,31 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   norm_run r
   refine Goal.oom fail r a.h0 ?_
   have hH : Holds w.ap w.cb m2 A2 (Rest m A q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 av) ∧ ModelC q qo { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } m) := r.all.imp fun m h => ⟨fdNow h (off := 0) (wd := 8) (by fd_mem), {
-    accessors := fdNow h (off := 8) (wd := 12) (by fd_mem)
-    animations := fdNow h (off := 24) (wd := 12) (by fd_mem)
-    buffers := fdNow h (off := 40) (wd := 12) (by fd_mem)
-    bufferViews := fdNow h (off := 56) (wd := 12) (by fd_mem)
-    materials := fdNow h (off := 72) (wd := 12) (by fd_mem)
-    meshes := fdNow h (off := 88) (wd := 12) (by fd_mem)
-    nodes := fdNow h (off := 104) (wd := 12) (by fd_mem)
-    textures := fdNow h (off := 120) (wd := 12) (by fd_mem)
-    images := fdNow h (off := 136) (wd := 12) (by fd_mem)
-    skins := fdNow h (off := 152) (wd := 12) (by fd_mem)
-    samplers := fdNow h (off := 168) (wd := 12) (by fd_mem)
-    cameras := fdNow h (off := 184) (wd := 12) (by fd_mem)
-    scenes := fdNow h (off := 200) (wd := 12) (by fd_mem)
-    lights := fdNow h (off := 216) (wd := 12) (by fd_mem)
-    audioEmitters := fdNow h (off := 232) (wd := 12) (by fd_mem)
-    audioSources := fdNow h (off := 248) (wd := 12) (by fd_mem)
+    accessors := arrC_full (fdNow h (off := 8) (wd := 12) (by fd_mem))
+    animations := arrC_full (fdNow h (off := 24) (wd := 12) (by fd_mem))
+    buffers := arrC_full (fdNow h (off := 40) (wd := 12) (by fd_mem))
+    bufferViews := arrC_full (fdNow h (off := 56) (wd := 12) (by fd_mem))
+    materials := arrC_full (fdNow h (off := 72) (wd := 12) (by fd_mem))
+    meshes := arrC_full (fdNow h (off := 88) (wd := 12) (by fd_mem))
+    nodes := arrC_full (fdNow h (off := 104) (wd := 12) (by fd_mem))
+    textures := arrC_full (fdNow h (off := 120) (wd := 12) (by fd_mem))
+    images := arrC_full (fdNow h (off := 136) (wd := 12) (by fd_mem))
+    skins := arrC_full (fdNow h (off := 152) (wd := 12) (by fd_mem))
+    samplers := arrC_full (fdNow h (off := 168) (wd := 12) (by fd_mem))
+    cameras := arrC_full (fdNow h (off := 184) (wd := 12) (by fd_mem))
+    scenes := arrC_full (fdNow h (off := 200) (wd := 12) (by fd_mem))
+    lights := arrC_full (fdNow h (off := 216) (wd := 12) (by fd_mem))
+    audioEmitters := arrC_full (fdNow h (off := 232) (wd := 12) (by fd_mem))
+    audioSources := arrC_full (fdNow h (off := 248) (wd := 12) (by fd_mem))
     thumbnails := fdNow h (off := 280) (wd := 12) (by fd_mem)
     defaultScene := fdNow h (off := 292) (wd := 4) (by fd_mem)
     extensionsUsed := fdNow h (off := 296) (wd := 12) (by fd_mem)
     extensionsRequired := fdNow h (off := 312) (wd := 12) (by fd_mem)
     version := fdNow h (off := 328) (wd := 136) (by fd_mem) }⟩
-  have hspec : ¬ hasErr c2 → fromJson bin req doc = some { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } := fun he => by
+  have hspec : ¬ hasErr c2 → w.Parses bin req doc { version := ver, accessors := xA, animations := xAn, buffers := xB, bufferViews := xV, materials := xMa, meshes := xM, nodes := xN, textures := xTe, images := xI, skins := xSk, samplers := xSa, cameras := xC, scenes := xSc, lights := xL, audioEmitters := xAe, audioSources := xAs, thumbnails := xT, defaultScene := xS, extensionsUsed := xU, extensionsRequired := xR } := fun he => by
     have h := r.sp he
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20, h21, h22⟩ := h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, files, hfiles, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20, h21, h22⟩ := h
+    refine ⟨files, hfiles, ?_⟩
     unfold assetSpec at h1
     unfold fromJson
     have e2 := Option.some.inj h2
@@ -563,13 +647,13 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
   refine Goal.guard (ne_ev (i := 4) rfl (by omega)) (truthy_boolVal _) (fun h => ?_) fun h => ?_
   · refine ⟨_, _, ExS.ret (EvE.var (i := 4) rfl), ⟨_, rfl⟩, ?_⟩
     by_cases he : hasErr c2
-    · exact Or.inl ⟨_, A2, c2, by omega, by simpa using h, rfl, hT, he⟩
+    · exact Or.inl ⟨_, A2, c2, by omega, by simpa using h, rfl, hT, Or.inl he⟩
     · exact ok he
   · have h0 : Code.toC (Validate.validate vo mo) = 0 := by simpa using h
     by_cases he : hasErr c2
     · have he' : flagAt c2 284 ≠ 0 := he
       exact ⟨_, _, ExS.ret (EvE.cast (EvE.cond (bc := true) ef (by rw [truthy_i32]; simp [he']) (EvE.const _)) (vfree_cast_u32_i32 10 (by omega))),
-        Or.inl ⟨10, A2, c2, by omega, by omega, rfl, hT, he⟩⟩
+        Or.inl ⟨10, A2, c2, by omega, by omega, rfl, hT, Or.inl he⟩⟩
     · have he' : flagAt c2 284 = 0 := Classical.byContradiction he
       refine ⟨_, _, ExS.ret (EvE.cast (EvE.cond (bc := false) ef (by rw [truthy_i32]; simp [he']) (EvE.const _)) (vfree_cast_u32_i32 0 (by omega))), ?_⟩
       have := ok he (l' := l5.upd 4 (.int IntTy.u32 (Code.toC (Validate.validate vo mo))))
@@ -580,7 +664,7 @@ theorem from_json_ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options}
     struct holds, in the layout of the validator's theorems. -/
 theorem DocR.ok {av : Nat} {bin : Bin} {req : Bool} {vo : Validate.Options} {doc : Value} {s : State}
     (h : w.DocR av bin req vo doc m A c q qo (.ret (some (.int IntTy.u32 0))) s) :
-    ∃ mo mblk, fromJson bin req doc = some mo ∧ Validate.validate vo mo = .ok ∧ ModelC q qo mo s.mem ∧ Nonempty (ModelLayout s.mem q qo mblk mo) := by
+    ∃ mo mblk, w.Parses bin req doc mo ∧ Validate.validate vo mo = .ok ∧ ModelC q qo mo s.mem ∧ Nonempty (ModelLayout s.mem q qo mblk mo) := by
   rcases h with ⟨v, _, _, _, hv, h, _⟩ | ⟨mo, A', c', h, h1, T, _, h2⟩
   · simp at h; omega
   · have h2 := (h2.now T.st.env.own).2

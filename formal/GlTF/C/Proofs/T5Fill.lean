@@ -98,7 +98,7 @@ theorem string_call' {m : Mem} {A : Arena} {c : Block} {q qo : Nat} {lc : Locals
     rw [hf] at hr
     obtain ⟨_, he, rfl, hm⟩ := hr
     have T := S.next E' hct (fun _ => he) hS O.regJ
-    have hqc : q ≠ w.cb := fun e => O.own (Or.inr (Or.inr e))
+    have hqc : q ≠ w.cb := fun e => O.own (Or.inr (Or.inr (Or.inl e)))
     refine ⟨[], T, ?_, fun h => absurd he h, Or.inl rfl⟩
     have e : s'.mem q = m q := by rw [hm]; simp [Mem.upd, hqc]
     have mv : ∀ {d bs}, At m q d bs → At s'.mem q d bs := fun ⟨b, h1, h2⟩ => ⟨b, e.trans h1, h2⟩
@@ -179,16 +179,16 @@ def Elems {α : Type} (sz : Nat) (C : Nat → Nat → α → Mem → Prop) (b o 
 
 /-- What one iteration may do: store element `k`, leave the element out and
     record an error, or give up with an error. -/
-def Iter (w : World) {α : Type} (C : Nat → Nat → α → Mem → Prop) (b eo sz : Nat)
-    (L : Nat → Locals → Prop) (k : Nat) (spec : Option α) (m : Mem) (A : Arena) (c : Block)
+def IterP (w : World) {α : Type} (C : Nat → Nat → α → Mem → Prop) (b eo sz : Nat)
+    (L : Nat → Locals → Prop) (k : Nat) (P : α → Prop) (m : Mem) (A : Arena) (c : Block)
     (r0 : Option Val) (out : Outcome) (lc' : Locals) (m' : Mem) : Prop :=
-  ((out = .normal ∨ out = .cont) ∧ L (k + 1) lc' ∧ w.Res m A c m' b eo sz C spec) ∨
+  ((out = .normal ∨ out = .cont) ∧ L (k + 1) lc' ∧ w.ResP m A c m' b eo sz C P) ∨
   ((out = .normal ∨ out = .cont) ∧ L k lc' ∧
     ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c') ∨
   ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c')
 
-theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b o vi vn : Nat} {r0 : Option Val}
-    {specs : Nat → Option α} {body : Stmt} {L M : Nat → Nat → Locals → Prop}
+theorem fill_loopP {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b o vi vn : Nat} {r0 : Option Val}
+    {P : Nat → α → Prop} {body : Stmt} {L M : Nat → Nat → Locals → Prop}
     (hn : n < 18446744073709551616)
     (hi : ∀ i k lc, L i k lc → lc vi = some (.int IntTy.u64 i))
     (hv : ∀ i k lc, L i k lc → lc vn = some (.int IntTy.u64 n))
@@ -196,25 +196,25 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
     (hstep : ∀ i k lc, M i k lc → L (i + 1) k (lc.upd vi (.int IntTy.u64 (i + 1))))
     (hbody : ∀ i k lc m A c, i < n → k ≤ i → L i k lc → w.St m A c → w.Out m A b (o + k * sz) sz →
       ∃ out lc' m', ExS Gen.prog ⟨lc, m, false⟩ body out ⟨lc', m', false⟩ ∧
-        Iter w C b (o + k * sz) sz (M i) k (specs i) m A c r0 out lc' m')
+        IterP w C b (o + k * sz) sz (M i) k (P i) m A c r0 out lc' m')
     {m0 : Mem} {A0 : Arena} {c0 : Block} {lc0 : Locals} (S0 : w.St m0 A0 c0)
     (O0 : w.Out m0 A0 b o (n * sz)) (hL : L 0 0 lc0) :
     ∃ out lc' m' A' c', ExS Gen.prog ⟨lc0, m0, false⟩ (forS vi vn body) out ⟨lc', m', false⟩ ∧
       w.To m0 A0 c0 m' A' c' (Reg b o (n * sz)) ∧
       ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
           Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
-          (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
+          (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → ∃ x, items[i]? = some x ∧ P i x)) ∨
        ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) := by
   -- generalised over the elements already stored
   suffices H : ∀ r i (items : List α) lc m A c, n - i = r → i ≤ n → items.length ≤ i →
       L i items.length lc → w.To m0 A0 c0 m A c (Reg b o (n * sz)) →
       Holds w.ap w.cb m A (Rest m0 A0 b o (items.length * sz)) (Elems sz C b o items) →
-      (¬ hasErr c → items.length = i ∧ ∀ j, j < i → specs j = items[j]?) →
+      (¬ hasErr c → items.length = i ∧ ∀ j, j < i → ∃ x, items[j]? = some x ∧ P j x) →
       ∃ out lc' m' A' c', ExS Gen.prog ⟨lc, m, false⟩ (forS vi vn body) out ⟨lc', m', false⟩ ∧
         w.To m0 A0 c0 m' A' c' (Reg b o (n * sz)) ∧
         ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
             Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
-            (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
+            (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → ∃ x, items[i]? = some x ∧ P i x)) ∨
          ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) by
     exact H _ 0 [] lc0 m0 A0 c0 rfl (Nat.zero_le _) (Nat.le_refl _) hL (S0.refl _)
       (fun _ _ _ _ _ _ i h => absurd h (Nat.not_lt_zero _)) (fun _ => ⟨rfl, fun j h => absurd h (Nat.not_lt_zero _)⟩)
@@ -252,12 +252,12 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
         w.To m A c m' A' c' (Reg b (o + items.length * sz) sz) → items'.length ≤ i + 1 →
         M i items'.length lc' →
         Holds w.ap w.cb m' A' (Rest m0 A0 b o (items'.length * sz)) (Elems sz C b o items') →
-        (¬ hasErr c' → items'.length = i + 1 ∧ ∀ j, j < i + 1 → specs j = items'[j]?) →
+        (¬ hasErr c' → items'.length = i + 1 ∧ ∀ j, j < i + 1 → ∃ x, items'[j]? = some x ∧ P j x) →
         ∃ out lc' m' A' c', ExS Gen.prog ⟨lc, m, false⟩ (forS vi vn body) out ⟨lc', m', false⟩ ∧
           w.To m0 A0 c0 m' A' c' (Reg b o (n * sz)) ∧
           ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
               Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
-              (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
+              (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → ∃ x, items[i]? = some x ∧ P i x)) ∨
            ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) := by
       intro A' c' items' ho T' hk' hL' hH' hs'
       have hinc :=
@@ -289,12 +289,47 @@ theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b 
         by_cases hji : j < i
         · rw [List.getElem?_append_left (by omega)]; exact h2 j hji
         · obtain rfl : j = i := by omega
-          rw [List.getElem?_append_right (by omega), h1]; simpa using hsp he
+          exact ⟨x, by rw [List.getElem?_append_right (by omega), h1]; simp, hsp he⟩
     · exact next items ho T' (by omega) hL' (keep T') (fun h => absurd he h)
     · exact ⟨_, lc', m', A', c', ExS.loop_ret hx', T.trans T' fun x j _ _ => hsub x j, Or.inr ⟨⟨v, hv0, rfl⟩, he⟩⟩
     · obtain ⟨rfl, h1, h2⟩ := h
       exact ⟨O0.old (by omega) (by omega), fun hr => by have := hr.2.2; omega⟩
 
+/-- `IterP` for a specification that is a function. -/
+def Iter (w : World) {α : Type} (C : Nat → Nat → α → Mem → Prop) (b eo sz : Nat)
+    (L : Nat → Locals → Prop) (k : Nat) (spec : Option α) (m : Mem) (A : Arena) (c : Block)
+    (r0 : Option Val) (out : Outcome) (lc' : Locals) (m' : Mem) : Prop :=
+  ((out = .normal ∨ out = .cont) ∧ L (k + 1) lc' ∧ w.Res m A c m' b eo sz C spec) ∨
+  ((out = .normal ∨ out = .cont) ∧ L k lc' ∧
+    ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c') ∨
+  ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ ∃ A' c', w.To m A c m' A' c' (Reg b eo sz) ∧ hasErr c')
+
+theorem specs_of {α : Type} {n : Nat} {specs : Nat → Option α} {items : List α} {p q : Prop}
+    (h : p → q ∧ ∀ i, i < n → ∃ x, items[i]? = some x ∧ specs i = some x) : p → q ∧ ∀ i, i < n → specs i = items[i]? :=
+  fun hp => ⟨(h hp).1, fun i hi => by obtain ⟨x, h1, h2⟩ := (h hp).2 i hi; rw [h1, h2]⟩
+
+theorem fill_loop {α : Type} {C : Nat → Nat → α → Mem → Prop} {sz n b o vi vn : Nat} {r0 : Option Val}
+    {specs : Nat → Option α} {body : Stmt} {L M : Nat → Nat → Locals → Prop}
+    (hn : n < 18446744073709551616)
+    (hi : ∀ i k lc, L i k lc → lc vi = some (.int IntTy.u64 i))
+    (hv : ∀ i k lc, L i k lc → lc vn = some (.int IntTy.u64 n))
+    (hi' : ∀ i k lc, M i k lc → lc vi = some (.int IntTy.u64 i))
+    (hstep : ∀ i k lc, M i k lc → L (i + 1) k (lc.upd vi (.int IntTy.u64 (i + 1))))
+    (hbody : ∀ i k lc m A c, i < n → k ≤ i → L i k lc → w.St m A c → w.Out m A b (o + k * sz) sz →
+      ∃ out lc' m', ExS Gen.prog ⟨lc, m, false⟩ body out ⟨lc', m', false⟩ ∧
+        Iter w C b (o + k * sz) sz (M i) k (specs i) m A c r0 out lc' m')
+    {m0 : Mem} {A0 : Arena} {c0 : Block} {lc0 : Locals} (S0 : w.St m0 A0 c0)
+    (O0 : w.Out m0 A0 b o (n * sz)) (hL : L 0 0 lc0) :
+    ∃ out lc' m' A' c', ExS Gen.prog ⟨lc0, m0, false⟩ (forS vi vn body) out ⟨lc', m', false⟩ ∧
+      w.To m0 A0 c0 m' A' c' (Reg b o (n * sz)) ∧
+      ((out = .normal ∧ ∃ items : List α, items.length ≤ n ∧ L n items.length lc' ∧
+          Holds w.ap w.cb m' A' (Rest m0 A0 b o (n * sz)) (Elems sz C b o items) ∧
+          (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?)) ∨
+       ((∃ v, r0 = some v ∧ out = .ret (some v)) ∧ hasErr c')) := by
+  obtain ⟨out, lc', m', A', c', x, T, h⟩ := fill_loopP (P := fun i x => specs i = some x) hn hi hv hi' hstep hbody S0 O0 hL
+  refine ⟨out, lc', m', A', c', x, T, h.imp ?_ id⟩
+  rintro ⟨h1, items, h2, h3, h4, h5⟩
+  exact ⟨h1, items, h2, h3, h4, specs_of h5⟩
 
 end World
 end GlTF.C.Proofs

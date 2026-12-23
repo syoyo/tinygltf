@@ -276,15 +276,35 @@ FUNCTIONS = [
     "tg3_errors_has_error",
     "tg3_errors_count",
     "tg3_errors_get",
+    # files and streaming
+    "tg3__uri_is_safe",
+    "tg3__external_path",
+    "tg3__free_external_file",
+    "tg3__load_external_file",
+    "tg3__parse_buffer_file",
+    "tg3__stream_asset",
+    "tg3__stream_buffers",
+    "tg3__stream_buffer_views",
+    "tg3__stream_accessors",
+    "tg3__stream_meshes",
+    "tg3__stream_nodes",
+    "tg3__stream_materials",
+    "tg3__stream_textures",
+    "tg3__stream_samplers",
+    "tg3__stream_images",
+    "tg3__stream_skins",
+    "tg3__stream_animations",
+    "tg3__stream_cameras",
+    "tg3__stream_scenes",
+    "tg3__stream_lights",
+    "tg3__dir_len",
+    "tg3__parse_file_core",
 ]
 
-# Functions outside the proof: the JSON writer, and code that runs user
-# callbacks. They get ids that are not in `Gen.prog`, and calling an unknown
+# Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown
 # function is UB in MiniC, so every theorem has to show that they are not
 # reached. Only plain statement-level calls to them are accepted.
-EXTERNAL = {"tg3__store_original_json": 1000000,
-            "tg3__parse_buffer_file": 1000001,
-            "tg3__stream_section": 1000002}
+EXTERNAL = {"tg3__store_original_json": 1000000}
 
 # External diagnostic functions: statement-level calls become MiniC `.sink`
 # (arguments evaluated, no modelled effect). Anything else that is not
@@ -741,6 +761,42 @@ class FnTranslator:
             die("free callback arity", n)
         return kind, args[:-1]
 
+    def ext_callback(self, n):
+        """`X->fs.read_file(...)`, `X->fs.free_file(...)` and
+        `cbs->on_...(...)`: the callbacks with a contract in MiniC
+        (`extStep`).  The function pointer is passed as the first argument,
+        so that a null one is UB.  `user_data`, and the index of a stream
+        element, are only passed through, so they are left out.  Returns
+        (kind, args) or None."""
+        callee = n["inner"][0]
+        while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+            callee = callee["inner"][0]
+        if callee["kind"] != "MemberExpr":
+            return None
+        name = callee.get("name")
+        base = callee["inner"][0]
+        while base["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+            base = base["inner"][0]
+        bt = strip_quals(ctype(base)).rstrip("*").replace("struct ", "")
+        params = n["inner"][1:]
+        if bt == "tg3_fs_callbacks" and name in ("read_file", "free_file"):
+            kind, want, used = (("readFile", 5, 4) if name == "read_file" else ("freeFile", 3, 2))
+        elif bt == "tg3_stream_callbacks" and name.startswith("on_"):
+            elem = params[0]
+            while elem["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+                elem = elem["inner"][0]
+            t = strip_quals(ctype(elem))
+            if not is_ptr(t) or not is_struct(t[:-1].strip()):
+                die("stream callback without an element", n)
+            kind = f"(.stream {self.ctx.layout.sizeof(t[:-1].strip(), n)})"
+            want, used = (2, 1) if name == "on_asset" else (3, 1)
+        else:
+            return None
+        if len(params) != want:
+            die(f"{name} callback arity", n)
+        kind = kind if kind[0] == "(" else f".{kind}"
+        return kind, [self.rvalue(callee_load(n["inner"][0]))] + [self.rvalue(x) for x in params[:used]]
+
     def sink_call(self, n):
         callee = n["inner"][0]
         while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
@@ -851,6 +907,11 @@ class FnTranslator:
                     if cb[0] != "alloc":
                         die("free callback has no result", rr)
                     return f"(.alloc (some {lv[1]}) {cb[1][0]})"
+                xc = self.ext_callback(rr)
+                if xc is not None:
+                    if r is not rr:
+                        die("callback result converted", rr)
+                    return f"(.ext {xc[0]} (some {lv[1]}) [{', '.join(xc[1])}])"
             if r["kind"] == "CallExpr":
                 bc = self.builtin_call(r)
                 if bc is not None:
@@ -903,6 +964,9 @@ class FnTranslator:
                 if cb[0] == "freeAny":
                     return f"(.freeAny {cb[1][0]})"
                 die("alloc callback result discarded", n)
+            xc = self.ext_callback(n)
+            if xc is not None:
+                return f"(.ext {xc[0]} none [{', '.join(xc[1])}])"
             fid, args = self.call_parts(n)
             return f"(.call none {fid} [{', '.join(args)}])"
         if k in ("CStyleCastExpr",) and n["castKind"] == "ToVoid":
@@ -1014,6 +1078,15 @@ class FnTranslator:
         return pids, b
 
 
+def callee_load(n):
+    """The callee of an indirect call, as the load of a function pointer."""
+    while n["kind"] == "ParenExpr":
+        n = n["inner"][0]
+    if n["kind"] != "ImplicitCastExpr" or n["castKind"] != "LValueToRValue":
+        die("callee is not a function pointer member", n)
+    return n
+
+
 class Layout:
     """Field offsets and sizes, measured with the real compiler."""
 
@@ -1110,7 +1183,7 @@ def check_expr_calls(out):
     `f(...);` or `local = f(...);`. Reject anything else instead of emitting a
     term that is always UB."""
     texts = [" ".join([body] + [t for _, t in loops]) for _, _, body, _, loops in out]
-    write_op = re.compile(r"\(\.(?:store|alloc|free|freeAny|memcpy|sink)\b")
+    write_op = re.compile(r"\(\.(?:store|alloc|free|freeAny|memcpy|sink|ext)\b")
     callee = re.compile(r"\(\.call (?:none |\(some \d+\) )?(\d+) \[")
     expr_call = re.compile(r"\(\.call (\d+) \[")
     writers = {i for i, t in enumerate(texts) if write_op.search(t)}
@@ -1164,6 +1237,7 @@ def generate():
         "",
         "namespace GlTF.C.Gen",
         "open GlTF.C",
+        "set_option maxRecDepth 100000",
         "",
     ]
     for i, (name, pids, body, names, loops) in enumerate(out):

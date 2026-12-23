@@ -248,7 +248,7 @@ theorem ctx_str_exs {ap cb q qo : Nat} {m : Mem} {A : Arena} {c qblk : Block} {p
         EvArgs.nil))) rfl rfl hx
     obtain ⟨E2, S2⟩ := E1.alloc hA2 hk2 hf2 (Reg q qo 16)
     obtain ⟨_, S2'⟩ := E1.alloc hA2 hk2 hf2 (fun _ _ => False)
-    obtain ⟨qb2, O2, hq2l, hq2⟩ := O1.step S2' E2.nodup
+    obtain ⟨qb2, O2, hq2l, hq2⟩ := O1.step S2'.toStepW E2.nodup
     have S12 := S1.trans S2 E1.nodup E2.own
     cases hr : (A.alloc (str.length + 1)).1 with
     | none =>
@@ -262,7 +262,7 @@ theorem ctx_str_exs {ap cb q qo : Nat} {m : Mem} {A : Arena} {c qblk : Block} {p
       have hb : ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3__ctx_str.body (.ret none) _ :=
         ExS.seq s1 (ExS.seq s2 (ExS.seq g1 (ExS.seq hcall (ExS.seq_ret (ExS.ite (bc := true)
         (evLnotNull (EvE.var hn)) rfl (ExS.seq hoom ExS.ret_none))))))
-      have hqc : q ≠ cb := fun e => O.own (Or.inr (Or.inr e))
+      have hqc : q ≠ cb := fun e => O.own (Or.inr (Or.inr (Or.inl e)))
       have hO := O1.len
       refine ⟨_, _, c', _, hb, Or.inr rfl, E3, hct, S12.trans S3 E2.nodup E3.own,
         Or.inr ⟨ho, he, qb2, by simp [Mem.upd, hqc, O2.mem], ?_, ?_⟩⟩
@@ -275,7 +275,7 @@ theorem ctx_str_exs {ap cb q qo : Nat} {m : Mem} {A : Arena} {c qblk : Block} {p
       have hn : (lc.upd 4 (resVal (some (b, o)))) 4 = some (.ptr b o) := by simp [Locals.upd, resVal]
       have hFr1 := E1.fresh E2 hr
       have hbo := E2.own b hFr1.mem
-      have hFr := hFr1.pull S1 hbo
+      have hFr := hFr1.pull S1.toStepW hbo
       obtain ⟨ob, hob, hol, hot⟩ := hr2 b o hr
       have hsmall := hFr.small
       obtain ⟨m3, qb3, t1, t2, E3, O3, S3, G0, G8, hq3l, hq3⟩ := store_str (j := 3)

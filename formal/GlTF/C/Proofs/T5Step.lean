@@ -19,32 +19,32 @@ set_option maxHeartbeats 4000000
 def Vis (A : Arena) (x i : Nat) : Prop := ∀ B ∈ A.blocks, B.id = x → 32 ≤ i ∧ i < 32 + B.used
 
 /-- Blocks the builder manages itself: the arena struct, the allocator state
-    and the parse context. -/
-def Own (ap cb x : Nat) : Prop := x = ap ∨ x = allocMetaBlockId ∨ x = cb
+    and the parse context. The world of the callbacks is off limits as well. -/
+def Own (ap cb x : Nat) : Prop := x = ap ∨ x = allocMetaBlockId ∨ x = cb ∨ x = extBlockId
 
 /-- From `(m, A)` to `(m', A')` the arena only grows, and caller data outside
     the region `R` is unchanged. -/
-structure StepTo (ap cb : Nat) (m m' : Mem) (A A' : Arena) (R : Nat → Nat → Prop) : Prop where
+structure StepW (ap cb : Nat) (m m' : Mem) (A A' : Arena) (R : Nat → Nat → Prop) : Prop where
   sub : ∀ B ∈ A.blocks, ∃ C ∈ A'.blocks, C.id = B.id ∧ B.used ≤ C.used
   fresh : ∀ x ∈ ids A', x ∈ ids A ∨ m x = none
   keep : ∀ x blk, ¬ Own ap cb x → m x = some blk →
     ∃ blk', m' x = some blk' ∧ blk'.length = blk.length ∧
       ∀ i, Vis A x i → ¬ R x i → blk'[i]? = blk[i]?
 
-theorem StepTo.refl (ap cb : Nat) (m : Mem) (A : Arena) (R : Nat → Nat → Prop) :
-    StepTo ap cb m m A A R :=
+theorem StepW.refl (ap cb : Nat) (m : Mem) (A : Arena) (R : Nat → Nat → Prop) :
+    StepW ap cb m m A A R :=
   ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx,
     fun x blk _ h => ⟨blk, h, rfl, fun _ _ _ => rfl⟩⟩
 
-theorem StepTo.mono {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R R' : Nat → Nat → Prop}
-    (h : StepTo ap cb m m' A A' R) (hR : ∀ x i, R x i → R' x i) : StepTo ap cb m m' A A' R' :=
+theorem StepW.mono {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R R' : Nat → Nat → Prop}
+    (h : StepW ap cb m m' A A' R) (hR : ∀ x i, R x i → R' x i) : StepW ap cb m m' A A' R' :=
   ⟨h.sub, h.fresh, fun x blk ho hm => by
     obtain ⟨blk', h1, h2, h3⟩ := h.keep x blk ho hm
     exact ⟨blk', h1, h2, fun i hv hr => h3 i hv (fun hh => hr (hR _ _ hh))⟩⟩
 
 /-- Caller data stays caller data. -/
-theorem StepTo.vis {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop}
-    (h : StepTo ap cb m m' A A' R) (hnd : (ids A').Nodup) {x i : Nat} {blk : Block}
+theorem StepW.vis {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop}
+    (h : StepW ap cb m m' A A' R) (hnd : (ids A').Nodup) {x i : Nat} {blk : Block}
     (hm : m x = some blk) (hv : Vis A x i) : Vis A' x i := by
   intro C hC hid
   have hx : x ∈ ids A' := hid ▸ List.mem_map_of_mem hC
@@ -57,9 +57,9 @@ theorem StepTo.vis {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R : Nat → Nat �
     omega
   · rw [hx] at hm; cases hm
 
-theorem StepTo.trans {ap cb : Nat} {m m1 m2 : Mem} {A A1 A2 : Arena} {R : Nat → Nat → Prop}
-    (h1 : StepTo ap cb m m1 A A1 R) (h2 : StepTo ap cb m1 m2 A1 A2 R) (hnd : (ids A1).Nodup)
-    (hown : ∀ x ∈ ids A2, ¬ Own ap cb x) : StepTo ap cb m m2 A A2 R := by
+theorem StepW.trans {ap cb : Nat} {m m1 m2 : Mem} {A A1 A2 : Arena} {R : Nat → Nat → Prop}
+    (h1 : StepW ap cb m m1 A A1 R) (h2 : StepW ap cb m1 m2 A1 A2 R) (hnd : (ids A1).Nodup)
+    (hown : ∀ x ∈ ids A2, ¬ Own ap cb x) : StepW ap cb m m2 A A2 R := by
   refine ⟨fun B hB => ?_, fun x hx => ?_, fun x blk ho hm => ?_⟩
   · obtain ⟨C, hC, e, u⟩ := h1.sub B hB
     obtain ⟨D, hD, e', u'⟩ := h2.sub C hC
@@ -78,12 +78,31 @@ theorem StepTo.trans {ap cb : Nat} {m m1 m2 : Mem} {A A1 A2 : Arena} {R : Nat �
       (g2 i (h1.vis hnd hm hv) hr).trans (g1 i hv hr)⟩
 
 /-- A block outside the arena and the region is unchanged. -/
-theorem StepTo.same {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop}
-    (h : StepTo ap cb m m' A A' R) {x : Nat} {blk : Block} (ho : ¬ Own ap cb x) (hx : x ∉ ids A)
+theorem StepW.same {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop}
+    (h : StepW ap cb m m' A A' R) {x : Nat} {blk : Block} (ho : ¬ Own ap cb x) (hx : x ∉ ids A)
     (hR : ∀ i, ¬ R x i) (hm : m x = some blk) : m' x = some blk := by
   obtain ⟨blk', h1, h2, h3⟩ := h.keep x blk ho hm
   rw [h1]; congr 1
   exact List.ext_getElem? fun i => h3 i (fun B hB e => absurd (e ▸ List.mem_map_of_mem hB) hx) (hR i)
+
+/-- A step that calls no callback. -/
+structure StepTo (ap cb : Nat) (m m' : Mem) (A A' : Arena) (R : Nat → Nat → Prop) : Prop extends StepW ap cb m m' A A' R where
+  ext : m' extBlockId = m extBlockId
+
+instance {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop} : CoeOut (StepTo ap cb m m' A A' R) (StepW ap cb m m' A A' R) :=
+  ⟨StepTo.toStepW⟩
+
+theorem StepTo.refl (ap cb : Nat) (m : Mem) (A : Arena) (R : Nat → Nat → Prop) : StepTo ap cb m m A A R :=
+  ⟨.refl .., rfl⟩
+
+theorem StepTo.mono {ap cb : Nat} {m m' : Mem} {A A' : Arena} {R R' : Nat → Nat → Prop}
+    (h : StepTo ap cb m m' A A' R) (hR : ∀ x i, R x i → R' x i) : StepTo ap cb m m' A A' R' :=
+  ⟨h.toStepW.mono hR, h.ext⟩
+
+theorem StepTo.trans {ap cb : Nat} {m m1 m2 : Mem} {A A1 A2 : Arena} {R : Nat → Nat → Prop}
+    (h1 : StepTo ap cb m m1 A A1 R) (h2 : StepTo ap cb m1 m2 A1 A2 R) (hnd : (ids A1).Nodup)
+    (hown : ∀ x ∈ ids A2, ¬ Own ap cb x) : StepTo ap cb m m2 A A2 R :=
+  ⟨h1.toStepW.trans h2.toStepW hnd hown, h2.ext.trans h1.ext⟩
 
 /-! ### The parse context -/
 
@@ -92,10 +111,11 @@ def flagAt (blk : Block) (o : Nat) : Nat := decodeLE ((blk.drop o).take 4)
 def hasErr (blk : Block) : Prop := flagAt blk 284 ≠ 0
 def oomErr (blk : Block) : Prop := flagAt blk 288 ≠ 0
 
-/-- Only the error flags may change, and a flag that is set stays set. -/
+/-- Only the error flags and the scratch objects after them may change, and a
+    flag that is set stays set. -/
 structure CtxTo (c c' : Block) : Prop where
   len : c'.length = c.length
-  same : ∀ i, i < 284 ∨ 304 ≤ i → c'[i]? = c[i]?
+  same : ∀ i, i < 284 → c'[i]? = c[i]?
   err : hasErr c → hasErr c'
   oom : oomErr c → oomErr c'
 
@@ -126,7 +146,7 @@ theorem CtxTo.setErr {c : Block} (h : 304 ≤ c.length) :
   · rw [splice_getElem? _ _ _ hl, encodeLE_length]
     split
     · rfl
-    · rw [if_neg (by omega)]
+    · first | rfl | rw [if_neg (by omega)]
   · rw [oomErr, flagAt_splice_other (by omega) (by omega)]; exact ho
 
 theorem CtxTo.setOom {c : Block} (h : 304 ≤ c.length) :
@@ -138,7 +158,7 @@ theorem CtxTo.setOom {c : Block} (h : 304 ≤ c.length) :
   · rw [splice_getElem? _ _ _ hl, encodeLE_length]
     split
     · rfl
-    · rw [if_neg (by omega)]
+    · first | rfl | rw [if_neg (by omega)]
   · rw [hasErr, flagAt_splice_other (by omega) (by omega)]; exact ho
 
 theorem ErrAt.ctxTo {c c' : Block} (h : ErrAt c 8) (hc : CtxTo c c') : ErrAt c' 8 :=
@@ -161,15 +181,22 @@ theorem Fld.ctxTo {c c' : Block} {o v : Nat} (hf : Fld c o v) (h : CtxTo c c') (
 structure Env (ap cb : Nat) (m : Mem) (A : Arena) (c : Block) : Prop where
   arena : ArenaAt m ap A
   ctx : m cb = some c
-  ctxLen : 304 ≤ c.length
+  ctxRoom : 4416 ≤ c.length
   ctxArena : Fld c 0 (ptrPack (.ptr ap 0))
   /-- `ctx->errors` is the caller's error stack or null. -/
   ctxErr : ErrAt c 8
   cbAp : cb ≠ ap
   cbMeta : cb ≠ allocMetaBlockId
   cbIds : cb ∉ ids A
+  extMem : ∃ blk, m extBlockId = some blk
+  apExt : extBlockId ≠ ap
+  cbExt : extBlockId ≠ cb
+  extIds : extBlockId ∉ ids A
   /-- Offsets into arena blocks fit the packed pointer representation. -/
   budget : A.budget < 4294967296
+
+theorem Env.ctxLen {ap cb : Nat} {m : Mem} {A : Arena} {c : Block} (E : Env ap cb m A c) : 304 ≤ c.length :=
+  Nat.le_trans (by decide) E.ctxRoom
 
 theorem Env.own {ap cb : Nat} {m : Mem} {A : Arena} {c : Block} (E : Env ap cb m A c) :
     ∀ x ∈ ids A, ¬ Own ap cb x := by
@@ -177,10 +204,11 @@ theorem Env.own {ap cb : Nat} {m : Mem} {A : Arena} {c : Block} (E : Env ap cb m
   obtain ⟨B, hB, rfl⟩ := List.mem_map.mp hx
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hids, _, _, hnx, _⟩ := E.arena
   have := hids B hB
-  rintro (h | h | h)
+  rintro (h | h | h | h)
   · exact this.2 h
   · have h' := this.1; rw [h] at h'; simp [allocMetaBlockId] at h'; omega
   · exact E.cbIds (h ▸ hx)
+  · exact E.extIds (h ▸ hx)
 
 theorem Env.nodup {ap cb : Nat} {m : Mem} {A : Arena} {c : Block} (E : Env ap cb m A c) :
     (ids A).Nodup := by
@@ -203,9 +231,9 @@ theorem Env.setCtx {ap cb : Nat} {m : Mem} {A : Arena} {c c' : Block} (E : Env a
     (h : CtxTo c c') (R : Nat → Nat → Prop) :
     Env ap cb (m.upd cb c') A c' ∧ StepTo ap cb m (m.upd cb c') A A R := by
   refine ⟨⟨E.arena.upd_foreign E.ctx E.cbAp E.cbMeta E.cbIds, by simp [Mem.upd], by
-    rw [h.len]; exact E.ctxLen, E.ctxArena.ctxTo h (by omega), E.ctxErr.ctxTo h, E.cbAp, E.cbMeta, E.cbIds, E.budget⟩,
-    ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩⟩
-  have : x ≠ cb := fun e => ho (Or.inr (Or.inr e))
+    rw [h.len]; exact E.ctxRoom, E.ctxArena.ctxTo h (by omega), E.ctxErr.ctxTo h, E.cbAp, E.cbMeta, E.cbIds, by simpa [Mem.upd, E.cbExt] using E.extMem, E.apExt, E.cbExt, E.extIds, E.budget⟩,
+    ⟨⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩, by simp [Mem.upd, E.cbExt]⟩⟩
+  have : x ≠ cb := fun e => ho (Or.inr (Or.inr (Or.inl e)))
   exact ⟨blk, by simp [Mem.upd, this, hm], rfl, fun _ _ _ => rfl⟩
 
 /-! ### Output regions -/
@@ -223,7 +251,7 @@ structure OutAt (ap cb : Nat) (m : Mem) (A : Arena) (q qo w : Nat) (qblk : Block
 
 /-- The output is still there after a step. -/
 theorem OutAt.step {ap cb : Nat} {m m' : Mem} {A A' : Arena} {q qo w : Nat} {qblk : Block}
-    {R : Nat → Nat → Prop} (h : OutAt ap cb m A q qo w qblk) (hs : StepTo ap cb m m' A A' R)
+    {R : Nat → Nat → Prop} (h : OutAt ap cb m A q qo w qblk) (hs : StepW ap cb m m' A A' R)
     (hnd : (ids A').Nodup) : ∃ qblk', OutAt ap cb m' A' q qo w qblk' ∧ qblk'.length = qblk.length ∧
       ∀ i, Vis A q i → ¬ R q i → qblk'[i]? = qblk[i]? := by
   obtain ⟨b', h1, h2, h3⟩ := hs.keep q qblk h.own h.mem
@@ -245,16 +273,17 @@ theorem Env.write {ap cb : Nat} {m : Mem} {A : Arena} {c qblk : Block} {q qo w d
   have hl : d + bs.length ≤ qblk.length := by have := O.len; omega
   have hq1 : q ≠ ap := fun e => O.own (Or.inl e)
   have hq2 : q ≠ allocMetaBlockId := fun e => O.own (Or.inr (Or.inl e))
-  have hq3 : q ≠ cb := fun e => O.own (Or.inr (Or.inr e))
+  have hq3 : q ≠ cb := fun e => O.own (Or.inr (Or.inr (Or.inl e)))
+  have hq4 : extBlockId ≠ q := fun e => O.own (Or.inr (Or.inr (Or.inr e.symm)))
   have hA : ArenaAt (m.upd q (splice qblk d bs)) ap A := by
     by_cases hx : q ∈ ids A
     · obtain ⟨B, hB, e⟩ := List.mem_map.mp hx
       have := O.vis d hd (by omega) B hB e
       exact E.arena.upd_payload hx O.mem this.1 hl
     · exact E.arena.upd_foreign O.mem hq1 hq2 hx
-  refine ⟨⟨hA, by simp [Mem.upd, Ne.symm hq3, E.ctx], E.ctxLen, E.ctxArena, E.ctxErr, E.cbAp, E.cbMeta,
-    E.cbIds, E.budget⟩, ⟨by simp [Mem.upd], by rw [splice_length _ _ _ hl]; exact O.len, O.own, O.vis⟩,
-    ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩⟩
+  refine ⟨⟨hA, by simp [Mem.upd, Ne.symm hq3, E.ctx], E.ctxRoom, E.ctxArena, E.ctxErr, E.cbAp, E.cbMeta,
+    E.cbIds, by simpa [Mem.upd, hq4] using E.extMem, E.apExt, E.cbExt, E.extIds, E.budget⟩, ⟨by simp [Mem.upd], by rw [splice_length _ _ _ hl]; exact O.len, O.own, O.vis⟩,
+    ⟨⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩, by simp [Mem.upd, hq4]⟩⟩
   by_cases hx : x = q
   · subst hx
     rw [O.mem] at hm; cases hm
@@ -292,9 +321,11 @@ theorem Env.alloc {ap cb : Nat} {m m' : Mem} {A : Arena} {c : Block} {n : Nat}
     (R : Nat → Nat → Prop) :
     Env ap cb m' (A.alloc n).2 c ∧ StepTo ap cb m m' A (A.alloc n).2 R := by
   have hcb := alloc_foreign (n := n) E.arena E.ctx E.cbIds E.cbMeta
-  refine ⟨⟨hA', by rw [hf cb E.cbAp E.cbMeta hcb]; exact E.ctx, E.ctxLen, E.ctxArena, E.ctxErr, E.cbAp,
-    E.cbMeta, hcb, by rw [alloc_budget]; exact E.budget⟩, ⟨alloc_sub A n, fun x hx => ?_,
-    fun x blk ho hm => ?_⟩⟩
+  obtain ⟨xb, hxb⟩ := E.extMem
+  have hx := alloc_foreign (n := n) E.arena hxb E.extIds (by decide)
+  refine ⟨⟨hA', by rw [hf cb E.cbAp E.cbMeta hcb]; exact E.ctx, E.ctxRoom, E.ctxArena, E.ctxErr, E.cbAp,
+    E.cbMeta, hcb, ⟨xb, by rw [hf _ E.apExt (by decide) hx]; exact hxb⟩, E.apExt, E.cbExt, hx, by rw [alloc_budget]; exact E.budget⟩, ⟨⟨alloc_sub A n, fun x hx => ?_,
+    fun x blk ho hm => ?_⟩, hf _ E.apExt (by decide) hx⟩⟩
   · by_cases hin : x ∈ ids A
     · exact Or.inl hin
     · right
@@ -352,7 +383,7 @@ theorem Env.fresh {ap cb : Nat} {m m' : Mem} {A : Arena} {c c' : Block} {n b o :
     omega
 
 theorem FreshAt.pull {ap cb : Nat} {m m1 : Mem} {A A' : Arena} {R : Nat → Nat → Prop} {b o n : Nat}
-    (h : FreshAt m1 A A' b o n) (hs : StepTo ap cb m m1 A A R) (hb : ¬ Own ap cb b) :
+    (h : FreshAt m1 A A' b o n) (hs : StepW ap cb m m1 A A R) (hb : ¬ Own ap cb b) :
     FreshAt m A A' b o n :=
   ⟨h.mem, h.now, fun i h1 h2 blk hm => by
     obtain ⟨blk', hm', _⟩ := hs.keep b blk hb hm

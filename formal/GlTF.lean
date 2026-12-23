@@ -110,3 +110,9 @@ import GlTF.C.Mono
 import GlTF.C.Push
 import GlTF.C.Proofs.ErrLink
 import GlTF.C.Proofs.ErrParse
+import GlTF.C.Proofs.ExtStep
+import GlTF.C.Proofs.ExtUri
+import GlTF.C.Proofs.T5Held
+import GlTF.C.Proofs.T5File
+import GlTF.C.Proofs.T5Stream
+import GlTF.C.Proofs.T6File

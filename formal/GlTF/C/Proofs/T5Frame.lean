@@ -26,25 +26,25 @@ def Old (m : Mem) (A : Arena) (x i : Nat) : Prop := (∃ blk, m x = some blk) �
 
 variable {ap cb : Nat}
 
-theorem StepTo.weaken {m m' : Mem} {A A' : Arena} {R R' : Nat → Nat → Prop}
-    (h : StepTo ap cb m m' A A' R) (hR : ∀ x i, ¬ Own ap cb x → Old m A x i → R x i → R' x i) :
-    StepTo ap cb m m' A A' R' :=
+theorem StepW.weaken {m m' : Mem} {A A' : Arena} {R R' : Nat → Nat → Prop}
+    (h : StepW ap cb m m' A A' R) (hR : ∀ x i, ¬ Own ap cb x → Old m A x i → R x i → R' x i) :
+    StepW ap cb m m' A A' R' :=
   ⟨h.sub, h.fresh, fun x blk ho hm => by
     obtain ⟨blk', h1, h2, h3⟩ := h.keep x blk ho hm
     exact ⟨blk', h1, h2, fun i hv hr => h3 i hv (fun hh => hr (hR _ _ ho ⟨⟨_, hm⟩, hv⟩ hh))⟩⟩
 
-theorem StepTo.old {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop}
-    (h : StepTo ap cb m m' A A' R) (hnd : (ids A').Nodup) {x i : Nat} (hx : ¬ Own ap cb x)
+theorem StepW.old {m m' : Mem} {A A' : Arena} {R : Nat → Nat → Prop}
+    (h : StepW ap cb m m' A A' R) (hnd : (ids A').Nodup) {x i : Nat} (hx : ¬ Own ap cb x)
     (ho : Old m A x i) : Old m' A' x i := by
   obtain ⟨⟨blk, hm⟩, hv⟩ := ho
   obtain ⟨blk', h1, _⟩ := h.keep x blk hx hm
   exact ⟨⟨_, h1⟩, h.vis hnd hm hv⟩
 
 /-- The second step may also write memory allocated by the first one. -/
-theorem StepTo.trans' {m m1 m2 : Mem} {A A1 A2 : Arena} {R R2 : Nat → Nat → Prop}
-    (h1 : StepTo ap cb m m1 A A1 R) (h2 : StepTo ap cb m1 m2 A1 A2 R2)
+theorem StepW.trans' {m m1 m2 : Mem} {A A1 A2 : Arena} {R R2 : Nat → Nat → Prop}
+    (h1 : StepW ap cb m m1 A A1 R) (h2 : StepW ap cb m1 m2 A1 A2 R2)
     (hR : ∀ x i, ¬ Own ap cb x → Old m A x i → R2 x i → R x i) (hnd : (ids A1).Nodup)
-    (hown : ∀ x ∈ ids A2, ¬ Own ap cb x) : StepTo ap cb m m2 A A2 R := by
+    (hown : ∀ x ∈ ids A2, ¬ Own ap cb x) : StepW ap cb m m2 A A2 R := by
   refine ⟨fun B hB => ?_, fun x hx => ?_, fun x blk ho hm => ?_⟩
   · obtain ⟨C, hC, e, u⟩ := h1.sub B hB
     obtain ⟨D, hD, e', u'⟩ := h2.sub C hC
@@ -79,13 +79,13 @@ theorem Lost.weaken {m m' mz : Mem} {A : Arena} {W W' : Nat → Nat → Prop} (h
 /-- `P` is true after every sequence of steps from `(m, A)` that changes caller
     data only inside `W`, also if blocks inside `W` are freed afterwards. -/
 def Holds (ap cb : Nat) (m : Mem) (A : Arena) (W : Nat → Nat → Prop) (P : Mem → Prop) : Prop :=
-  ∀ m' A' mz, StepTo ap cb m m' A A' W → (∀ x ∈ ids A', ¬ Own ap cb x) → Lost ap cb m A W m' mz → P mz
+  ∀ m' A' mz, StepW ap cb m m' A A' W → (∀ x ∈ ids A', ¬ Own ap cb x) → Lost ap cb m A W m' mz → P mz
 
 namespace Holds
 variable {m m' : Mem} {A A' : Arena} {W W' R : Nat → Nat → Prop} {P Q : Mem → Prop}
 
 theorem now (h : Holds ap cb m A W P) (hown : ∀ x ∈ ids A, ¬ Own ap cb x) : P m :=
-  h m A m (StepTo.refl _ _ _ _ _) hown Lost.refl
+  h m A m (StepW.refl _ _ _ _ _) hown Lost.refl
 
 theorem imp (h : Holds ap cb m A W P) (hPQ : ∀ m, P m → Q m) : Holds ap cb m A W Q :=
   fun m' A' mz h1 h2 h3 => hPQ _ (h m' A' mz h1 h2 h3)
@@ -98,7 +98,7 @@ theorem mono (h : Holds ap cb m A W P) (hW : ∀ x i, ¬ Own ap cb x → Old m A
     Holds ap cb m A W' P :=
   fun m' A' mz h1 h2 h3 => h m' A' mz (h1.weaken hW) h2 (h3.weaken hW)
 
-theorem step (h : Holds ap cb m A W P) (hs : StepTo ap cb m m' A A' R)
+theorem step (h : Holds ap cb m A W P) (hs : StepW ap cb m m' A A' R)
     (hR : ∀ x i, ¬ Own ap cb x → Old m A x i → R x i → W x i) (hnd : (ids A').Nodup) : Holds ap cb m' A' W P :=
   fun m2 A2 mz h1 h2 h3 => h m2 A2 mz ((hs.weaken hR).trans h1 hnd h2) h2 fun x =>
     (h3 x).imp id fun h => ⟨h.1, fun i hi => h.2 i (hs.old hnd h.1 hi)⟩
@@ -161,8 +161,8 @@ theorem at_splice {m : Mem} {q qo : Nat} {blk bs : Bytes} (hl : qo + bs.length �
   ⟨_, by simp [Mem.upd], by rw [splice_length _ _ _ hl]; exact hl, splice_inside _ _ _ hl⟩
 
 /-- Visible bytes that a step does not touch stay. -/
-theorem StepTo.at {m m' : Mem} {A A' : Arena} {W : Nat → Nat → Prop} {q qo : Nat} {bs : Bytes}
-    (hs : StepTo ap cb m m' A A' W)
+theorem StepW.at {m m' : Mem} {A A' : Arena} {W : Nat → Nat → Prop} {q qo : Nat} {bs : Bytes}
+    (hs : StepW ap cb m m' A A' W)
     (h : At m q qo bs) (ho : ¬ Own ap cb q) (hv : ∀ i, qo ≤ i → i < qo + bs.length → Vis A q i)
     (hW : ∀ i, qo ≤ i → i < qo + bs.length → ¬ W q i) : At m' q qo bs := by
   obtain ⟨blk, hm, hl, ht⟩ := h
@@ -234,22 +234,45 @@ structure St (m : Mem) (A : Arena) (c : Block) : Prop where
   inv : oomErr c → hasErr c
   ctx : CtxTo w.c0 c
   ro : ∀ x, w.J x → m x = w.mj x ∧ (∃ b, w.mj x = some b) ∧ ¬ Own w.ap w.cb x ∧ x ∉ ids A
+  /-- The world of the callbacks: files `os` are open. -/
+  ext : ∃ os s, m extBlockId = some (extMk os s) ∧ os.length < 4294967296
   litJ : w.J 4096
   lit : w.mj 4096 = some Gen.literals
+
+/-- `free_file` is set in the options. -/
+def freeSet (w : World) : Prop := ¬ Fld w.c0 96 0
+
+/-- Files that were open stay open, and with `free_file` no others are left. -/
+def ExtTo (fre : Prop) (m m' : Mem) : Prop :=
+  ∀ os s, m extBlockId = some (extMk os s) → os.length < 4294967296 → ∃ os' s', m' extBlockId = some (extMk (os' ++ os) s') ∧ (os' ++ os).length < 4294967296 ∧ (fre → os' = [])
+
+theorem ExtTo.same {fre : Prop} {m m' : Mem} (h : m' extBlockId = m extBlockId) : ExtTo fre m m' :=
+  fun os s he hl => ⟨[], s, h.trans he, hl, fun _ => rfl⟩
+
+theorem ExtTo.trans {fre : Prop} {m m1 m2 : Mem} (h1 : ExtTo fre m m1) (h2 : ExtTo fre m1 m2) : ExtTo fre m m2 := by
+  intro os s he hl
+  obtain ⟨o1, s1, e1, l1, g1⟩ := h1 os s he hl
+  obtain ⟨o2, s2, e2, l2, g2⟩ := h2 _ s1 e1 l1
+  exact ⟨o2 ++ o1, s2, by rw [e2, List.append_assoc], by simpa [Nat.add_assoc] using l2, fun h => by rw [g1 h, g2 h]; rfl⟩
 
 /-- One step of the builder, writing old data only inside `R`. -/
 structure To (m : Mem) (A : Arena) (c : Block) (m' : Mem) (A' : Arena) (c' : Block)
     (R : Nat → Nat → Prop) : Prop where
   st : w.St m' A' c'
-  step : StepTo w.ap w.cb m m' A A' R
+  step : StepW w.ap w.cb m m' A A' R
   ctx : CtxTo c c'
+  ext : ExtTo w.freeSet m m'
 
 variable {w}
 
-theorem St.next {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop} (S : w.St m A c)
+theorem St.nextX {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop} (S : w.St m A c)
     (E : Env w.ap w.cb m' A' c') (hc : CtxTo c c') (hi : oomErr c' → hasErr c')
-    (h : StepTo w.ap w.cb m m' A A' R) (hR : ∀ x i, w.J x → ¬ R x i) : w.To m A c m' A' c' R := by
-  refine ⟨⟨E, hi, S.ctx.trans hc, fun x hx => ?_, S.litJ, S.lit⟩, h, hc⟩
+    (h : StepW w.ap w.cb m m' A A' R) (hX : ExtTo w.freeSet m m') (hR : ∀ x i, w.J x → ¬ R x i) : w.To m A c m' A' c' R := by
+  refine ⟨⟨E, hi, S.ctx.trans hc, fun x hx => ?_, ?_, S.litJ, S.lit⟩, h, hc, hX⟩
+  rotate_left
+  · obtain ⟨os, s, e, l⟩ := S.ext
+    obtain ⟨os', s', e', l', _⟩ := hX os s e l
+    exact ⟨_, _, e', l'⟩
   obtain ⟨h1, ⟨b, h2⟩, h3, h4⟩ := S.ro x hx
   have hm : m x = some b := h1.trans h2
   refine ⟨by rw [h.same h3 h4 (fun i => hR x i hx) hm, h2], ⟨b, h2⟩, h3, fun hin => ?_⟩
@@ -257,17 +280,22 @@ theorem St.next {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → 
   · exact h4 h'
   · rw [hm] at h'; cases h'
 
+theorem St.next {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop} (S : w.St m A c)
+    (E : Env w.ap w.cb m' A' c') (hc : CtxTo c c') (hi : oomErr c' → hasErr c')
+    (h : StepTo w.ap w.cb m m' A A' R) (hR : ∀ x i, w.J x → ¬ R x i) : w.To m A c m' A' c' R :=
+  S.nextX E hc hi h.toStepW (.same h.ext) hR
+
 theorem St.refl {m : Mem} {A : Arena} {c : Block} (S : w.St m A c) (R : Nat → Nat → Prop) :
-    w.To m A c m A c R := ⟨S, StepTo.refl _ _ _ _ _, CtxTo.refl _⟩
+    w.To m A c m A c R := ⟨S, StepW.refl _ _ _ _ _, CtxTo.refl _, .same rfl⟩
 
 theorem To.trans {m m1 m2 : Mem} {A A1 A2 : Arena} {c c1 c2 : Block} {R R2 : Nat → Nat → Prop}
     (h1 : w.To m A c m1 A1 c1 R) (h2 : w.To m1 A1 c1 m2 A2 c2 R2)
     (hR : ∀ x i, ¬ Own w.ap w.cb x → Old m A x i → R2 x i → R x i) : w.To m A c m2 A2 c2 R :=
-  ⟨h2.st, h1.step.trans' h2.step hR h1.st.env.nodup h2.st.env.own, h1.ctx.trans h2.ctx⟩
+  ⟨h2.st, h1.step.trans' h2.step hR h1.st.env.nodup h2.st.env.own, h1.ctx.trans h2.ctx, h1.ext.trans h2.ext⟩
 
 theorem To.mono {m m' : Mem} {A A' : Arena} {c c' : Block} {R R' : Nat → Nat → Prop}
     (h : w.To m A c m' A' c' R) (hR : ∀ x i, ¬ Own w.ap w.cb x → Old m A x i → R x i → R' x i) :
-    w.To m A c m' A' c' R' := ⟨h.st, h.step.weaken hR, h.ctx⟩
+    w.To m A c m' A' c' R' := ⟨h.st, h.step.weaken hR, h.ctx, h.ext⟩
 
 theorem To.err {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop}
     (h : w.To m A c m' A' c' R) (he : ¬ hasErr c') : ¬ hasErr c := fun h' => he (h.ctx.err h')
@@ -362,6 +390,32 @@ def Res (w : World) {α : Type} (m : Mem) (A : Arena) (c : Block) (m' : Mem) (q 
     (C : Nat → Nat → α → Mem → Prop) (spec : Option α) : Prop :=
   ∃ A' c' x, w.To m A c m' A' c' (Reg q qo n) ∧
     Holds w.ap w.cb m' A' (Rest m A q qo n) (C q qo x) ∧ (¬ hasErr c' → spec = some x)
+
+/-- `Res` with a relation instead of a function as the specification. -/
+def ResP (w : World) {α : Type} (m : Mem) (A : Arena) (c : Block) (m' : Mem) (q qo n : Nat)
+    (C : Nat → Nat → α → Mem → Prop) (P : α → Prop) : Prop :=
+  ∃ A' c' x, w.To m A c m' A' c' (Reg q qo n) ∧
+    Holds w.ap w.cb m' A' (Rest m A q qo n) (C q qo x) ∧ (¬ hasErr c' → P x)
+
+/-- `C`, and all `n` bytes are readable. -/
+def Full {α : Type} (n : Nat) (C : Nat → Nat → α → Mem → Prop) (b o : Nat) (x : α) (m : Mem) : Prop :=
+  C b o x m ∧ ∃ blk, m b = some blk ∧ o + n ≤ blk.length
+
+theorem Out.room {m m' : Mem} {A A' : Arena} {c c' : Block} {q qo n : Nat} {R : Nat → Nat → Prop} (O : w.Out m A q qo n)
+    (T : w.To m A c m' A' c' R) (hn : 0 < n) :
+    Holds w.ap w.cb m' A' (Rest m A q qo n) (fun m => ∃ blk, m q = some blk ∧ qo + n ≤ blk.length) := by
+  obtain ⟨b, hb⟩ := (O.next T).ex
+  have hold : Old m' A' q qo := ⟨⟨b, hb.mem⟩, hb.vis qo (Nat.le_refl _) (by omega)⟩
+  intro m2 A2 mz h1 h2 h3
+  obtain ⟨b2, g1, g2, _⟩ := h1.keep q b hb.own hb.mem
+  rcases h3 q with e | ⟨_, e⟩
+  · exact ⟨b2, e.trans g1, by rw [g2]; exact hb.len⟩
+  · exact absurd (e qo hold).2 (by simp [Reg]; omega)
+
+theorem ResP.full {α : Type} {m m' : Mem} {A : Arena} {c : Block} {q qo n : Nat} {C : Nat → Nat → α → Mem → Prop} {P : α → Prop}
+    (O : w.Out m A q qo n) (hn : 0 < n) (h : w.ResP m A c m' q qo n C P) : w.ResP m A c m' q qo n (Full n C) P := by
+  obtain ⟨A', c', x, T, H, hs⟩ := h
+  exact ⟨A', c', x, T, H.and (O.room T hn), hs⟩
 
 end World
 end GlTF.C.Proofs
