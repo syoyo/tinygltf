@@ -119,6 +119,93 @@ def hexOf (bs : List UInt8) : String :=
   let d := fun (n : Nat) => "0123456789abcdef".toList.getD n '0'
   String.ofList (bs.flatMap (fun b => [d (b.toNat / 16), d (b.toNat % 16)]))
 
+/-- One operation on the error stack: severity, code, and for a formatted
+    message the `vsnprintf` result and the buffer. -/
+abbrev ErrOp := Nat × Nat × Option (Int × List UInt8)
+
+/-- The operations on a stack at offset 8 of block 1, the buffer in block 2. -/
+def errsMiniC (rem : Nat) (ops : List ErrOp) : String := Id.run do
+  let guard8 := List.replicate 8 0x5a
+  let es : Val := .ptr 1 8
+  let mut m : Mem := fun b => if b = 1 then some (List.replicate 48 0x5a)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 rem)
+    else if b = 4096 then some Gen.literals else none
+  let step := fun (f : Nat) (args : List Val) (m : Mem) => callFunc Gen.prog fuel f args m
+  match step Gen.fid_tg3_error_stack_init [es] m with
+  | .ok (_, m') => m := m'
+  | _ => return "INITERR"
+  let mut idx := 0
+  for (sev, code, t) in ops do
+    let r := match t with
+      | none => step Gen.fid_tg3__error_record [es, .int IntTy.u32 sev, .int IntTy.u32 code, .null, .null, .int IntTy.i64 idx] m
+      | some (n, bs) => step Gen.fid_tg3__error_record_text
+          [es, .int IntTy.u32 sev, .int IntTy.u32 code, .null, .ptr 2 0, .int IntTy.u64 bs.length, .int IntTy.i32 (IntTy.i32.wrap n)] (m.upd 2 bs)
+    match r with
+    | .ok (_, m') => m := m'
+    | .ub => return s!"UB at {idx}"
+    | .timeout => return s!"TIMEOUT at {idx}"
+    idx := idx + 1
+  let sblk := (m 1).getD []
+  let u32At := fun (b : List UInt8) (o : Nat) => decodeLE ((b.drop o).take 4)
+  let cnt := match step Gen.fid_tg3_errors_count [es] m with | .ok (some (.int _ n), _) => n | _ => 999999
+  let he := match step Gen.fid_tg3_errors_has_error [es] m with | .ok (some (.int _ n), _) => n | _ => 999999
+  let mut out := s!"E {he} {u32At sblk 28} {cnt} {u32At sblk 20}"
+  for i in List.range cnt do
+    match step Gen.fid_tg3_errors_get [es, .int IntTy.u32 i] m with
+    | .ok (some (.ptr b o), _) =>
+      let e := (((m b).getD []).drop o).take 32
+      let msg := match ptrUnpack (decodeLE ((e.drop 8).take 8)) with
+        | .ptr b o => hexOf ((((m b).getD []).drop o).takeWhile (· ≠ 0))
+        | _ => "N"
+      out := out ++ s!" {u32At e 0},{u32At e 4},{IntTy.i64.toInt (decodeLE ((e.drop 24).take 8))},{msg}"
+    | _ => return out ++ " GETERR"
+  match step Gen.fid_tg3_errors_get [es, .int IntTy.u32 cnt] m with
+  | .ok (some .null, _) => pure ()
+  | _ => return out ++ " GETBAD"
+  let live := fun (m : Mem) => ((List.range 256).filter (fun i => (m (100 + i)).isSome)).length
+  match step Gen.fid_tg3_error_stack_free [es] m with
+  | .ok (_, m') =>
+    let next := (readAllocMeta m').map (·.1) |>.getD 0
+    let freed := next - 100 - live m'
+    return out ++ s!" D{freed}{if live m' = 0 then "" else " LEAK"}{if m' 1 = some (guard8 ++ List.replicate 32 0 ++ guard8) then "" else " STRUCTBAD"}"
+  | _ => return out ++ " FREEERR"
+
+/-- The same on plain lists: what the theorems about the error stack say. -/
+def errsSpec (rem : Nat) (ops : List ErrOp) : String := Id.run do
+  let mut rem := rem
+  let mut cap := 0
+  let mut blocks := 0
+  let mut room := 0
+  let mut log : List String := []
+  let mut err := 0
+  let mut errs := 0
+  let mut idx := 0
+  for (sev, code, t) in ops do
+    let mut msg := "N"
+    let mut off : Int := idx
+    if let some (n, bs) := t then
+      off := -1
+      let len := min n.toNat (bs.length - 1)
+      let mut ok := true
+      if room < len + 1 then
+        let c := max 4096 (len + 1)
+        if 24 + c ≤ rem then rem := rem - (24 + c); blocks := blocks + 1; room := c else ok := false
+      if ok then room := room - (len + 1)
+      msg := hexOf (if ok then (bs.take len).takeWhile (· ≠ 0) else "(error message unavailable)".toUTF8.toList)
+    if sev = 2 then err := 1; errs := errs + 1
+    if log.length = cap then
+      let c := if cap = 0 then 16 else cap * 2
+      if c * 32 ≤ rem then rem := rem - c * 32; blocks := blocks + 1; cap := c
+    if log.length < cap then log := log ++ [s!" {sev},{code},{off},{msg}"]
+    idx := idx + 1
+  return s!"E {err} {errs} {log.length} {cap}{String.join log} D{blocks}"
+
+def parseErrOp (s : String) : ErrOp :=
+  match ((s.drop 1).toString.splitOn ",") with
+  | [a, b] => (a.toNat!, b.toNat!, none)
+  | [a, b, n, h] => (a.toNat!, b.toNat!, some (n.toInt!, parseHex h))
+  | _ => (0, 0, none)
+
 /-- `tg3__arena_strdup` of each string (the source in block 2), then read every
     result back (`len + 1` bytes) and destroy the arena. -/
 def strdupMiniC (bud maxs bsz rem : Nat) (strs : List (List UInt8)) : String := Id.run do
@@ -846,6 +933,9 @@ def runLine (line : String) : String :=
       [.ptr 0 0, .int IntTy.i32 1, .int IntTy.u32 r, .int IntTy.u32 mk, .int IntTy.u32 k,
        .ptr 4096 0, .ptr 4096 0, .int IntTy.u32 7] mem
     s!"{showInt res} | {Report.specReport r mk k}"
+  | "errs" :: rem :: ops =>
+    let ops := ops.map parseErrOp
+    s!"{errsMiniC rem.toNat! ops} | {errsSpec rem.toNat! ops}"
   | "arena" :: bud :: maxs :: bsz :: rem :: sizes =>
     let sizes := sizes.map String.toNat!
     s!"{arenaMiniC bud.toNat! maxs.toNat! bsz.toNat! rem.toNat! sizes} | {arenaSpec bud.toNat! maxs.toNat! bsz.toNat! rem.toNat! sizes}"

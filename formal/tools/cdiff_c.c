@@ -1,10 +1,17 @@
 /* Differential-testing harness: runs the real compiled verified-core C
  * functions on the inputs read from stdin (same format as formal/CDiff.lean). */
-#include "../../tiny_gltf_v3.c"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The error stack allocates with TINYGLTF3_MALLOC / FREE: during `errs` cases
+ * these go to the counting allocator below. */
+static void *cd_sys_malloc(size_t size);
+static void cd_sys_free(void *p);
+#define TINYGLTF3_MALLOC(sz) cd_sys_malloc(sz)
+#define TINYGLTF3_REALLOC(ptr, sz) realloc((ptr), (sz))
+#define TINYGLTF3_FREE(ptr) cd_sys_free(ptr)
+#include "../../tiny_gltf_v3.c"
 
 static int hexval(int c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -51,6 +58,72 @@ static void cd_free(void *p, size_t size, void *ud) {
         }
     }
     cd_bad = 1;
+}
+
+static int cd_hook;
+
+static void *cd_sys_malloc(size_t size) {
+    return cd_hook ? cd_alloc(size, NULL) : malloc(size);
+}
+
+static void cd_sys_free(void *p) {
+    unsigned i;
+    if (!cd_hook) { free(p); return; }
+    if (!p) return;
+    for (i = 0; i < cd_n; ++i) {
+        if (cd_raw[i] == p && cd_live[i]) { cd_free(p, cd_size[i], NULL); return; }
+    }
+    cd_bad = 1;
+}
+
+/* errs ALLOCBUDGET op ...: operations on one error stack, its contents, then
+ * tg3_error_stack_free. r<sev>,<code> = tg3__error_record;
+ * t<sev>,<code>,<n>,<hex> = tg3__error_record_text with a vsnprintf result n. */
+static void run_errs(const char *q) {
+    struct { uint64_t a; tg3_error_stack es; uint64_t b; } w;
+    static char hx[8192], text[4096];
+    unsigned long long rem;
+    unsigned i, sev, code, live = 0, idx = 0;
+    int used, n;
+    char kind;
+    if (sscanf(q, "%llu%n", &rem, &used) != 1) { puts("BADLINE"); return; }
+    q += used;
+    cd_n = 0; cd_rem = rem; cd_bad = 0; cd_frees = 0; cd_hook = 1;
+    memset(&w, 0x5a, sizeof(w));
+    tg3_error_stack_init(&w.es);
+    while (sscanf(q, " %c%u,%u%n", &kind, &sev, &code, &used) == 3) {
+        q += used;
+        if (kind == 'r') {
+            tg3__error_record(&w.es, (tg3_severity)sev, (tg3_error_code)code, NULL, NULL, (int64_t)idx);
+        } else {
+            size_t len, k;
+            char *exact;
+            if (sscanf(q, ",%d,%8191s%n", &n, hx, &used) != 2) { puts("BADLINE"); break; }
+            q += used;
+            len = strlen(hx) / 2;
+            for (k = 0; k < len; ++k) text[k] = (char)(hexval(hx[2 * k]) * 16 + hexval(hx[2 * k + 1]));
+            exact = (char *)malloc(len);
+            memcpy(exact, text, len);
+            tg3__error_record_text(&w.es, (tg3_severity)sev, (tg3_error_code)code, NULL, exact, len, n);
+            free(exact);
+        }
+        ++idx;
+    }
+    printf("E %d %u %u %u", (int)tg3_errors_has_error(&w.es), w.es.error_count, tg3_errors_count(&w.es), w.es.capacity);
+    for (i = 0; i < tg3_errors_count(&w.es); ++i) {
+        const tg3_error_entry *e = tg3_errors_get(&w.es, i);
+        const unsigned char *c;
+        printf(" %u,%u,%lld,", (unsigned)e->severity, (unsigned)e->code, (long long)e->byte_offset);
+        if (!e->message) printf("N");
+        for (c = (const unsigned char *)e->message; c && *c; ++c) printf("%02x", *c);
+    }
+    if (tg3_errors_get(&w.es, tg3_errors_count(&w.es))) printf(" GETBAD");
+    tg3_error_stack_free(&w.es);
+    cd_hook = 0;
+    for (i = 0; i < cd_n; ++i) live += (unsigned)cd_live[i];
+    printf(" D%d%s%s%s\n", cd_frees, cd_bad ? " FREEBAD" : "", live ? " LEAK" : "",
+           (w.a != 0x5a5a5a5a5a5a5a5aull || w.b != w.a || w.es.entries || w.es.count || w.es.capacity ||
+            w.es.has_error || w.es.error_count || w.es.owned_messages) ? " STRUCTBAD" : "");
 }
 
 static void cd_print_ptr(const void *p) {
@@ -682,6 +755,8 @@ int main(void) {
             char cmd[16], kd[4], op[128];
             if (sscanf(line, "%15s %3s %127s %1048575s", cmd, kd, op, hx) != 4) { puts("BADLINE"); continue; }
             run_entry(kd[0], op, hx, strcmp(cmd, "entry") == 0);
+        } else if (strncmp(line, "errs ", 5) == 0) {
+            run_errs(line + 5);
         } else if (strncmp(line, "arena ", 6) == 0) {
             /* arena BUDGET MAXSINGLE BLOCKSIZE ALLOCBUDGET n1 n2 ... :
              * tg3__arena_init, the allocations, then tg3__arena_destroy. */

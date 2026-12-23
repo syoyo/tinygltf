@@ -423,6 +423,23 @@ def cases(rng, n):
                              2**63, rng.randint(0, 300)]) for _ in range(rng.randint(0, 12))]
         out.append("arena " + " ".join(str(x) for x in [bud, maxs, bsz, rem] + sizes))
     for _ in range(n // 2):
+        # error stack: 512, 1024, ... bytes of entries and 4120-byte message blocks
+        rem = rng.choice([0, 511, 512, 1535, 1536, 4119, 4120, 4631, 4632, 8752, 2**20, 2**20, rng.randint(0, 20000)])
+        ops = []
+        for _ in range(rng.choice([0, 1, 5, 15, 16, 17, 33, 40, rng.randint(0, 70)])):
+            sev, code = rng.choice([0, 1, 2, 2, 2]), rng.randint(0, 40)
+            if rng.random() < 0.4:
+                ops.append(f"r{sev},{code}")
+            else:
+                ln = rng.choice([1, 2, 16, 64, 1024, rng.randint(1, 200)])
+                k = rng.choice([ln, ln - 1, ln + 1, 0, -1, -2**31, 2**31 - 1, rng.randint(0, ln)])
+                buf = bytes(rng.choice([rng.randint(1, 255), rng.randint(0, 255)]) for _ in range(ln))
+                ops.append(f"t{sev},{code},{k},{buf.hex()}")
+        out.append(" ".join(["errs", str(rem)] + ops))
+    # a message that exactly fills a 4096-byte block, one byte less, one more
+    for k in (94, 95, 96):
+        out.append(f"errs 100000 t2,1,4000,{'41' * 4010} t2,2,{k},{'42' * 200} t2,3,5,{'43' * 9}")
+    for _ in range(n // 2):
         bud = rng.choice([0, 100, 300, 1000, 2**40, rng.randint(0, 4000)])
         maxs = rng.choice([0, 0, 8, 16, 100, rng.randint(0, 300)])
         bsz = rng.choice([0, 8, 24, 64, 100, rng.randint(1, 300)])

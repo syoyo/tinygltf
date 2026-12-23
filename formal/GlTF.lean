@@ -102,3 +102,6 @@ import GlTF.C.Proofs.T6Raw
 import GlTF.C.Proofs.T6Small
 import GlTF.C.Proofs.T6Text
 import GlTF.C.Proofs.T6Parse
+import GlTF.C.Proofs.ErrPool
+import GlTF.C.Proofs.ErrOps
+import GlTF.C.Proofs.ErrStack

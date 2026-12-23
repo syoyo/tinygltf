@@ -266,6 +266,16 @@ FUNCTIONS = [
     "tg3__parse_json_core",
     "tg3__parse_glb_core",
     "tg3__parse_auto_core",
+    # error stack
+    "tg3__error_store_msg",
+    "tg3__error_reserve",
+    "tg3__error_record",
+    "tg3__error_record_text",
+    "tg3_error_stack_init",
+    "tg3_error_stack_free",
+    "tg3_errors_has_error",
+    "tg3_errors_count",
+    "tg3_errors_get",
 ]
 
 # Functions outside the proof: the JSON writer, and code that runs user
@@ -281,10 +291,11 @@ EXTERNAL = {"tg3__store_original_json": 1000000,
 # translated is still rejected.
 SINKS = ("tg3__error_push", "tg3__error_pushf")
 
-# The JSON lexer's allocator wrappers: MiniC `.alloc` / `.free` primitives
+# The allocator wrappers of the JSON lexer and the error stack: MiniC `.alloc` / `.free` primitives
 # (their bodies are the trust boundary, like the arena's user callbacks).
 JSON_ALLOC = {"tg3json__mem_alloc": "alloc", "tg3json__mem_free": "free",
-              "tg3json__mem_free_any": "freeAny"}
+              "tg3json__mem_free_any": "freeAny",
+              "tg3__sys_alloc": "alloc", "tg3__sys_free": "freeAny"}
 
 # String literals live in one read-only block at this index.
 LIT_BLOCK = 4096

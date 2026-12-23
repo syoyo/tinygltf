@@ -390,7 +390,7 @@ typedef enum tg3_error_code {
 typedef struct tg3_error_entry {
     tg3_severity   severity;
     tg3_error_code code;
-    const char    *message;     /* Arena-owned, null-terminated */
+    const char    *message;     /* Null-terminated; valid until tg3_error_stack_free() */
     const char    *json_path;   /* e.g. "/meshes/0/primitives/1" or NULL */
     int64_t        byte_offset; /* -1 if unknown */
 } tg3_error_entry;
@@ -400,7 +400,7 @@ typedef struct tg3_error_stack {
     uint32_t         count;
     uint32_t         capacity;
     int32_t          has_error;   /* 1 if any entry with severity == ERROR */
-    uint32_t         error_count; /* entries pushed with severity == ERROR (monotonic) */
+    uint32_t         error_count; /* errors reported, including any that could not be stored */
     void            *owned_messages; /* internal: message blocks owned by this stack */
 } tg3_error_stack;
 
