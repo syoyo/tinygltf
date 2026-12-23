@@ -476,7 +476,7 @@ theorem St.fld32 {m : Mem} {A : Arena} {c : Block} (S : w.St m A c) {o v : Nat} 
     (ho : o + 4 ≤ 284) : Fld32 c o v := by
   refine Fld32.congr h ?_ ?_
   · exact S.ctx.len
-  · intro i h1 h2; exact (S.ctx.same i (Or.inl (by omega)))
+  · intro i h1 h2; exact (S.ctx.same i ((by omega)))
 
 theorem opt_ev {m : Mem} {A : Arena} {c : Block} {lc : Locals} (S : w.St m A c)
     (h0 : lc 0 = some (.ptr w.cb 0)) {a b v : Nat} (h : Fld32 w.c0 (a + b) v) (ho : a + b + 4 ≤ 284) :

@@ -18,8 +18,8 @@ variable {w : World} {m m' : Mem} {A A' : Arena} {c c' : Block} {q qo N : Nat} {
 theorem To.any {R : Nat → Nat → Prop} (T : w.To m A c m' A' c' Nil) : w.To m A c m' A' c' R :=
   T.mono fun _ _ _ _ h => h.elim
 
-theorem Goal.fill {α : Type} {C : Nat → Nat → α → Mem → Prop} {Post : Outcome → State → Prop}
-    {vn vok vb vi sz n : Nat} {kE pE : Expr} {kv pv : Val} {r1 r2 : Option Expr} {body rest : Stmt} {specs : Nat → Option α}
+theorem Goal.fillP {α : Type} {C : Nat → Nat → α → Mem → Prop} {Post : Outcome → State → Prop}
+    {vn vok vb vi sz n : Nat} {kE pE : Expr} {kv pv : Val} {r1 r2 : Option Expr} {body rest : Stmt} {P : Nat → α → Prop}
     {L M : Nat → Nat → Nat → Nat → Locals → Prop}
     (S : w.St m A c) (hn0 : 0 < n) (hn64 : n < 18446744073709551616) (hsz : 0 < sz)
     (h0 : lc 0 = some (.ptr w.cb 0)) (hn : lc vn = some (.int IntTy.u64 n))
@@ -33,13 +33,13 @@ theorem Goal.fill {α : Type} {C : Nat → Nat → α → Mem → Prop} {Post : 
     (hL : ∀ b o, L b o 0 0 (((lc.upd vok (boolVal true)).upd vb (.ptr b o)).upd vi (.int IntTy.u64 0)))
     (hbody : ∀ b o i k lc m A c, i < n → n < 4294967296 → k ≤ i → L b o i k lc → w.St m A c → w.Out m A b (o + k * sz) sz →
       ∃ out lc' m', ExS Gen.prog ⟨lc, m, false⟩ body out ⟨lc', m', false⟩ ∧
-        Iter w C b (o + k * sz) sz (M b o i) k (specs i) m A c none out lc' m')
+        IterP w C b (o + k * sz) sz (M b o i) k (P i) m A c none out lc' m')
     (fail : ∀ lc' m' A' c', w.To m A c m' A' c' Nil → hasErr c' →
       Wp (fun o s => (∃ r, o = .ret r) ∧ Post o s) lc' m' (.ret r1) ∧
       Wp (fun o s => (∃ r, o = .ret r) ∧ Post o s) lc' m' (.ret r2))
     (ok : ∀ b o lc' m' A' c' items, w.To m A c m' A' c' Nil → b < 4294967295 → n < 4294967296 → o + n * sz < 4294967296 →
       items.length ≤ n → L b o n items.length lc' → Holds w.ap w.cb m' A' (Old m A) (Elems sz C b o items) →
-      (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?) → Wp Post lc' m' rest) :
+      (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → ∃ x, items[i]? = some x ∧ P i x) → Wp Post lc' m' rest) :
     Wp Post lc m (.seq (.call (some vok) 136 [.var 0, .var vn, .const (.int IntTy.u64 sz), kE])
       (.seq (.ite (.un .lnot IntTy.i32 (.var vok)) (.ret r1) .skip)
         (.seq (.call (some vb) 133 [.var 0, .bin .mul (some IntTy.u64) (.var vn) (.const (.int IntTy.u64 sz)), pE])
@@ -74,8 +74,8 @@ theorem Goal.fill {α : Type} {C : Nat → Nat → α → Mem → Prop} {Post : 
   refine Goal.guard g2 rfl (fun h => by simp at h) fun _ => ?_
   have x3 := ExS.set (p := Gen.prog) (s := ⟨(lc.upd vok (boolVal true)).upd vb (.ptr b o), m2, false⟩)
     (i := vi) (EvE.cast (t := IntTy.u64) (EvE.const (.int IntTy.i32 0)) vfree_cast_u64_i32_zero)
-  obtain ⟨out, l3, m3, A3, c3, x4, T3, hout⟩ := fill_loop (w := w) (C := C) (sz := sz) (n := n)
-    (b := b) (o := o) (vi := vi) (vn := vn) (r0 := none) (specs := specs) (body := body) (L := L b o) (M := M b o) hn64
+  obtain ⟨out, l3, m3, A3, c3, x4, T3, hout⟩ := fill_loopP (w := w) (C := C) (sz := sz) (n := n)
+    (b := b) (o := o) (vi := vi) (vn := vn) (r0 := none) (P := P) (body := body) (L := L b o) (M := M b o) hn64
     (hi b o) (hv b o) (hi' b o) (hstep b o) (fun i k lc m A c h1 h2 h3 h4 h5 => hbody b o i k lc m A c h1 hn32 h2 h3 h4 h5)
     T2.st OB (hL b o)
   have T123 : w.To m A c m3 A3 c3 Nil := T12.trans T3 fun x i hx ho h => by
@@ -87,6 +87,36 @@ theorem Goal.fill {α : Type} {C : Nat → Nat → α → Mem → Prop} {Post : 
       obtain ⟨rfl, h1, h2⟩ := hr
       exact hnew i h1 h2 (T1.step.old T1.st.env.nodup hx h)⟩
   · cases h
+
+theorem Goal.fill {α : Type} {C : Nat → Nat → α → Mem → Prop} {Post : Outcome → State → Prop}
+    {vn vok vb vi sz n : Nat} {kE pE : Expr} {kv pv : Val} {r1 r2 : Option Expr} {body rest : Stmt} {specs : Nat → Option α}
+    {L M : Nat → Nat → Nat → Nat → Locals → Prop}
+    (S : w.St m A c) (hn0 : 0 < n) (hn64 : n < 18446744073709551616) (hsz : 0 < sz)
+    (h0 : lc 0 = some (.ptr w.cb 0)) (hn : lc vn = some (.int IntTy.u64 n))
+    (hk : EvE Gen.prog ⟨lc, m, false⟩ kE kv)
+    (hp : ∀ m, EvE Gen.prog ⟨lc.upd vok (boolVal true), m, false⟩ pE pv)
+    (ne : 0 ≠ vok ∧ vn ≠ vok ∧ vn ≠ vb ∧ vb ≠ vi)
+    (hi : ∀ b o i k lc, L b o i k lc → lc vi = some (.int IntTy.u64 i))
+    (hv : ∀ b o i k lc, L b o i k lc → lc vn = some (.int IntTy.u64 n))
+    (hi' : ∀ b o i k lc, M b o i k lc → lc vi = some (.int IntTy.u64 i))
+    (hstep : ∀ b o i k lc, M b o i k lc → L b o (i + 1) k (lc.upd vi (.int IntTy.u64 (i + 1))))
+    (hL : ∀ b o, L b o 0 0 (((lc.upd vok (boolVal true)).upd vb (.ptr b o)).upd vi (.int IntTy.u64 0)))
+    (hbody : ∀ b o i k lc m A c, i < n → n < 4294967296 → k ≤ i → L b o i k lc → w.St m A c → w.Out m A b (o + k * sz) sz →
+      ∃ out lc' m', ExS Gen.prog ⟨lc, m, false⟩ body out ⟨lc', m', false⟩ ∧
+        Iter w C b (o + k * sz) sz (M b o i) k (specs i) m A c none out lc' m')
+    (fail : ∀ lc' m' A' c', w.To m A c m' A' c' Nil → hasErr c' →
+      Wp (fun o s => (∃ r, o = .ret r) ∧ Post o s) lc' m' (.ret r1) ∧
+      Wp (fun o s => (∃ r, o = .ret r) ∧ Post o s) lc' m' (.ret r2))
+    (ok : ∀ b o lc' m' A' c' items, w.To m A c m' A' c' Nil → b < 4294967295 → n < 4294967296 → o + n * sz < 4294967296 →
+      items.length ≤ n → L b o n items.length lc' → Holds w.ap w.cb m' A' (Old m A) (Elems sz C b o items) →
+      (¬ hasErr c' → items.length = n ∧ ∀ i, i < n → specs i = items[i]?) → Wp Post lc' m' rest) :
+    Wp Post lc m (.seq (.call (some vok) 136 [.var 0, .var vn, .const (.int IntTy.u64 sz), kE])
+      (.seq (.ite (.un .lnot IntTy.i32 (.var vok)) (.ret r1) .skip)
+        (.seq (.call (some vb) 133 [.var 0, .bin .mul (some IntTy.u64) (.var vn) (.const (.int IntTy.u64 sz)), pE])
+          (.seq (.ite (.un .lnot IntTy.i32 (.var vb)) (.ret r2) .skip)
+            (.seq (.seq (.set vi (.cast IntTy.u64 (.const (.int IntTy.i32 0)))) (forS vi vn body)) rest))))) :=
+  Goal.fillP (P := fun i x => specs i = some x) S hn0 hn64 hsz h0 hn hk hp ne hi hv hi' hstep hL hbody fail
+    fun b o lc' m' A' c' items h1 h2 h3 h4 h5 h6 h7 h8 => ok b o lc' m' A' c' items h1 h2 h3 h4 h5 h6 h7 (specs_of h8)
 
 /-- `*out = ptr; *count = n;` -/
 theorem store_ac {n vb vk vp vq : Nat} {b o : Nat} (S : w.St m A c) (O : w.Out m A q qo 12)
@@ -260,6 +290,15 @@ structure SLoc (w : World) (q qo n b o : Nat) (it kv : Val) (i k : Nat) (lc : Lo
   h9 : lc 9 = some (.ptr b o)
 
 /-- Parser of the element at index `i`; `args` are its further arguments. -/
+def ElOkP (w : World) {α : Type} (f N : Nat) (args : List Expr) (C : Nat → Nat → α → Mem → Prop)
+    (P : Nat → Value → α → Prop) : Prop :=
+  ∀ {m : Mem} {A : Arena} {c : Block} {q qo i : Nat} {lc : Locals} {op : Val} {ov : Value} {pe : Expr},
+    w.St m A c → w.Out m A q qo N → w.JV op (some ov) → lc 0 = some (.ptr w.cb 0) → lc 11 = some op →
+    lc 7 = some (.int IntTy.u64 i) → i < 4294967296 → EvE Gen.prog ⟨lc, m, false⟩ pe (.ptr q qo) →
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none f (.var 0 :: .var 11 :: pe :: args)) .normal ⟨lc, m', false⟩ ∧
+      w.ResP m A c m' q qo N C (P i ov)
+
+/-- Parser of the element at index `i`; `args` are its further arguments. -/
 def ElOk (w : World) {α : Type} (f N : Nat) (args : List Expr) (C : Nat → Nat → α → Mem → Prop)
     (el : Nat → Value → Option α) : Prop :=
   ∀ {m : Mem} {A : Arena} {c : Block} {q qo i : Nat} {lc : Locals} {op : Val} {ov : Value} {pe : Expr},
@@ -289,14 +328,24 @@ theorem mapM_zipIdx {α : Type} {g : Value × Nat → Option α} : ∀ {vs : Lis
     simp [List.zipIdx_cons, List.mapM_cons, h0, ht]
 
 /-- The result code of a section is zero unless an error is recorded. -/
-def SecOk (w : World) {α : Type} (F sz : Nat) (C : Nat → Nat → α → Mem → Prop)
-    (spec : Value → String → Option (List α)) : Prop :=
+def SecOkP (w : World) {α : Type} (F sz : Nat) (C : Nat → Nat → α → Mem → Prop)
+    (P : Value → String → List α → Prop) : Prop :=
   ∀ {m : Mem} {A : Arena} {c : Block} {q qo d : Nat} {lc : Locals} {args : List Expr} {op kp : Val} {ov : Value}
     {key : String}, w.St m A c → w.Out m A q qo 12 → ArrZ q qo m → w.JV op (some ov) → w.Key kp (str key) →
     EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, op, kp, .ptr q qo, .ptr q (qo + 8)] →
     ∃ r m', r < 4294967296 ∧
       ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) F args) .normal ⟨lc.upd d (.int IntTy.u32 r), m', false⟩ ∧
-      w.Res m A c m' q qo 12 (ArrC sz C) (if r = 0 then spec ov key else none)
+      w.ResP m A c m' q qo 12 (ArrC sz (Full sz C)) (fun x => r = 0 ∧ P ov key x)
+
+/-- `SecOkP` for a specification that is a function. -/
+def SecOk (w : World) {α : Type} (F sz : Nat) (C : Nat → Nat → α → Mem → Prop) (spec : Value → String → Option (List α)) : Prop :=
+  w.SecOkP F sz C fun ov key x => spec ov key = some x
+
+/-- Every element of the array member `key` is an object `v`, and `P i v x`
+    holds for its index `i` and its result `x`. -/
+def SecP {α : Type} (P : Nat → Value → α → Prop) (ov : Value) (key : String) (xs : List α) : Prop :=
+  xs.length = (arr ov key).length ∧ ∀ i, i < (arr ov key).length →
+    ∃ x es, xs[i]? = some x ∧ (arr ov key)[i]? = some (.object es) ∧ P i (.object es) x
 
 theorem ctx_flag (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) {k : Nat} (hk : k + 4 ≤ 304) :
     EvE Gen.prog ⟨lc, m, false⟩ (.load (.int IntTy.i32) (.field (.var 0) k)) (.int IntTy.i32 (flagAt c k)) := by
@@ -305,12 +354,12 @@ theorem ctx_flag (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) {k : Nat} (hk
     simp only [load, readBytes, S.env.ctx, Ty.size, show IntTy.i32.bytes = 4 from rfl, Nat.zero_add,
       show k + 4 ≤ c.length by omega, if_true, Res.bind_eq, Res.bind_ok]; rfl)
 
-theorem section_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat → α → Mem → Prop}
-    {el : Nat → Value → Option α} (hF : Gen.prog F = some (secF f sz xa)) (hsz : 0 < sz) (hel : w.ElOk f sz xa C el) :
-    w.SecOk F sz C (sectionIdx el) := by
+theorem sectionP_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat → α → Mem → Prop}
+    {P : Nat → Value → α → Prop} (hF : Gen.prog F = some (secF f sz xa)) (hsz : 0 < sz) (hel : w.ElOkP f sz xa C P) :
+    w.SecOkP F sz C (SecP P) := by
   intro m A c q qo d lc args op kp ov key S O hz hv hk ha
   suffices H : Wp (fun o s => ∃ r, r < 4294967296 ∧ o = .ret (some (.int IntTy.u32 r)) ∧
-      w.Res m A c s.mem q qo 12 (ArrC sz C) (if r = 0 then sectionIdx el ov key else none))
+      w.ResP m A c s.mem q qo 12 (ArrC sz (Full sz C)) (fun x => r = 0 ∧ SecP P ov key x))
       (frameLocals [0, 1, 2, 3, 4] [.ptr w.cb 0, op, kp, .ptr q qo, .ptr q (qo + 8)]) m (secF f sz xa).body by
     obtain ⟨o, s', hx, r, hr, rfl, h⟩ := H
     exact ⟨r, s'.mem, hr, ExS.call_dst ha hF rfl hx, h⟩
@@ -326,16 +375,16 @@ theorem section_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat 
   have b8 : l0 8 = some (.int IntTy.u64 0) := by rw [← hl0]; rfl
   have harr := ev_lnot (is_array_ev (s := ⟨l0, m, false⟩) (a := .var 5) (EvE.var b5) (hp.at S).at)
   have fin : ∀ {l' m' A' c' r}, r < 2147483648 → w.To m A c m' A' c' Nil →
-      (¬ hasErr c' → r = 0 ∧ sectionIdx el ov key = some []) →
+      (¬ hasErr c' → r = 0 ∧ SecP P ov key []) →
       Wp (fun o s => (∃ r, o = .ret r) ∧ ∃ r, r < 4294967296 ∧ o = .ret (some (.int IntTy.u32 r)) ∧
-        w.Res m A c s.mem q qo 12 (ArrC sz C) (if r = 0 then sectionIdx el ov key else none)) l' m'
+        w.ResP m A c s.mem q qo 12 (ArrC sz (Full sz C)) (fun x => r = 0 ∧ SecP P ov key x)) l' m'
         (.ret (some (.cast IntTy.u32 (.const (.int IntTy.i32 r))))) :=
     fun hr T h => ⟨_, _, ExS.ret (EvE.cast (EvE.const _) (vfree_cast_u32_i32 _ hr)), ⟨_, rfl⟩, _, by omega, rfl, _, _, [],
-      T.any, arrZ_holds O T (hz.keep O T), fun he => by obtain ⟨rfl, h2⟩ := h he; exact h2⟩
+      T.any, arrZ_holds O T (hz.keep O T), h⟩
   refine Goal.guard harr (truthy_boolVal _) (fun h => fin (by omega) (S.refl _) fun _ => ⟨rfl, ?_⟩) fun h => ?_
   · rcases arr_eq (ov := ov) (key := key) with ⟨vs, _, _, h'⟩ | ⟨h', _⟩
     · rw [h'] at h; simp at h
-    · unfold sectionIdx; rw [h']; rfl
+    · exact ⟨by rw [h']; rfl, fun i hi => by rw [h'] at hi; simp at hi⟩
   obtain ⟨vs, hg, harr'⟩ : ∃ vs, get? ov (str key) = some (.array vs) ∧ arr ov key = vs := by
     rcases arr_eq (ov := ov) (key := key) with ⟨vs, h1, h2, _⟩ | ⟨_, h'⟩
     · exact ⟨vs, h1, h2⟩
@@ -349,10 +398,10 @@ theorem section_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat 
     (EvE.cast (t := IntTy.u64) (EvE.const (.int IntTy.i32 0)) vfree_cast_u64_i32_zero) hlen (by decide)
   refine Goal.guard e0 (truthy_boolVal _) (fun h => fin (by omega) (S.refl _) fun _ => ⟨rfl, ?_⟩) fun h => ?_
   · have : vs = [] := List.length_eq_zero_iff.1 (by simpa using h)
-    unfold sectionIdx; rw [harr', this]; rfl
+    exact ⟨by rw [harr', this]; rfl, fun i hi => by rw [harr', this] at hi; simp at hi⟩
   have hpos : 0 < vs.length := by simp at h; exact List.length_pos_iff.2 h
-  refine Goal.fill (w := w) (C := C) (vn := 6) (vok := 10) (vb := 9) (vi := 7) (n := vs.length) (kv := kp) (pv := kp)
-    (specs := fun i => vs[i]?.bind (secEl el i))
+  refine Goal.fillP (w := w) (C := Full sz C) (vn := 6) (vok := 10) (vb := 9) (vi := 7) (n := vs.length) (kv := kp) (pv := kp)
+    (P := fun i x => ∃ es, vs[i]? = some (.object es) ∧ P i (.object es) x)
     (L := fun b o i k lc => w.SLoc q qo vs.length b o p kp i k lc)
     (M := fun b o i k lc => w.SLoc q qo vs.length b o p kp i k lc)
     S hpos hlen hsz b0 rfl (EvE.var b2) (fun _ => EvE.var b2) (by decide)
@@ -381,9 +430,11 @@ theorem section_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat 
       obtain ⟨m', hx, hres⟩ := hel S O hr hL.h0 h11 hL.h7 (by omega) (ev_index O hL.h9 hL.h8)
       have x3 := ExS.set (p := Gen.prog) (i := 8) (evIncU64Var l' m' false 8 k (by omega) hL.h8)
       refine ⟨_, _, m', ExS.seq x0 (ExS.seq (ExS.ite (bc := false) ho (by simp [hob, truthy_boolVal]) ExS.skip)
-        (ExS.seq hx x3)), Or.inl ⟨Or.inl rfl, ?_, by simpa [hgi, hes, secEl] using hres⟩⟩
-      obtain ⟨h0, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hL
-      constructor <;> first | rfl | assumption
+        (ExS.seq hx x3)), Or.inl ⟨Or.inl rfl, ?_, ?_⟩⟩
+      · obtain ⟨h0, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hL
+        constructor <;> first | rfl | assumption
+      · obtain ⟨A', c', x, h1, h2, h3⟩ := hres.full O hsz
+        exact ⟨A', c', x, h1, h2, fun he => ⟨es, by rw [hgi, hes], hes ▸ h3 he⟩⟩
     · obtain ⟨m', c', hx, T, he⟩ := err_step (lc := l') S hL.h0 (args := [.load .ptr (.field (.var 0) 8), .load .ptr (.field (.var 0) 0), .cast IntTy.u32 (.const (.int IntTy.i32 2)),
           .cast IntTy.u32 (.const (.int IntTy.i32 11)), .var 2, .const (.ptr 4096 6235), .cast IntTy.u32 (.var 7)]) (by
             have := hL.h0; have := hL.h2; have := hL.h7; sink_ok)
@@ -394,21 +445,29 @@ theorem section_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat 
       hl.h3 hl.h4 hl.h9 hl.h8 (by omega)
     refine Goal.seq x1 (Goal.seq x2 ?_)
     have hf := ctx_flag T2.st hl.h0 (k := 288) (by omega)
-    have hR : Holds w.ap w.cb m2 A' (Rest m A q qo 12) (ArrC sz C q qo items) :=
+    have hR : Holds w.ap w.cb m2 A' (Rest m A q qo 12) (ArrC sz (Full sz C) q qo items) :=
       arrC_holds O T T2 hb (by omega) (by have := Nat.mul_le_mul_right sz hle; omega) hH a1 a2
     refine ⟨_, _, ExS.ret (EvE.cast (EvE.cond (bc := decide (flagAt c' 288 ≠ 0)) (v := .int IntTy.i32 (if flagAt c' 288 ≠ 0 then 50 else 0))
       hf (truthy_i32 _) ?_) (vfree_cast_u32_i32 _ (by split <;> omega))), _, by split <;> omega, rfl, A', c', items,
       T.any.trans T2 fun _ _ _ _ h => h, hR, fun he => ?_⟩
     · by_cases h : flagAt c' 288 = 0 <;> simp [h] <;> exact EvE.const _
     · have : flagAt c' 288 = 0 := Classical.byContradiction fun h => he (T.st.inv h)
-      simp only [this, ne_eq, not_true_eq_false, if_false, if_true]
       obtain ⟨h1, h2⟩ := hsp he
-      unfold sectionIdx; rw [harr']
-      refine mapM_zipIdx h1 fun i hi => ?_
-      rw [← h2 i hi]
-      cases vs[i]? with
-      | none => rfl
-      | some v => cases v <;> simp [secEl]
+      refine ⟨by simp [this], by rw [harr']; exact h1, fun i hi => ?_⟩
+      rw [harr'] at hi ⊢
+      obtain ⟨x, g1, es, g2, g3⟩ := h2 i hi
+      exact ⟨x, es, g1, g2, g3⟩
+
+theorem section_ok {α : Type} {f F sz : Nat} {xa : List Expr} {C : Nat → Nat → α → Mem → Prop}
+    {el : Nat → Value → Option α} (hF : Gen.prog F = some (secF f sz xa)) (hsz : 0 < sz) (hel : w.ElOk f sz xa C el) :
+    w.SecOk F sz C (sectionIdx el) := by
+  intro m A c q qo d lc args op kp ov key S O hz hv hk ha
+  obtain ⟨r, m', hr, hx, A', c', x, T, H, hs⟩ := sectionP_ok (P := fun i v x => el i v = some x) hF hsz hel S O hz hv hk ha (d := d)
+  refine ⟨r, m', hr, hx, A', c', x, T, H, fun he => ?_⟩
+  obtain ⟨h0, h1, h2⟩ := hs he
+  refine ⟨h0, mapM_zipIdx h1 fun i hi => ?_⟩
+  obtain ⟨y, es, g1, g2, g3⟩ := h2 i hi
+  rw [g1, g2]; simpa using g3
 
 end World
 end GlTF.C.Proofs

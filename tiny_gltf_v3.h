@@ -840,7 +840,24 @@ typedef struct tg3_model {
  * Section 11: Callback Typedefs
  * ====================================================================== */
 
-/* --- Filesystem Callbacks --- */
+/* --- Filesystem Callbacks ---
+ *
+ * What the parser promises, and what it expects from the callbacks:
+ *
+ * read_file(&data, &size, path, path_len, user_data)
+ *   `path` holds path_len bytes followed by a NUL. Return nonzero on success
+ *   with *data and *size set; the bytes must stay readable and unchanged until
+ *   free_file, and must not overlap memory the parser uses. Return 0 on
+ *   failure; *data and *size are then ignored. Success with data == NULL and
+ *   size > 0 counts as a failure.
+ * free_file(data, size, user_data)
+ *   Called exactly once for every successful read_file with data != NULL, with
+ *   the same data and size, last opened first. May be NULL: then nothing is
+ *   released and the files stay the caller's business.
+ *
+ * The parser copies what it keeps; the model never points into a file. The
+ * paths of external buffers are checked first: absolute paths, '..' segments
+ * and NUL bytes are rejected, and so are paths of 4096 bytes or more. */
 
 typedef int32_t (*tg3_file_exists_fn)(const char *path, uint32_t path_len,
                                       void *user_data);
@@ -928,7 +945,9 @@ typedef struct tg3_uri_callbacks {
 
 /* --- Per-item parse callbacks ---
  * Fired for each object once its array has been parsed; returning
- * TG3_STREAM_ABORT makes the parse fail with TG3_ERR_STREAM_ABORTED. */
+ * TG3_STREAM_ABORT makes the parse fail with TG3_ERR_STREAM_ABORTED.
+ * The element is readable during the call and must not be changed; the model
+ * is not finished or validated yet, so indices may still be out of range. */
 
 typedef enum tg3_stream_action {
     TG3_STREAM_CONTINUE = 0,
@@ -1017,7 +1036,9 @@ typedef struct tg3_parse_options {
     int32_t  skip_extras_values;        /* 1 = skip materializing extras and
                                         *     unknown extension value trees */
     int32_t  borrow_input_buffers;      /* 1 = GLB BIN buffer spans may point
-                                        *     into caller-owned input data */
+                                        *     into caller-owned input data.
+                                        *     Ignored by tg3_parse_file, which
+                                        *     frees its input. */
     int32_t  parse_float32;            /* 1 = parse JSON floats as float32 for speed
                                         *     (breaks strict double-precision conformance
                                         *      but sufficient for glTF data which is
@@ -1072,7 +1093,9 @@ TINYGLTF3_API tg3_error_code tg3_parse_auto(
     const char *base_dir, uint32_t base_dir_len,
     const tg3_parse_options *options);
 
-/* Parse from file (requires fs callbacks or TINYGLTF3_ENABLE_FS) */
+/* Parse from file (requires fs callbacks or TINYGLTF3_ENABLE_FS).
+ * filename must be NUL-terminated at filename[filename_len]. External buffers
+ * are looked up in the directory of the file. */
 TINYGLTF3_API tg3_error_code tg3_parse_file(
     tg3_model *model, tg3_error_stack *errors,
     const char *filename, uint32_t filename_len,

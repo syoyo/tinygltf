@@ -146,6 +146,7 @@ private theorem execStmt_exists_len (p : Prog) :
     | call dst f args => simp [storeOnlyB] at hso
     | alloc dst e => simp [storeOnlyB] at hso
     | sink args => simp [storeOnlyB] at hso
+    | ext k dst args => simp [storeOnlyB] at hso
     | free pe se => simp [storeOnlyB] at hso
     | freeAny pe => simp [storeOnlyB] at hso
     | memcpy de se ne => simp [storeOnlyB] at hso

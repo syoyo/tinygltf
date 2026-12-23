@@ -98,6 +98,13 @@ theorem Run.res {α : Type} {d k : Nat} {C : Nat → Nat → α → Mem → Prop
   obtain ⟨A', c', x, T, hC, hs⟩ := h
   refine ⟨A', c', x, (r.write hd T).add hd (hC.mono fun y i hy _ h => ⟨r.T.step.old r.T.st.env.nodup hy h.1, h.2⟩) hs⟩
 
+/-- Members survive a parser of member `d`, whose result becomes known. -/
+theorem Run.resP {α : Type} {d k : Nat} {C : Nat → Nat → α → Mem → Prop} {P : α → Prop}
+    (r : w.Run m0 A0 c0 q qo N F Q m A c) (hd : d + k ≤ N) (h : w.ResP m A c m' q (qo + d) k C P) :
+    ∃ A' c' x, w.Run m0 A0 c0 q qo N (⟨d, k, C q (qo + d) x⟩ :: cutFd d k F) (Q ∧ P x) m' A' c' := by
+  obtain ⟨A', c', x, T, hC, hs⟩ := h
+  refine ⟨A', c', x, (r.write hd T).add hd (hC.mono fun y i hy _ h => ⟨r.T.step.old r.T.st.env.nodup hy h.1, h.2⟩) hs⟩
+
 /-! ### Goals -/
 
 /-- Running `st` terminates without undefined behaviour in a state satisfying `Post`. -/
@@ -109,6 +116,10 @@ def Wp (Post : Outcome → State → Prop) (lc : Locals) (m : Mem) (st : Stmt) :
 def Fin (w : World) {α : Type} (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo N : Nat)
     (C : Nat → Nat → α → Mem → Prop) (spec : Option α) (o : Outcome) (s' : State) : Prop :=
   (o = .normal ∨ ∃ v, o = .ret v) ∧ w.Res m0 A0 c0 s'.mem q qo N C spec
+
+def FinP (w : World) {α : Type} (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo N : Nat)
+    (C : Nat → Nat → α → Mem → Prop) (P : α → Prop) (o : Outcome) (s' : State) : Prop :=
+  (o = .normal ∨ ∃ v, o = .ret v) ∧ w.ResP m0 A0 c0 s'.mem q qo N C P
 
 theorem Goal.seq {Post : Outcome → State → Prop} {lc lc' : Locals} {a b : Stmt}
     (hx : ExS Gen.prog ⟨lc, m, false⟩ a .normal ⟨lc', m', false⟩)
@@ -211,6 +222,29 @@ theorem Goal.call {α : Type} {C : Nat → Nat → α → Mem → Prop} {spec : 
     (h : Wp (w.Fin m A c q qo N C spec) (frameLocals fn.params vs) m fn.body) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none f args) .normal ⟨lc, m', false⟩ ∧
       w.Res m A c m' q qo N C spec := by
+  obtain ⟨o, s', hx, ho, hr⟩ := h
+  exact ⟨_, ExS.call_any ha hf hl hx ho, hr⟩
+
+theorem Run.finP {α : Type} {C : Nat → Nat → α → Mem → Prop} {P : α → Prop} {s' : State}
+    {o : Outcome} (r : w.Run m0 A0 c0 q qo N F Q s'.mem A c) (x : α) (ho : o = .normal ∨ ∃ v, o = .ret v)
+    (hC : ∀ m, (∀ f ∈ F, f.P m) → C q qo x m) (hs : ¬ hasErr c → Q → P x) :
+    w.FinP m0 A0 c0 q qo N C P o s' := by
+  exact ⟨ho, A, c, x, r.T, r.all.imp hC, fun h => hs h (r.sp h)⟩
+
+/-- `return constant;` at the end of an object parser. -/
+theorem Run.doneP {α : Type} {C : Nat → Nat → α → Mem → Prop} {P : α → Prop} {lc : Locals} {v : Val}
+    (r : w.Run m0 A0 c0 q qo N F Q m A c) (x : α)
+    (hC : ∀ m, (∀ f ∈ F, f.P m) → C q qo x m) (hs : ¬ hasErr c → Q → P x) :
+    Wp (w.FinP m0 A0 c0 q qo N C P) lc m (.ret (some (.const v))) :=
+  Goal.ret (EvE.const _) (Run.finP (s' := ⟨lc, m, false⟩) r x (Or.inr ⟨_, rfl⟩) hC hs)
+
+/-- From a finished function body to the call statement. -/
+theorem Goal.callP {α : Type} {C : Nat → Nat → α → Mem → Prop} {P : α → Prop} {lc : Locals} {args : List Expr}
+    {vs : List Val} {f : Nat} {fn : Func} (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs)
+    (hf : Gen.prog f = some fn) (hl : fn.params.length = vs.length)
+    (h : Wp (w.FinP m A c q qo N C P) (frameLocals fn.params vs) m fn.body) :
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none f args) .normal ⟨lc, m', false⟩ ∧
+      w.ResP m A c m' q qo N C P := by
   obtain ⟨o, s', hx, ho, hr⟩ := h
   exact ⟨_, ExS.call_any ha hf hl hx ho, hr⟩
 

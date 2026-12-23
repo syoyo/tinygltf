@@ -13,6 +13,7 @@ def Stmt.writes (j : Nat) : Stmt → Bool
   | .set i _ => i == j
   | .call dst _ _ => dst == some j
   | .alloc dst _ => dst == some j
+  | .ext _ dst _ => dst == some j
   | .seq a b => a.writes j || b.writes j
   | .ite _ a b => a.writes j || b.writes j
   | .loop b s => b.writes j || s.writes j
@@ -98,6 +99,20 @@ theorem execStmt_frame (p : Prog) (j : Nat) :
           obtain ⟨-, rfl⟩ := h
           simp [Locals.upd, Ne.symm hdj]
       | _ => simp at h
+    | ext k dst args =>
+      simp only [execStmt] at h
+      simp only [Stmt.writes] at hw
+      cases h1 : evalArgs p fuel s args <;> rw [h1] at h <;>
+        simp [bind, Res.bind] at h
+      rename_i vs
+      cases hro : s.ro <;> simp [hro, guard, failure, bind, Res.bind] at h
+      cases h2 : extStep k s.mem vs <;> rw [h2] at h <;> simp [bind, Res.bind] at h
+      cases dst with
+      | none => simp [pure] at h; obtain ⟨-, rfl⟩ := h; rfl
+      | some d =>
+        have hdj : d ≠ j := by intro e; subst e; simp at hw
+        simp [pure] at h; obtain ⟨-, rfl⟩ := h
+        simp [Locals.upd, Ne.symm hdj]
     | sink args =>
       simp only [execStmt] at h
       cases h1 : evalArgs p fuel s args <;> rw [h1] at h <;>

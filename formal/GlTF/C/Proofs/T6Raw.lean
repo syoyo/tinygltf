@@ -229,9 +229,12 @@ structure POpts where
   f32 : Bool
   indices : Nat
   ranges : Nat
+  /-- `fs.read_file`, `fs.free_file` and `stream`, as stored; 0 is null. -/
+  read : Nat
+  free : Nat
+  stream : Nat
 
-/-- The 232 bytes of a `tg3_parse_options` without file or stream callbacks
-    and without `store_original_json`. -/
+/-- The 232 bytes of a `tg3_parse_options` without `store_original_json`. -/
 structure OptB (ob : Bytes) (P : POpts) : Prop where
   len : ob.length = 232
   req : Fld32 ob 0 P.req
@@ -239,8 +242,10 @@ structure OptB (ob : Bytes) (P : POpts) : Prop where
   budget : Fld ob 8 P.budget
   maxSingle : Fld ob 16 P.maxSingle
   blockSize : Fld32 ob 24 P.blockSize
-  noFile : Fld ob 72 0
-  noStream : Fld ob 168 0
+  read : Fld ob 72 P.read
+  free : Fld ob 80 P.free
+  stream : Fld ob 168 P.stream
+  maxSize : ∃ v, Fld ob 224 v
   noOrig : Fld32 ob 200 0
   skip : ∃ v, Fld32 ob 204 v
   zeroCopy : ∃ v, Fld32 ob 208 v
@@ -249,7 +254,7 @@ structure OptB (ob : Bytes) (P : POpts) : Prop where
   ranges : Fld32 ob 220 P.ranges
 
 /-- `tg3_parse_options_init`: the options used for `options == NULL`. -/
-def POpts.default : POpts := ⟨1, 0, 1073741824, 0, 262144, false, 1, 1⟩
+def POpts.default : POpts := ⟨1, 0, 1073741824, 0, 262144, false, 1, 1, 0, 0, 0⟩
 
 theorem At.sub8 {o a : Nat} {bs : Bytes} (h : At m q o bs) (hf : Fld bs a v) : At m q (o + a) (encodeLE 8 v) := by
   obtain ⟨b, h1, h2, h3⟩ := h
@@ -331,8 +336,10 @@ theorem options_init_raw {qo : Nat} (hh : Room m q (qo + 232)) (ha : EvArgs Gen.
     budget := hob.of8 (a := 8) (w8.at (w7.at (w6.at (w5.at a4 (by simp)) (by simp)) (by simp)) (by simp)) (by omega) (by decide)
     maxSingle := hob.of8 (z8 16 8 (by omega) (by omega)) (by omega) (by decide)
     blockSize := hob.of4 (a := 24) (w8.at (w7.at (w6.at a5 (by simp)) (by simp)) (by simp)) (by omega) (by decide)
-    noFile := hob.of8 (z8 72 8 (by omega) (by omega)) (by omega) (by decide)
-    noStream := hob.of8 (z8 168 8 (by omega) (by omega)) (by omega) (by decide)
+    read := hob.of8 (z8 72 8 (by omega) (by omega)) (by omega) (by decide)
+    free := hob.of8 (z8 80 8 (by omega) (by omega)) (by omega) (by decide)
+    maxSize := ⟨0, hob.of8 (a := 224) (w8.at (w7.at a6 (by simp)) (by simp)) (by omega) (by decide)⟩
+    stream := hob.of8 (z8 168 8 (by omega) (by omega)) (by omega) (by decide)
     noOrig := hob.of4 (z8 200 4 (by omega) (by omega)) (by omega) (by decide)
     skip := ⟨0, hob.of4 (z8 204 4 (by omega) (by omega)) (by omega) (by decide)⟩
     zeroCopy := ⟨0, hob.of4 (z8 208 4 (by omega) (by omega)) (by omega) (by decide)⟩
@@ -449,13 +456,14 @@ theorem arena_create_raw {c co a ao bud maxs bsz i : Nat} {ab : Bytes} (hI : All
 /-! ### The parse context -/
 
 /-- `tg3__parse_ctx_init` -/
-theorem ctx_init_raw {cb ap ob oo bl : Nat} {ev bv : Val} {bs : Bytes} (hh : Room m cb (0 + 304)) (hob : At m ob oo bs) (hbl : bs.length = 232) (hne : cb ≠ ob)
+theorem ctx_init_raw {cb ap ob oo bl : Nat} {ev bv : Val} {bs : Bytes} (hh : Room m cb (0 + 4416)) (hob : At m ob oo bs) (hbl : bs.length = 232) (hne : cb ≠ ob)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr ap 0, ev, .ptr ob oo, bv, .int IntTy.u32 bl]) :
-    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 212 args) .normal ⟨lc, m', false⟩ ∧ Wr cb 0 304 m m' ∧
-      At m' cb 0 (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ At m' cb 8 (encodeLE 8 (ptrPack ev)) ∧ At m' cb 16 bs ∧ World.Zs cb 264 40 m' := by
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call none 212 args) .normal ⟨lc, m', false⟩ ∧ Wr cb 0 4416 m m' ∧
+      At m' cb 0 (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ At m' cb 8 (encodeLE 8 (ptrPack ev)) ∧ At m' cb 16 bs ∧ World.Zs cb 264 4152 m' ∧
+      At m' cb 248 (encodeLE 8 (ptrPack bv)) ∧ At m' cb 256 (encodeLE 4 bl) := by
   let fl := frameLocals [0, 1, 2, 3, 4, 5] [.ptr cb 0, .ptr ap 0, ev, .ptr ob oo, bv, .int IntTy.u32 bl]
   have p0 : ∀ m, EvE Gen.prog ⟨fl, m, false⟩ (.var 0) (.ptr cb 0) := fun _ => EvE.var rfl
-  obtain ⟨m1, x1, w1, z⟩ := zero_raw (lc := fl) (args := [.var 0, .const (.int IntTy.u64 304)]) hh (by omega)
+  obtain ⟨m1, x1, w1, z⟩ := zero_raw (lc := fl) (args := [.var 0, .const (.int IntTy.u64 4416)]) hh (by omega)
     (EvArgs.cons (p0 _) (EvArgs.cons (EvE.const _) EvArgs.nil))
   have h1 := w1.has hh
   obtain ⟨m2, x2, w2, a2⟩ := raw_ptr (d := 0 + 0) (h1.le (by omega)) (raw_field (p0 _) (h1.le (by omega))) (EvE.var (i := 1) (v := .ptr ap 0) rfl)
@@ -471,7 +479,7 @@ theorem ctx_init_raw {cb ap ob oo bl : Nat} {ev bv : Val} {bs : Bytes} (hh : Roo
   obtain ⟨m6, x6, w6, a6⟩ := raw_u32 (d := 0 + 256) (h5.le (by omega)) (raw_field (p0 _) (h5.le (by omega))) (EvE.var (i := 5) (v := .int IntTy.u32 bl) rfl)
   refine ⟨m6, ExS.call_any (fn := Gen.tg3__parse_ctx_init) ha rfl rfl (ExS.seq x1 (ExS.seq x2 (ExS.seq x3 (ExS.seq x4 (ExS.seq x5 x6))))) (Or.inl rfl),
     w1.trans ((w2.mono (by omega) (by omega)).trans ((w3.mono (by omega) (by omega)).trans ((w4.mono (by omega) (by omega)).trans ((w5.mono (by omega) (by omega)).trans
-      (w6.mono (by omega) (by omega)))))), ?_, ?_, ?_, ?_⟩
+      (w6.mono (by omega) (by omega)))))), ?_, ?_, ?_, ?_, w6.at a5 (by simp), a6⟩
   · exact w6.at (w5.at (w4.at (w3.at a2 (by simp)) (by simp)) (by simp)) (by simp)
   · exact w6.at (w5.at (w4.at a3 (by simp)) (by simp)) (by simp)
   · exact w6.at (w5.at a4 (by omega)) (by omega)

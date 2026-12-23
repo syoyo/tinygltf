@@ -72,20 +72,6 @@ static size_t tg3__strlen(const char *s) {
 #endif
 }
 
-static void *tg3__memchr(const void *s, int c, size_t size) {
-#ifndef TINYGLTF3_NO_STDLIB
-    return (void *)memchr(s, c, size);
-#else
-    const unsigned char *p = (const unsigned char *)s;
-    unsigned char ch = (unsigned char)c;
-    while (size--) {
-        if (*p == ch) return (void *)p;
-        ++p;
-    }
-    return NULL;
-#endif
-}
-
 static int tg3__isfinite(double v) {
     return (tg3json__double_bits(v) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
@@ -135,9 +121,6 @@ static int tg3__vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
 #ifndef TINYGLTF3_STRLEN
 #define TINYGLTF3_STRLEN(s) tg3__strlen((s))
 #endif
-#ifndef TINYGLTF3_MEMCHR
-#define TINYGLTF3_MEMCHR(s, c, size) tg3__memchr((s), (c), (size))
-#endif
 
 #define TG3__ARENA_DEFAULT_BLOCK_SIZE (256u * 1024u)
 #define TG3__ARENA_ALIGNMENT 8u
@@ -161,6 +144,10 @@ struct tg3_arena {
     tg3_allocator alloc;
 };
 
+/* Size of the longest path passed to fs.read_file for an external buffer,
+ * including the terminating NUL. */
+#define TG3__PATH_CAP 4096u
+
 typedef struct tg3__parse_ctx {
     tg3_arena *arena;
     tg3_error_stack *errors;
@@ -178,6 +165,11 @@ typedef struct tg3__parse_ctx {
     int32_t out_of_memory;
     /* Out-parameter of tg3__decode_data_uri while a buffer is parsed. */
     size_t decoded_len;
+    /* Out-parameters of fs.read_file, and the path it is given, while the file
+     * of a buffer is loaded. */
+    uint8_t *file_data;
+    uint64_t file_size;
+    char path[TG3__PATH_CAP];
 } tg3__parse_ctx;
 
 struct tg3_writer {
@@ -1424,14 +1416,16 @@ static int tg3__parse_accessor(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_
     return 1;
 }
 
-/* Reject URIs that could escape base_dir or smuggle a different path through
- * path-resolution layers. Returns 1 if the URI is safe to concatenate with
- * base_dir, 0 if it must be rejected. */
+/* Verified core: rejects URIs that could escape base_dir or smuggle a
+ * different path through path-resolution layers. Returns 1 if the URI is safe
+ * to concatenate with base_dir, 0 if it must be rejected. */
 static int tg3__uri_is_safe(const char *uri, uint32_t uri_len) {
     uint32_t i;
     if (!uri || uri_len == 0) return 0;
-    /* No NUL bytes — fopen would truncate; protects against smuggling. */
-    if (TINYGLTF3_MEMCHR(uri, '\0', uri_len) != NULL) return 0;
+    /* No NUL bytes: fopen would truncate; protects against smuggling. */
+    for (i = 0; i < uri_len; ++i) {
+        if (uri[i] == '\0') return 0;
+    }
     /* Reject absolute paths (POSIX and Windows). */
     if (uri[0] == '/' || uri[0] == '\\') return 0;
     /* Reject Windows drive prefixes like "C:". */
@@ -1440,20 +1434,50 @@ static int tg3__uri_is_safe(const char *uri, uint32_t uri_len) {
         return 0;
     }
     /* Reject any ".." segment, separator-aware on both / and \. */
-    for (i = 0; i + 1 < uri_len; ++i) {
-        if (uri[i] == '.' && uri[i + 1] == '.') {
-            int at_start = (i == 0) || uri[i - 1] == '/' || uri[i - 1] == '\\';
-            int at_end = (i + 2 == uri_len) || uri[i + 2] == '/' || uri[i + 2] == '\\';
-            if (at_start && at_end) return 0;
+    for (i = 0; i < uri_len - 1u; ++i) {
+        if (uri[i] == '.' && uri[i + 1u] == '.' &&
+            (i == 0 || uri[i - 1u] == '/' || uri[i - 1u] == '\\') &&
+            (i + 2u == uri_len || uri[i + 2u] == '/' || uri[i + 2u] == '\\')) {
+            return 0;
         }
     }
     return 1;
 }
 
-static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint64_t *out_size,
-                                   const char *uri, uint32_t uri_len) {
-    char path_buf[4096];
-    uint32_t path_len = 0;
+/* Verified core: writes base_dir, a separator if it needs one, `uri` and a NUL
+ * to ctx->path. Returns the length without the NUL, or 0 if it does not fit. */
+static uint32_t tg3__external_path(tg3__parse_ctx *ctx, const char *uri, uint32_t uri_len) {
+    const char *base = ctx->base_dir;
+    uint32_t base_len = ctx->base_dir_len;
+    uint32_t n = 0;
+    if (uri_len >= TG3__PATH_CAP) return 0;
+    if (base && base_len > 0) {
+        if (base_len >= TG3__PATH_CAP - uri_len - 1u) return 0;
+        TINYGLTF3_MEMCPY(ctx->path, base, base_len);
+        n = base_len;
+        if (base[base_len - 1u] != '/' && base[base_len - 1u] != '\\') {
+            ctx->path[n] = '/';
+            n = n + 1u;
+        }
+    }
+    TINYGLTF3_MEMCPY(&ctx->path[n], uri, uri_len);
+    n = n + uri_len;
+    ctx->path[n] = '\0';
+    return n;
+}
+
+/* Verified core: gives the file in ctx->file_data back to the callbacks. */
+static void tg3__free_external_file(tg3__parse_ctx *ctx) {
+    if (ctx->opts.fs.free_file && ctx->file_data) {
+        ctx->opts.fs.free_file(ctx->file_data, ctx->file_size, ctx->opts.fs.user_data);
+    }
+    ctx->file_data = NULL;
+}
+
+/* Verified core: reads the file named by `uri` into ctx->file_data and
+ * ctx->file_size. Returns 0 after an error; then there is nothing to free. */
+static int tg3__load_external_file(tg3__parse_ctx *ctx, const char *uri, uint32_t uri_len) {
+    uint32_t path_len;
     int32_t ok;
     if (!tg3__uri_is_safe(uri, uri_len)) {
         TG3__CTX_ERROR(ctx, TG3_ERR_INVALID_VALUE,
@@ -1461,38 +1485,27 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
                        NULL);
         return 0;
     }
-    /* Saturating bounds check: path_buf is fixed-size; subtract instead of add
-     * so 32-bit size_t cannot wrap. */
-    if (uri_len >= sizeof(path_buf)) return 0;
-    if (ctx->base_dir_len > 0) {
-        if (ctx->base_dir_len >= sizeof(path_buf) - uri_len - 1u) return 0;
-        TINYGLTF3_MEMCPY(path_buf, ctx->base_dir, ctx->base_dir_len);
-        path_len = ctx->base_dir_len;
-        if (path_len > 0 && path_buf[path_len - 1u] != '/' && path_buf[path_len - 1u] != '\\') {
-            path_buf[path_len++] = '/';
-        }
+    path_len = tg3__external_path(ctx, uri, uri_len);
+    if (path_len == 0) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_FILE_READ, "Path of external file is too long", NULL);
+        return 0;
     }
-    if (path_len + uri_len >= sizeof(path_buf)) return 0;
-    TINYGLTF3_MEMCPY(path_buf + path_len, uri, uri_len);
-    path_len += uri_len;
-    path_buf[path_len] = '\0';
-    ok = ctx->opts.fs.read_file(out_data, out_size, path_buf, path_len, ctx->opts.fs.user_data);
-    if (!ok) {
+    ctx->file_data = NULL;
+    ctx->file_size = 0;
+    ok = ctx->opts.fs.read_file(&ctx->file_data, &ctx->file_size, ctx->path, path_len,
+                                ctx->opts.fs.user_data);
+    if (!ok || (!ctx->file_data && ctx->file_size > 0)) {
         TG3__CTX_ERRORF(ctx, TG3_ERR_FILE_READ,
-                        NULL, "Failed to read file: %s", path_buf);
+                        NULL, "Failed to read file: %s", ctx->path);
         return 0;
     }
     if (ctx->opts.max_external_file_size > 0 &&
-        *out_size > ctx->opts.max_external_file_size) {
-        if (ctx->opts.fs.free_file) {
-            ctx->opts.fs.free_file(*out_data, *out_size, ctx->opts.fs.user_data);
-        }
+        ctx->file_size > ctx->opts.max_external_file_size) {
         TG3__CTX_ERRORF(ctx, TG3_ERR_FILE_TOO_LARGE, NULL,
                         "External file %s exceeds max_external_file_size (%llu > %llu)",
-                        path_buf, (unsigned long long)*out_size,
+                        ctx->path, (unsigned long long)ctx->file_size,
                         (unsigned long long)ctx->opts.max_external_file_size);
-        *out_data = NULL;
-        *out_size = 0;
+        tg3__free_external_file(ctx);
         return 0;
     }
     return 1;
@@ -1560,28 +1573,30 @@ static int tg3__parse_buffer_data_uri(tg3__parse_ctx *ctx, const tg3json_value *
     return 1;
 }
 
-/* Not verified (file system callbacks): buffer in an external file. Only called
- * with opts.fs.read_file. */
+/* Verified core: buffer in an external file. Only called with
+ * opts.fs.read_file. */
 static int tg3__parse_buffer_file(tg3__parse_ctx *ctx, tg3_buffer *buf) {
-    uint8_t *file_data = NULL;
-    uint64_t file_size = 0;
-    uint8_t *data = NULL;
-    if (!tg3__load_external_file(ctx, &file_data, &file_size, buf->uri.data, buf->uri.len)) return 0;
-    if (!tg3__u64_fits_size(file_size)) {
+    uint8_t *data;
+    int ok;
+    ok = tg3__load_external_file(ctx, buf->uri.data, buf->uri.len);
+    if (!ok) return 0;
+    if (!tg3__u64_fits_size(ctx->file_size)) {
         TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
                        "external buffer exceeds addressable size", NULL);
-    } else {
-        data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)file_size);
-        if (data) {
-            TINYGLTF3_MEMCPY(data, file_data, (size_t)file_size);
-            buf->data.data = data;
-            buf->data.count = file_size;
-        } else if (file_size > 0) {
-            TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
-                           "OOM for external buffer data", NULL);
-        }
+        tg3__free_external_file(ctx);
+        return 0;
     }
-    if (ctx->opts.fs.free_file) ctx->opts.fs.free_file(file_data, file_size, ctx->opts.fs.user_data);
+    data = (uint8_t *)tg3__arena_alloc(ctx->arena, (size_t)ctx->file_size);
+    if (!data && ctx->file_size > 0) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "OOM for external buffer data", NULL);
+        tg3__free_external_file(ctx);
+        return 0;
+    }
+    if (ctx->file_size > 0) TINYGLTF3_MEMCPY(data, ctx->file_data, (size_t)ctx->file_size);
+    tg3__free_external_file(ctx);
+    buf->data.data = data;
+    buf->data.count = ctx->file_size;
     return 1;
 }
 
@@ -1603,7 +1618,8 @@ static int tg3__parse_buffer(tg3__parse_ctx *ctx, const tg3json_value *o,
             TG3__CTX_ERROR(ctx, TG3_ERR_FS_NOT_AVAILABLE,
                            "No filesystem callbacks available", NULL);
         } else {
-            tg3__parse_buffer_file(ctx, buf);
+            ok = tg3__parse_buffer_file(ctx, buf);
+            if (!ok) return 0;
         }
     }
     tg3__parse_extras_and_extensions(ctx, o, &buf->ext);
@@ -2067,63 +2083,46 @@ TG3__DEFINE_PARSE_SECTION(tg3__parse_lights, tg3_light, tg3__parse_light(ctx, it
 TG3__DEFINE_PARSE_SECTION(tg3__parse_audio_sources, tg3_audio_source, tg3__parse_audio_source(ctx, it, &items[n]))
 TG3__DEFINE_PARSE_SECTION(tg3__parse_audio_emitters, tg3_audio_emitter, tg3__parse_audio_emitter(ctx, it, &items[n]))
 
-typedef enum tg3__section {
-    TG3__SECTION_ASSET = 0,
-    TG3__SECTION_BUFFERS = 1,
-    TG3__SECTION_BUFFER_VIEWS = 2,
-    TG3__SECTION_ACCESSORS = 3,
-    TG3__SECTION_MESHES = 4,
-    TG3__SECTION_NODES = 5,
-    TG3__SECTION_MATERIALS = 6,
-    TG3__SECTION_TEXTURES = 7,
-    TG3__SECTION_SAMPLERS = 8,
-    TG3__SECTION_IMAGES = 9,
-    TG3__SECTION_SKINS = 10,
-    TG3__SECTION_ANIMATIONS = 11,
-    TG3__SECTION_CAMERAS = 12,
-    TG3__SECTION_SCENES = 13,
-    TG3__SECTION_LIGHTS = 14
-} tg3__section;
-
-#define TG3__STREAM_CB(cb_name, model_arr, model_cnt) \
-    do { \
-        if (cbs->cb_name) { \
-            uint32_t si; \
-            for (si = 0; si < (model_cnt); ++si) { \
-                tg3_stream_action sa = cbs->cb_name(&(model_arr)[si], (int32_t)si, cbs->user_data); \
-                if (sa == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED; \
-            } \
-        } \
-    } while (0)
-
-/* Not verified (user callbacks): hands a finished section of the model to the
- * stream callbacks. Only called with opts.stream. */
-static tg3_error_code tg3__stream_section(tg3__parse_ctx *ctx, const tg3_model *model,
-                                          tg3__section section) {
-    const tg3_stream_callbacks *cbs = ctx->opts.stream;
-    switch (section) {
-        case TG3__SECTION_ASSET:
-            if (cbs->on_asset && cbs->on_asset(&model->asset, cbs->user_data) == TG3_STREAM_ABORT) {
-                return TG3_ERR_STREAM_ABORTED;
-            }
-            break;
-        case TG3__SECTION_BUFFERS: TG3__STREAM_CB(on_buffer, model->buffers, model->buffers_count); break;
-        case TG3__SECTION_BUFFER_VIEWS: TG3__STREAM_CB(on_buffer_view, model->buffer_views, model->buffer_views_count); break;
-        case TG3__SECTION_ACCESSORS: TG3__STREAM_CB(on_accessor, model->accessors, model->accessors_count); break;
-        case TG3__SECTION_MESHES: TG3__STREAM_CB(on_mesh, model->meshes, model->meshes_count); break;
-        case TG3__SECTION_NODES: TG3__STREAM_CB(on_node, model->nodes, model->nodes_count); break;
-        case TG3__SECTION_MATERIALS: TG3__STREAM_CB(on_material, model->materials, model->materials_count); break;
-        case TG3__SECTION_TEXTURES: TG3__STREAM_CB(on_texture, model->textures, model->textures_count); break;
-        case TG3__SECTION_SAMPLERS: TG3__STREAM_CB(on_sampler, model->samplers, model->samplers_count); break;
-        case TG3__SECTION_IMAGES: TG3__STREAM_CB(on_image, model->images, model->images_count); break;
-        case TG3__SECTION_SKINS: TG3__STREAM_CB(on_skin, model->skins, model->skins_count); break;
-        case TG3__SECTION_ANIMATIONS: TG3__STREAM_CB(on_animation, model->animations, model->animations_count); break;
-        case TG3__SECTION_CAMERAS: TG3__STREAM_CB(on_camera, model->cameras, model->cameras_count); break;
-        case TG3__SECTION_SCENES: TG3__STREAM_CB(on_scene, model->scenes, model->scenes_count); break;
-        case TG3__SECTION_LIGHTS: TG3__STREAM_CB(on_light, model->lights, model->lights_count); break;
-    }
+/* ---- Verified core: stream callbacks ----
+ * Each function hands the elements of a finished section to the callback, in
+ * order. The model below each element is complete, and no reference to it is
+ * kept. Only called with opts.stream. */
+static tg3_error_code tg3__stream_asset(const tg3_stream_callbacks *cbs, const tg3_asset *asset) {
+    tg3_stream_action action;
+    if (!cbs->on_asset) return TG3_OK;
+    action = cbs->on_asset(asset, cbs->user_data);
+    if (action == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED;
     return TG3_OK;
 }
+
+#define TG3__STREAM_FN(fn_name, type, cb_name) \
+    static tg3_error_code fn_name(const tg3_stream_callbacks *cbs, const type *items, uint32_t count) { \
+        tg3_stream_action action; \
+        uint32_t i; \
+        if (!cbs->cb_name) return TG3_OK; \
+        for (i = 0; i < count; ++i) { \
+            action = cbs->cb_name(&items[i], (int32_t)i, cbs->user_data); \
+            if (action == TG3_STREAM_ABORT) return TG3_ERR_STREAM_ABORTED; \
+        } \
+        return TG3_OK; \
+    }
+
+TG3__STREAM_FN(tg3__stream_buffers, tg3_buffer, on_buffer)
+TG3__STREAM_FN(tg3__stream_buffer_views, tg3_buffer_view, on_buffer_view)
+TG3__STREAM_FN(tg3__stream_accessors, tg3_accessor, on_accessor)
+TG3__STREAM_FN(tg3__stream_meshes, tg3_mesh, on_mesh)
+TG3__STREAM_FN(tg3__stream_nodes, tg3_node, on_node)
+TG3__STREAM_FN(tg3__stream_materials, tg3_material, on_material)
+TG3__STREAM_FN(tg3__stream_textures, tg3_texture, on_texture)
+TG3__STREAM_FN(tg3__stream_samplers, tg3_sampler, on_sampler)
+TG3__STREAM_FN(tg3__stream_images, tg3_image, on_image)
+TG3__STREAM_FN(tg3__stream_skins, tg3_skin, on_skin)
+TG3__STREAM_FN(tg3__stream_animations, tg3_animation, on_animation)
+TG3__STREAM_FN(tg3__stream_cameras, tg3_camera, on_camera)
+TG3__STREAM_FN(tg3__stream_scenes, tg3_scene, on_scene)
+TG3__STREAM_FN(tg3__stream_lights, tg3_light, on_light)
+
+#undef TG3__STREAM_FN
 
 /* ---- Verified core: index and range predicates ----------------------------
  * tg3__indices_ok / tg3__ranges_ok are pure (no allocation, no error pushes,
@@ -3222,7 +3221,7 @@ TINYGLTF3_API tg3_error_code tg3_validate(const tg3_model *model,
 #define TG3__STREAM(section) \
     do { \
         if (ctx->opts.stream) { \
-            err = tg3__stream_section(ctx, model, (section)); \
+            err = tg3__stream_##section(ctx->opts.stream, model->section, model->section##_count); \
             if (err != TG3_OK) return err; \
         } \
     } while (0)
@@ -3239,7 +3238,7 @@ static tg3_error_code tg3__parse_khr_extensions(tg3__parse_ctx *ctx, const tg3js
     if (tg3__json_is_object(lights_ext)) {
         err = tg3__parse_lights(ctx, lights_ext, "lights", &model->lights, &model->lights_count);
         if (err != TG3_OK) return err;
-        TG3__STREAM(TG3__SECTION_LIGHTS);
+        TG3__STREAM(lights);
     }
     if (tg3__json_is_object(audio_ext)) {
         err = tg3__parse_audio_sources(ctx, audio_ext, "sources", &model->audio_sources, &model->audio_sources_count);
@@ -3261,7 +3260,10 @@ static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_va
         return TG3_ERR_MISSING_REQUIRED;
     }
     if (ctx->out_of_memory) return TG3_ERR_OUT_OF_MEMORY;
-    TG3__STREAM(TG3__SECTION_ASSET);
+    if (ctx->opts.stream) {
+        err = tg3__stream_asset(ctx->opts.stream, &model->asset);
+        if (err != TG3_OK) return err;
+    }
     tg3__parse_string_array(ctx, json_doc, "extensionsUsed", &model->extensions_used, &model->extensions_used_count, 0, "/");
     tg3__parse_string_array(ctx, json_doc, "extensionsRequired", &model->extensions_required, &model->extensions_required_count, 0, "/");
     tg3__parse_int_array(ctx, json_doc, "thumbnails", &model->thumbnails, &model->thumbnails_count, 0, "/");
@@ -3272,47 +3274,47 @@ static tg3_error_code tg3__parse_from_json(tg3__parse_ctx *ctx, const tg3json_va
 
     err = tg3__parse_buffers(ctx, json_doc, "buffers", &model->buffers, &model->buffers_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_BUFFERS);
+    TG3__STREAM(buffers);
     err = tg3__parse_buffer_views(ctx, json_doc, "bufferViews", &model->buffer_views, &model->buffer_views_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_BUFFER_VIEWS);
+    TG3__STREAM(buffer_views);
     err = tg3__parse_accessors(ctx, json_doc, "accessors", &model->accessors, &model->accessors_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_ACCESSORS);
+    TG3__STREAM(accessors);
     err = tg3__parse_meshes(ctx, json_doc, "meshes", &model->meshes, &model->meshes_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_MESHES);
+    TG3__STREAM(meshes);
     err = tg3__parse_nodes(ctx, json_doc, "nodes", &model->nodes, &model->nodes_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_NODES);
+    TG3__STREAM(nodes);
     err = tg3__parse_materials(ctx, json_doc, "materials", &model->materials, &model->materials_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_MATERIALS);
+    TG3__STREAM(materials);
     err = tg3__parse_textures(ctx, json_doc, "textures", &model->textures, &model->textures_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_TEXTURES);
+    TG3__STREAM(textures);
     err = tg3__parse_samplers(ctx, json_doc, "samplers", &model->samplers, &model->samplers_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_SAMPLERS);
+    TG3__STREAM(samplers);
     err = tg3__parse_images(ctx, json_doc, "images", &model->images, &model->images_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_IMAGES);
+    TG3__STREAM(images);
     err = tg3__parse_skins(ctx, json_doc, "skins", &model->skins, &model->skins_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_SKINS);
+    TG3__STREAM(skins);
     err = tg3__parse_animations(ctx, json_doc, "animations", &model->animations, &model->animations_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_ANIMATIONS);
+    TG3__STREAM(animations);
     err = tg3__parse_cameras(ctx, json_doc, "cameras", &model->cameras, &model->cameras_count);
     if (err != TG3_OK) return err;
-    TG3__STREAM(TG3__SECTION_CAMERAS);
+    TG3__STREAM(cameras);
     err = tg3__parse_scenes(ctx, json_doc, "scenes", &model->scenes, &model->scenes_count);
     if (err != TG3_OK) return err;
     if (model->scenes_count > 1 && tg3__str_eq_cstr(&model->asset.version, "2.1")) {
         tg3__error_push(ctx->errors, TG3_SEVERITY_WARNING, TG3_ERR_INVALID_VALUE,
                         "Multiple scenes are deprecated in glTF 2.1 (spec-unstable)", "/", -1);
     }
-    TG3__STREAM(TG3__SECTION_SCENES);
+    TG3__STREAM(scenes);
 
     err = tg3__parse_khr_extensions(ctx, json_doc, model);
     if (err != TG3_OK) return err;
@@ -3701,45 +3703,77 @@ TINYGLTF3_API tg3_error_code tg3_parse_auto(tg3_model *model, tg3_error_stack *e
                                 base_dir, base_dir_len, options);
 }
 
-TINYGLTF3_API tg3_error_code tg3_parse_file(tg3_model *model, tg3_error_stack *errors,
-                                            const char *filename, uint32_t filename_len,
-                                            const tg3_parse_options *options) {
-    tg3_parse_options opts;
-    uint8_t *file_data = NULL;
-    uint64_t file_size = 0;
-    char base_dir_buf[4096];
-    uint32_t base_dir_len = 0;
-    tg3_error_code result;
+/* Verified core: length of the directory part of a path, without the last
+ * separator unless it is the root. */
+static uint32_t tg3__dir_len(const char *path, uint32_t path_len) {
     uint32_t i;
+    uint32_t n = 0;
+    for (i = 0; i < path_len; ++i) {
+        if (path[i] == '/' || path[i] == '\\') n = i > 0 ? i : 1u;
+    }
+    return n;
+}
+
+/* The file being parsed: out-parameters of fs.read_file. */
+typedef struct tg3__file {
+    uint8_t *data;
+    uint64_t size;
+} tg3__file;
+
+/* Verified core of tg3_parse_file. The file is given back to the callbacks
+ * before returning, so the model must not borrow from it. */
+static tg3_error_code tg3__parse_file_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
+                                           tg3__glb_frame *frame, tg3__file *file,
+                                           tg3_model *model, tg3_error_stack *errors,
+                                           const char *filename, uint32_t filename_len,
+                                           const tg3_parse_options *options) {
+    uint32_t base_dir_len;
+    int32_t ok;
+    tg3_error_code ret;
     if (!model) return TG3_ERR_FILE_NOT_FOUND;
     tg3__model_init(model);
     if (!filename) return TG3_ERR_FILE_NOT_FOUND;
+    if (!options->fs.read_file) {
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_FS_NOT_AVAILABLE,
+                        "No filesystem callbacks. Define TINYGLTF3_ENABLE_FS or provide fs callbacks.", NULL, -1);
+        return TG3_ERR_FS_NOT_AVAILABLE;
+    }
+    file->data = NULL;
+    file->size = 0;
+    ok = options->fs.read_file(&file->data, &file->size, filename, filename_len, options->fs.user_data);
+    if (!ok || !file->data) {
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_FILE_NOT_FOUND,
+                        "Failed to read file", NULL, -1);
+        return TG3_ERR_FILE_NOT_FOUND;
+    }
+    base_dir_len = tg3__dir_len(filename, filename_len);
+    ret = tg3__parse_auto_core(ctx, doc, work, frame, model, errors, file->data, file->size,
+                               filename, base_dir_len, options);
+    if (options->fs.free_file) {
+        options->fs.free_file(file->data, file->size, options->fs.user_data);
+    }
+    return ret;
+}
+
+TINYGLTF3_API tg3_error_code tg3_parse_file(tg3_model *model, tg3_error_stack *errors,
+                                            const char *filename, uint32_t filename_len,
+                                            const tg3_parse_options *options) {
+    tg3__parse_ctx ctx;
+    tg3json_value doc;
+    tg3__parse_work work;
+    tg3__glb_frame frame;
+    tg3__file file;
+    tg3_parse_options opts;
     if (options) opts = *options;
     else tg3_parse_options_init(&opts);
 #if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
     tg3__set_default_fs(&opts.fs);
 #endif
-    if (!opts.fs.read_file) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_FS_NOT_AVAILABLE,
-                        "No filesystem callbacks. Define TINYGLTF3_ENABLE_FS or provide fs callbacks.", NULL, -1);
-        return TG3_ERR_FS_NOT_AVAILABLE;
-    }
-    if (!opts.fs.read_file(&file_data, &file_size, filename, filename_len, opts.fs.user_data) || !file_data) {
-        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_FILE_NOT_FOUND,
-                        "Failed to read file", NULL, -1);
-        return TG3_ERR_FILE_NOT_FOUND;
-    }
-    TINYGLTF3_MEMSET(base_dir_buf, 0, sizeof(base_dir_buf));
-    for (i = 0; i < filename_len; ++i) {
-        if (filename[i] == '/' || filename[i] == '\\') base_dir_len = i;
-    }
-    if (base_dir_len > 0) {
-        TINYGLTF3_MEMCPY(base_dir_buf, filename, base_dir_len);
-        base_dir_buf[base_dir_len] = '\0';
-    }
-    result = tg3_parse_auto(model, errors, file_data, file_size, base_dir_buf, base_dir_len, &opts);
-    if (opts.fs.free_file) opts.fs.free_file(file_data, file_size, opts.fs.user_data);
-    return result;
+    /* The input is freed before this function returns. */
+    opts.borrow_input_buffers = 0;
+    tg3__select_allocator(&opts, &work.allocator);
+    return tg3__parse_file_core(&ctx, &doc, &work, &frame, &file, model, errors,
+                                filename, filename_len, &opts);
 }
 
 TINYGLTF3_API void tg3_model_free(tg3_model *model) {

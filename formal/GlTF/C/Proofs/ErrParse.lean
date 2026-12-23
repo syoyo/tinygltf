@@ -14,30 +14,30 @@ variable {m : Mem} {q qo : Nat} {lc : Locals} {args : List Expr}
 
 /-- **`tg3_parse`** -/
 theorem json_core_reported {cb db wb ib jo jl bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts} (ω : Nat → Fmt) {E : EMem} {S : ES} (H : EOk E S)
-    (V : Env6 m cb db wb q qo ib inp opv P) (hj : jo + jl ≤ inp.length) (herr : errArg ev = true)
+    (V : Env6 m cb db wb q qo ib inp opv P bv bl) (hj : jo + jl ≤ inp.length) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m' E' S', Runs Gen.prog ω ⟨lc, m, false⟩ E S (.call (some i) 214 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ E' S' ∧
-      CorePost [cb, db, wb, allocMetaBlockId] m m' q qo r (Parsed m' q qo (valueSlice inp jo (jo + jl)) P none) := by
+      CorePost P [cb, db, wb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => Parsed m' q qo (valueSlice inp jo (jo + jl)) P none) := by
   obtain ⟨r, m', hx, h⟩ := json_core_ok (i := i) V hj herr ha
   obtain ⟨E', S', R⟩ := hx.reported ω H
   exact ⟨r, m', E', S', R, h⟩
 
 /-- **`tg3_parse_glb`** -/
 theorem glb_core_reported {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts} (ω : Nat → Fmt) {E : EMem} {S : ES} (H : EOk E S)
-    (V : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv) (herr : errArg ev = true)
+    (V : Env6 m cb db wb q qo ib inp opv P bv bl) (F : FrameArg m fb cb db wb q ib opv bv P) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m' E' S', Runs Gen.prog ω ⟨lc, m, false⟩ E S (.call (some i) 215 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ E' S' ∧
-      CorePost [cb, db, wb, fb, allocMetaBlockId] m m' q qo r (ParsedGlb m' q qo inp P) := by
+      CorePost P [cb, db, wb, fb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedGlb m' q qo inp P) := by
   obtain ⟨r, m', hx, h⟩ := glb_core_ok (i := i) V F herr ha
   obtain ⟨E', S', R⟩ := hx.reported ω H
   exact ⟨r, m', E', S', R, h⟩
 
 /-- **`tg3_parse_auto`** -/
 theorem auto_core_reported {cb db wb fb ib bl i : Nat} {inp : Bytes} {opv ev bv : Val} {P : POpts} (ω : Nat → Fmt) {E : EMem} {S : ES} (H : EOk E S)
-    (V : Env6 m cb db wb q qo ib inp opv P) (F : FrameArg m fb cb db wb q ib opv) (herr : errArg ev = true)
+    (V : Env6 m cb db wb q qo ib inp opv P bv bl) (F : FrameArg m fb cb db wb q ib opv bv P) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr q qo, ev, .ptr ib 0, .int IntTy.u64 inp.length, bv, .int IntTy.u32 bl, opv]) :
     ∃ r m' E' S', Runs Gen.prog ω ⟨lc, m, false⟩ E S (.call (some i) 216 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ E' S' ∧
-      CorePost [cb, db, wb, fb, allocMetaBlockId] m m' q qo r (ParsedAuto m' q qo inp P) := by
+      CorePost P [cb, db, wb, fb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedAuto m' q qo inp P) := by
   obtain ⟨r, m', hx, h⟩ := auto_core_ok (i := i) V F herr ha
   obtain ⟨E', S', R⟩ := hx.reported ω H
   exact ⟨r, m', E', S', R, h⟩

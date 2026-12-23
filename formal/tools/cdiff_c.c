@@ -397,6 +397,124 @@ static void run_entry(char kind, const char *opt, const char *hex, int full) {
     tg3_error_stack_free(&es);
 }
 
+/* Callbacks that follow a script; the same reading as `extStep` in MiniC.
+ * They check the parser's side of the contract. */
+static const uint8_t *cb_script;
+static size_t cb_left;
+static uint8_t *cb_open[4096];
+static uint64_t cb_size[4096];
+static unsigned cb_nopen;
+static int cb_bad;
+static volatile unsigned cb_sum;
+
+static void cb_touch(const void *p, size_t n) {
+    const uint8_t *b = (const uint8_t *)p;
+    while (n--) cb_sum += *b++;
+}
+
+static void cb_take(void *out, size_t n) {
+    size_t k = n < cb_left ? n : cb_left;
+    memset(out, 0, n);
+    memcpy(out, cb_script, k);
+    cb_script += k;
+    cb_left -= k;
+}
+
+static int32_t cb_read(uint8_t **out, uint64_t *size, const char *path, uint32_t len, void *ud) {
+    uint8_t tag;
+    uint32_t n;
+    uint8_t *f;
+    (void)ud;
+    cb_touch(path, (size_t)len + 1);
+    if (path[len] != 0) cb_bad = 1;
+    cb_take(&tag, 1);
+    if (tag == 0) { cb_take(out, 8); cb_take(size, 8); return 0; }
+    if (tag == 1) { *out = NULL; cb_take(size, 8); return 1; }
+    cb_take(&n, 4);
+    if (n > cb_left) n = (uint32_t)cb_left;
+    f = (uint8_t *)malloc(n ? n : 1);
+    cb_take(f, n);
+    cb_open[cb_nopen] = f;
+    cb_size[cb_nopen++] = n;
+    *out = f;
+    *size = n;
+    return tag;
+}
+
+static void cb_free(uint8_t *data, uint64_t size, void *ud) {
+    (void)ud;
+    if (cb_nopen == 0 || cb_open[cb_nopen - 1] != data || cb_size[cb_nopen - 1] != size) { cb_bad = 1; return; }
+    cb_nopen--;
+    free(data);
+}
+
+static tg3_stream_action cb_act(const void *p, size_t n) {
+    uint32_t v;
+    cb_touch(p, n);
+    cb_take(&v, 4);
+    return (tg3_stream_action)v;
+}
+static tg3_stream_action cb_asset(const tg3_asset *a, void *ud) { (void)ud; return cb_act(a, sizeof(*a)); }
+#define CB_ON(T) static tg3_stream_action cb_##T(const tg3_##T *x, int32_t i, void *ud) { (void)i; (void)ud; return cb_act(x, sizeof(*x)); }
+CB_ON(buffer) CB_ON(buffer_view) CB_ON(accessor) CB_ON(mesh) CB_ON(node) CB_ON(material) CB_ON(texture)
+CB_ON(image) CB_ON(sampler) CB_ON(animation) CB_ON(skin) CB_ON(camera) CB_ON(scene) CB_ON(light)
+
+static uint8_t *cd_hex(const char *hex, size_t *n, size_t extra) {
+    size_t len = strcmp(hex, ".") == 0 ? 0 : strlen(hex) / 2, i;
+    uint8_t *d = (uint8_t *)calloc(len + extra ? len + extra : 1, 1);
+    for (i = 0; i < len; ++i) d[i] = (uint8_t)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+    *n = len;
+    return d;
+}
+
+/* cbf[err] KIND FLAGS OPT DIR SCRIPT HEX */
+static void run_cbf(char kind, unsigned flags, const char *opt, const char *dirh, const char *sch, const char *hex, int errs) {
+    size_t len, dl = 0, sl;
+    uint8_t *d = cd_hex(hex, &len, 0), *sc = cd_hex(sch, &sl, 0);
+    char *dir = strcmp(dirh, "-") == 0 ? NULL : (char *)cd_hex(dirh, &dl, 1);
+    tg3_stream_callbacks st = { cb_asset, cb_buffer, cb_buffer_view, cb_accessor, cb_mesh, cb_node, cb_material, cb_texture,
+                                cb_image, cb_sampler, cb_animation, cb_skin, cb_camera, cb_scene, cb_light, NULL };
+    tg3_parse_options o;
+    tg3_error_stack es;
+    tg3_model m;
+    unsigned req, sn, vi, vr, f32;
+    unsigned long long bud, mx = 0;
+    int r;
+    if (sscanf(opt, "%u,%u,%u,%u,%u,%llu,%llu", &req, &sn, &vi, &vr, &f32, &bud, &mx) < 6) { puts("BADLINE"); return; }
+    tg3_parse_options_init(&o);
+    o.required_sections = req;
+    o.strictness = (tg3_strictness)sn;
+    o.validate_indices = (int32_t)vi;
+    o.validate_ranges = (int32_t)vr;
+    o.parse_float32 = (int32_t)f32;
+    o.memory.memory_budget = bud;
+    o.memory.arena_block_size = 1;
+    o.max_external_file_size = mx;
+    if (flags & 1) o.fs.read_file = cb_read;
+    if (flags & 2) o.fs.free_file = cb_free;
+    if (flags & 4) o.stream = &st;
+    cb_script = sc; cb_left = sl; cb_nopen = 0; cb_bad = 0;
+    tg3_error_stack_init(&es);
+    memset(&m, 0x11, sizeof(m));
+    r = kind == 'j' ? (int)tg3_parse(&m, &es, d, len, dir, (uint32_t)dl, &o)
+      : kind == 'g' ? (int)tg3_parse_glb(&m, &es, d, len, dir, (uint32_t)dl, &o)
+      : kind == 'f' ? (int)tg3_parse_file(&m, &es, dir, (uint32_t)dl, &o)
+                    : (int)tg3_parse_auto(&m, &es, d, len, dir, (uint32_t)dl, &o);
+    free(d);
+    free(dir);
+    if (errs) show_errors(&es, r);
+    else {
+        if (r == 0) { printf("0 "); md_model(&m); }
+        else printf("E%d", r);
+        printf(" X %u %lu", cb_nopen, (unsigned long)cb_left);
+    }
+    puts(cb_bad ? " CONTRACT" : "");
+    while (cb_nopen) free(cb_open[--cb_nopen]);
+    free(sc);
+    tg3_model_free(&m);
+    tg3_error_stack_free(&es);
+}
+
 int main(void) {
     static char line[1 << 20];
     while (fgets(line, sizeof(line), stdin)) {
@@ -778,6 +896,12 @@ int main(void) {
             char cmd[16], kd[4], op[128];
             if (sscanf(line, "%15s %3s %127s %1048575s", cmd, kd, op, hx) != 4) { puts("BADLINE"); continue; }
             run_entry(kd[0], op, hx, strcmp(cmd, "entryerr") == 0 ? 2 : strcmp(cmd, "entry") == 0);
+        } else if (strncmp(line, "cbf", 3) == 0) {
+            static char hx[1 << 20], sc[1 << 20], dr[1 << 15];
+            char cmd[16], kd[4], op[160];
+            unsigned fl;
+            if (sscanf(line, "%15s %3s %u %159s %32767s %1048575s %1048575s", cmd, kd, &fl, op, dr, sc, hx) != 7) { puts("BADLINE"); continue; }
+            run_cbf(kd[0], fl, op, dr, sc, hx, strcmp(cmd, "cbferr") == 0);
         } else if (strncmp(line, "errs ", 5) == 0) {
             run_errs(line + 5);
         } else if (strncmp(line, "arena ", 6) == 0) {

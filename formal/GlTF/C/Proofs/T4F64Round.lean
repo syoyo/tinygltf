@@ -8256,6 +8256,11 @@ theorem mono_all (p : Prog) : ∀ n, MonoAt p n := by
           rcases res_bind_ok' h with ⟨v, hv, hrest⟩
           rw [HE' s e v hv]
           exact hrest
+        | ext k dst args =>
+          simp only [execStmt] at h ⊢
+          rcases res_bind_ok' h with ⟨v, hv, hrest⟩
+          rw [HA' s args v hv]
+          exact hrest
         | sink args =>
           simp only [execStmt] at h ⊢
           rcases res_bind_ok' h with ⟨vs, hvs, hrest⟩

@@ -471,7 +471,7 @@ def modelMiniC (bin : String) (req bud : Nat) (bs : List UInt8) : String :=
   let binN := bin.toNat?.getD 0
   let ctx := encodeLE 8 (ptrPack (.ptr 1 0)) ++ List.replicate 8 0 ++ encodeLE 4 req ++
     List.replicate 244 0 ++ encodeLE 8 (if bin.toNat?.isSome then ptrPack (.ptr 3 0) else 0) ++
-    encodeLE 8 binN ++ encodeLE 4 (if bin == "-" then 0 else 1) ++ List.replicate 20 0
+    encodeLE 8 binN ++ encodeLE 4 (if bin == "-" then 0 else 1) ++ List.replicate 4132 0
   let m0 : Mem := fun b =>
     if b = 0 then some bs
     else if b = 1 then some (List.replicate 80 0)
@@ -480,6 +480,7 @@ def modelMiniC (bin : String) (req bud : Nat) (bs : List UInt8) : String :=
     else if b = 4 then some ctx
     else if b = 5 then some (List.replicate 536 0x11)
     else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+    else if b = extBlockId then some (extMk [] [])
     else if b = 4096 then some Gen.literals else none
   let run := fun f args m => callFunc Gen.prog 5000000 f args m
   match run Gen.fid_tg3json__parse_impl
@@ -506,7 +507,7 @@ def modelSpec (bin : String) (req : Nat) (bs : List UInt8) : String :=
   match Json.parseDocument false bs with
   | none => "NODOC"
   | some doc =>
-    match FromJson.fromJson (if bin == "-" then none else some bin.toNat?) (req % 2 = 1) doc with
+    match FromJson.fromJson (if bin == "-" then none else some bin.toNat?) (fun _ => none) (req % 2 = 1) doc with
     | none => "E"
     | some mo => "0 " ++ showModel mo
 
@@ -516,42 +517,65 @@ def modelSpec (bin : String) (req : Nat) (bs : List UInt8) : String :=
 def entryOpts (s : String) : Option (List Nat) :=
   if s == "n" then none else some ((s.splitOn ",").map String.toNat!)
 
-/-- An entry point (`tg3__parse_{json,glb,auto}_core`) in MiniC. -/
-def entrySetup (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (es : Val) : Mem × Nat × List Val :=
+/-- Callbacks of a `cbf` line: which are set (1 `read_file`, 2 `free_file`,
+    4 the stream callbacks), base directory or file name, and the script. -/
+structure CbArg where
+  flags : Nat := 0
+  dir : Option (List UInt8) := none
+  script : List UInt8 := []
+
+/-- An entry point (`tg3__parse_{json,glb,auto,file}_core`) in MiniC. -/
+def entrySetup (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (es : Val) (cb : CbArg := {}) : Mem × Nat × List Val :=
   let o := (opt.getD []).toArray
+  let fn := fun k => encodeLE 8 (if cb.flags / k % 2 = 1 then ptrPack (.ptr 11 0) else 0)
   let ob : List UInt8 := encodeLE 4 o[0]! ++ encodeLE 4 o[1]! ++ encodeLE 8 o[5]! ++ encodeLE 8 0 ++ encodeLE 4 1 ++
-    List.replicate 184 (0 : UInt8) ++ encodeLE 4 o[4]! ++ encodeLE 4 o[2]! ++ encodeLE 4 o[3]! ++ List.replicate 8 (0 : UInt8)
+    List.replicate 44 (0 : UInt8) ++ fn 1 ++ fn 2 ++ List.replicate 80 (0 : UInt8) ++
+    encodeLE 8 (if cb.flags / 4 % 2 = 1 then ptrPack (.ptr 8 0) else 0) ++ List.replicate 36 (0 : UInt8) ++
+    encodeLE 4 o[4]! ++ encodeLE 4 o[2]! ++ encodeLE 4 o[3]! ++ encodeLE 8 (o.getD 6 0)
   let m0 : Mem := fun b =>
     if b = 0 then some bs
-    else if b = 1 then some (List.replicate 304 0x11)
+    else if b = 1 then some (List.replicate 4416 0x11)
     else if b = 2 then some (List.replicate 24 0x11)
     else if b = 3 then some (List.replicate 312 0x11)
     else if b = 4 then some (List.replicate 48 0x11)
     else if b = 5 then some (List.replicate 536 0x11)
     else if b = 6 then some ob
+    else if b = 7 then cb.dir.map (· ++ [0])
+    else if b = 8 then some ((List.replicate 15 (encodeLE 8 (ptrPack (.ptr 11 0)))).flatten ++ encodeLE 8 0)
+    else if b = 9 then some (List.replicate 16 0x11)
+    else if b = extBlockId then some (extMk [] cb.script)
     else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
     else if b = 4096 then some Gen.literals else none
-  let tl : List Val := [.ptr 5 0, es, .ptr 0 0, .int IntTy.u64 bs.length, .null, .int IntTy.u32 0,
-    if opt.isSome then .ptr 6 0 else .null]
+  let dl : List Val := match cb.dir with
+    | some d => [.ptr 7 0, .int IntTy.u32 d.length]
+    | none => [.null, .int IntTy.u32 0]
+  let tl : List Val := [.ptr 5 0, es, .ptr 0 0, .int IntTy.u64 bs.length] ++ dl ++ [if opt.isSome then .ptr 6 0 else .null]
   let sc : List Val := [.ptr 1 0, .ptr 2 0, .ptr 3 0]
   match kind with
     | "j" => (m0, Gen.fid_tg3__parse_json_core, sc ++ tl)
     | "g" => (m0, Gen.fid_tg3__parse_glb_core, sc ++ [Val.ptr 4 0] ++ tl)
+    | "f" => (m0, Gen.fid_tg3__parse_file_core, sc ++ [Val.ptr 4 0, Val.ptr 9 0, Val.ptr 5 0, es] ++ dl ++ [Val.ptr 6 0])
     | _ => (m0, Gen.fid_tg3__parse_auto_core, sc ++ [Val.ptr 4 0] ++ tl)
 
-def entryMiniC (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
-  let (m0, f, vs) := entrySetup kind opt bs .null
+def entryRun (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (cb : CbArg := {}) : Option (Nat × Mem) × String :=
+  let (m0, f, vs) := entrySetup kind opt bs .null cb
   match callFunc Gen.prog 5000000 f vs m0 with
-  | .ok (some (.int _ 0), m) => "0 " ++ showModel (readModel m 5)
-  | .ok (some (.int _ r), _) => s!"E{r}"
-  | .ub => "UB"
-  | _ => "ERR"
+  | .ok (some (.int _ r), m) => (some (r, m), if r = 0 then "0 " ++ showModel (readModel m 5) else s!"E{r}")
+  | .ub => (none, "UB")
+  | _ => (none, "ERR")
+
+def entryMiniC (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String := (entryRun kind opt bs).2
+
+/-- Open files and unused script after a run with callbacks. -/
+def extState (m : Mem) : String :=
+  let b := (m extBlockId).getD []
+  s!"X {decodeLE (b.take 4)} {b.length - extHead b}"
 
 /-- The same run with real error reporting (`execP`): result, then the error
     stack. Literal messages are shown; of a formatted one only that it is one,
     since `vsnprintf` is not modelled. -/
-def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
-  let (m0, f, vs) := entrySetup kind opt bs (.ptr errBlockId 0)
+def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (cb : CbArg := {}) : String :=
+  let (m0, f, vs) := entrySetup kind opt bs (.ptr errBlockId 0) cb
   let h0 : Mem := fun b => if b = errBlockId then some (List.replicate 32 0)
     else if b = fmtBlockId then some (List.replicate 1024 0x11)
     else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000) else none
@@ -577,13 +601,13 @@ def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : Stri
   | _ => "ERR"
 
 /-- What the T6 theorems say about `TG3_OK`: `0` and the model, or `E`. -/
-def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) : String :=
+def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (files : FromJson.Files := fun _ => none) : String :=
   let o := (opt.getD [1, 0, 1, 1, 0, 0]).toArray
   let vo : Validate.Options := ⟨o[2]! != 0, o[3]! != 0, if o[1]! == 1 then .strict else .permissive⟩
   let text := fun (bin : FromJson.Bin) (src : List UInt8) =>
     match Json.parseDocument (o[4]! = 1) src with
     | none => "E"
-    | some doc => match FromJson.fromJson bin (o[0]! % 2 = 1) doc with
+    | some doc => match FromJson.fromJson bin files (o[0]! % 2 = 1) doc with
       | none => "E"
       | some mo => if Validate.validate vo mo = .ok then "0 " ++ showModel mo else "E"
   let glb := kind == "g" || (kind == "a" && bs.take 4 == [0x67, 0x6C, 0x54, 0x46])
@@ -951,6 +975,27 @@ def runLine (line : String) : String :=
   | ["entryerr", kind, opt, hex] =>
     -- the errors the run reported, C against MiniC
     let r := entryPush kind (entryOpts opt) (if hex = "." then [] else parseHex hex)
+    s!"{r} | {r}"
+  | ["cbf", kind, flags, opt, dir, script, hex] =>
+    -- a parse with callbacks that do what the script says. The model must be
+    -- the one of the specification for the file sizes that were delivered.
+    let h := fun s => if s = "." then [] else parseHex s
+    let cb : CbArg := ⟨flags.toNat!, if dir = "-" then none else some (h dir), h script⟩
+    let opt := entryOpts opt
+    let (res, out) := entryRun kind opt (h hex) cb
+    let bad := match res with
+      | some (0, m) =>
+        let mo := readModel m 5
+        let files : FromJson.Files := fun i => if flags.toNat! % 2 = 1 then (mo.buffers[i]?).map (fun (b : GlTF.Buffer) => b.dataCount.toNat) else none
+        let src := if kind == "f" then cb.script.drop 5 |>.take (decodeLE ((cb.script.drop 1).take 4)) else h hex
+        let spec := entrySpec (if kind == "f" then "a" else kind) opt src files
+        if spec == out then "" else " SPEC " ++ spec
+      | _ => ""
+    let st := match res with | some (_, m) => extState m | none => "?"
+    s!"{out} {st} | {out} {st}{bad}"
+  | ["cbferr", kind, flags, opt, dir, script, hex] =>
+    let h := fun s => if s = "." then [] else parseHex s
+    let r := entryPush kind (entryOpts opt) (h hex) ⟨flags.toNat!, if dir = "-" then none else some (h dir), h script⟩
     s!"{r} | {r}"
   | ["entryspec", kind, opt, hex] =>
     let spec := entrySpec kind (entryOpts opt) (if hex = "." then [] else parseHex hex)

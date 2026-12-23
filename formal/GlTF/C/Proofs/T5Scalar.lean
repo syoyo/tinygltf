@@ -133,7 +133,7 @@ theorem scalar_res {α : Type} {m m' : Mem} {A : Arena} {c qblk : Block} {q qo n
     have hE := CtxTo.setErr S.env.ctxLen
     obtain ⟨E', S'⟩ := S.env.setCtx hE.1 (Reg q qo n)
     have T := S.next E' hE.1 (fun _ => hE.2) S' O.regJ
-    have hqc : q ≠ w.cb := fun e => O.own (Or.inr (Or.inr e))
+    have hqc : q ≠ w.cb := fun e => O.own (Or.inr (Or.inr (Or.inl e)))
     refine ⟨A, _, d, by simpa [withError] using T, O.holds (by simpa [withError] using T) ?_
       (Nat.le_refl _) (by omega), fun h => absurd hE.2 h⟩
     obtain ⟨b, h1, h2⟩ := hd
