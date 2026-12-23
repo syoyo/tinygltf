@@ -233,6 +233,8 @@ structure POpts where
   read : Nat
   free : Nat
   stream : Nat
+  /-- `borrow_input_buffers` -/
+  borrow : Nat
 
 /-- The 232 bytes of a `tg3_parse_options` without `store_original_json`. -/
 structure OptB (ob : Bytes) (P : POpts) : Prop where
@@ -248,13 +250,13 @@ structure OptB (ob : Bytes) (P : POpts) : Prop where
   maxSize : ∃ v, Fld ob 224 v
   noOrig : Fld32 ob 200 0
   skip : ∃ v, Fld32 ob 204 v
-  zeroCopy : ∃ v, Fld32 ob 208 v
+  borrow : Fld32 ob 208 P.borrow
   f32 : Fld32 ob 212 (if P.f32 then 1 else 0)
   indices : Fld32 ob 216 P.indices
   ranges : Fld32 ob 220 P.ranges
 
 /-- `tg3_parse_options_init`: the options used for `options == NULL`. -/
-def POpts.default : POpts := ⟨1, 0, 1073741824, 0, 262144, false, 1, 1, 0, 0, 0⟩
+def POpts.default : POpts := ⟨1, 0, 1073741824, 0, 262144, false, 1, 1, 0, 0, 0, 0⟩
 
 theorem At.sub8 {o a : Nat} {bs : Bytes} (h : At m q o bs) (hf : Fld bs a v) : At m q (o + a) (encodeLE 8 v) := by
   obtain ⟨b, h1, h2, h3⟩ := h
@@ -342,7 +344,7 @@ theorem options_init_raw {qo : Nat} (hh : Room m q (qo + 232)) (ha : EvArgs Gen.
     stream := hob.of8 (z8 168 8 (by omega) (by omega)) (by omega) (by decide)
     noOrig := hob.of4 (z8 200 4 (by omega) (by omega)) (by omega) (by decide)
     skip := ⟨0, hob.of4 (z8 204 4 (by omega) (by omega)) (by omega) (by decide)⟩
-    zeroCopy := ⟨0, hob.of4 (z8 208 4 (by omega) (by omega)) (by omega) (by decide)⟩
+    borrow := hob.of4 (z8 208 4 (by omega) (by omega)) (by omega) (by decide)
     f32 := hob.of4 (z8 212 4 (by omega) (by omega)) (by omega) (by decide)
     indices := hob.of4 (w8.at a7 (by simp)) (by omega) (by decide)
     ranges := hob.of4 a8 (by omega) (by decide) }

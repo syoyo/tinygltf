@@ -380,10 +380,15 @@ def mFs : List F64 → String := mList mF
 def mAttrs : List (Bytes × Int32) → String := mList fun kv => s!"{mStr kv.1}={kv.2.toInt}"
 def mTi (t : TextureInfo) : String := s!"{t.index.toInt} {t.texCoord.toInt}"
 
+/-- The bytes of a buffer, or `@` and the offset in the input of a borrowed one. -/
+def mData : BufData → String
+  | .bytes bs => hexOf bs
+  | .borrowed _ o => s!"@{o}"
+
 def showModel (m : Model) : String :=
   let i := fun (x : Int32) => toString x.toInt
   s!"v {mStr m.version} sc {i m.defaultScene} eu {mList mStr m.extensionsUsed} er {mList mStr m.extensionsRequired} th {mInts m.thumbnails}" ++
-  " bu " ++ mList (fun (b : Buffer) => s!"{b.byteLength} {b.dataCount}") m.buffers ++
+  " bu " ++ mList (fun (b : Buffer) => s!"{b.byteLength} {b.dataCount} {mData b.data}") m.buffers ++
   " bv " ++ mList (fun (b : BufferView) => s!"{i b.buffer} {b.byteOffset} {b.byteLength} {b.byteStride} {i b.target}") m.bufferViews ++
   " ac " ++ mList (fun (a : Accessor) => s!"{i a.bufferView} {a.byteOffset} {i a.normalized} {i a.componentType} {a.count} {i a.type} {mFs a.minValues} {mFs a.maxValues} {i a.sparse.count} {i a.sparse.isSparse} {a.sparse.indices.byteOffset} {i a.sparse.indices.bufferView} {i a.sparse.indices.componentType} {i a.sparse.values.bufferView} {a.sparse.values.byteOffset}") m.accessors ++
   " me " ++ mList (fun (x : Mesh) => mList (fun (p : Primitive) => s!"{mAttrs p.attributes} {i p.material} {i p.indices} {i p.mode} {mList mAttrs p.targets}") x.primitives) m.meshes ++
@@ -433,7 +438,12 @@ def readModel (m : Mem) (b0 : Nat) : Model :=
     version := s b0 328, defaultScene := i b0 292
     extensionsUsed := list 16 s b0 296, extensionsRequired := list 16 s b0 312
     thumbnails := ints b0 280
-    buffers := list 128 (fun b o => ⟨u b (o + 16), u b (o + 32)⟩) b0 40
+    buffers := list 128 (fun b o => {
+      byteLength := u b (o + 16), dataCount := u b (o + 32)
+      -- block 0 is the input
+      data := match ptrUnpack (n8 b (o + 24)) with
+        | .ptr db d => if db = 0 then .borrowed 0 d else .bytes (docRead m db d (n8 b (o + 32)))
+        | _ => .bytes [] }) b0 40
     bufferViews := list 128 (fun b o => ⟨i b (o + 16), u b (o + 24), u b (o + 32), (n4 b (o + 40)).toUInt32, i b (o + 44)⟩) b0 56
     accessors := list 416 (fun b o => {
       bufferView := i b (o + 16), byteOffset := u b (o + 24),
@@ -464,6 +474,9 @@ def readModel (m : Mem) (b0 : Nat) : Model :=
     audioSources := list 128 (fun b o => ⟨i b (o + 32)⟩) b0 248
     audioEmitters := list 264 (fun b o => ⟨i b (o + 184)⟩) b0 232 }
 
+/-- The BIN chunk of the `mdl` cases. -/
+def testBin (n : Nat) : List UInt8 := (List.range n).map fun i => (i * 31 + 7).toUInt8
+
 /-- `tg3__parse_from_json` on the document `bs`, without callbacks or
     validation. `bin`: `-` for a `.gltf` file, `n` for a GLB file without a BIN
     chunk, otherwise the size of the chunk. -/
@@ -476,7 +489,7 @@ def modelMiniC (bin : String) (req bud : Nat) (bs : List UInt8) : String :=
     if b = 0 then some bs
     else if b = 1 then some (List.replicate 80 0)
     else if b = 2 then some (List.replicate 24 0)
-    else if b = 3 then some (List.replicate (max 8 binN) 7)
+    else if b = 3 then some (testBin (max 8 binN))
     else if b = 4 then some ctx
     else if b = 5 then some (List.replicate 536 0x11)
     else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
@@ -507,13 +520,14 @@ def modelSpec (bin : String) (req : Nat) (bs : List UInt8) : String :=
   match Json.parseDocument false bs with
   | none => "NODOC"
   | some doc =>
-    match FromJson.fromJson (if bin == "-" then none else some bin.toNat?) (fun _ => none) (req % 2 = 1) doc with
+    match FromJson.fromJson (if bin == "-" then none else some (bin.toNat?.map fun n => { bytes := testBin n })) (fun _ => none) (req % 2 = 1) doc with
     | none => "E"
     | some mo => "0 " ++ showModel mo
 
 /-- The options of an `entry` line: `none` for a null pointer, otherwise
-    required sections, strictness, index and range validation, `parse_float32`
-    and the memory budget. -/
+    required sections, strictness, index and range validation, `parse_float32`,
+    the memory budget, and optionally the size limit for external files and
+    `borrow_input_buffers`. -/
 def entryOpts (s : String) : Option (List Nat) :=
   if s == "n" then none else some ((s.splitOn ",").map String.toNat!)
 
@@ -530,7 +544,7 @@ def entrySetup (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (es :
   let fn := fun k => encodeLE 8 (if cb.flags / k % 2 = 1 then ptrPack (.ptr 11 0) else 0)
   let ob : List UInt8 := encodeLE 4 o[0]! ++ encodeLE 4 o[1]! ++ encodeLE 8 o[5]! ++ encodeLE 8 0 ++ encodeLE 4 1 ++
     List.replicate 44 (0 : UInt8) ++ fn 1 ++ fn 2 ++ List.replicate 80 (0 : UInt8) ++
-    encodeLE 8 (if cb.flags / 4 % 2 = 1 then ptrPack (.ptr 8 0) else 0) ++ List.replicate 36 (0 : UInt8) ++
+    encodeLE 8 (if cb.flags / 4 % 2 = 1 then ptrPack (.ptr 8 0) else 0) ++ List.replicate 32 (0 : UInt8) ++ encodeLE 4 (o.getD 7 0) ++
     encodeLE 4 o[4]! ++ encodeLE 4 o[2]! ++ encodeLE 4 o[3]! ++ encodeLE 8 (o.getD 6 0)
   let m0 : Mem := fun b =>
     if b = 0 then some bs
@@ -600,6 +614,9 @@ def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (cb : 
   | .ub => "UB"
   | _ => "ERR"
 
+/-- The file that a script delivers to `read_file` (`scriptData` in the proofs). -/
+def delivered (s : List UInt8) : List UInt8 := (s.drop 5).take (decodeLE ((s.drop 1).take 4))
+
 /-- What the T6 theorems say about `TG3_OK`: `0` and the model, or `E`. -/
 def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (files : FromJson.Files := fun _ => none) : String :=
   let o := (opt.getD [1, 0, 1, 1, 0, 0]).toArray
@@ -614,7 +631,7 @@ def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (files
   if glb then
     match Glb.parseFrame bs with
     | .error _ => "E"
-    | .ok f => text (some (if f.hasBin then some f.binLen else none)) ((bs.drop f.jsonOff).take f.jsonLen)
+    | .ok f => text (some (if f.hasBin then some { bytes := (bs.drop f.binOff).take f.binLen, loan := if o.getD 7 0 = 0 then none else some (0, f.binOff) } else none)) ((bs.drop f.jsonOff).take f.jsonLen)
   else text none bs
 
 /-- `tg3__parse_string`, the array parsers and `tg3__parse_number_to_fixed` on
@@ -978,7 +995,7 @@ def runLine (line : String) : String :=
     s!"{r} | {r}"
   | ["cbf", kind, flags, opt, dir, script, hex] =>
     -- a parse with callbacks that do what the script says. The model must be
-    -- the one of the specification for the file sizes that were delivered.
+    -- the one of the specification for files that the script delivers.
     let h := fun s => if s = "." then [] else parseHex s
     let cb : CbArg := ⟨flags.toNat!, if dir = "-" then none else some (h dir), h script⟩
     let opt := entryOpts opt
@@ -986,8 +1003,13 @@ def runLine (line : String) : String :=
     let bad := match res with
       | some (0, m) =>
         let mo := readModel m 5
-        let files : FromJson.Files := fun i => if flags.toNat! % 2 = 1 then (mo.buffers[i]?).map (fun (b : GlTF.Buffer) => b.dataCount.toNat) else none
-        let src := if kind == "f" then cb.script.drop 5 |>.take (decodeLE ((cb.script.drop 1).take 4)) else h hex
+        let files : FromJson.Files := fun i => if flags.toNat! % 2 = 1 then match (mo.buffers[i]?).map GlTF.Buffer.data with
+          | some (.bytes d) => if (List.range (cb.script.length + 1)).any (fun k => delivered (cb.script.drop k) == d) then some d else none
+          | _ => none
+          else none
+        let src := if kind == "f" then delivered cb.script else h hex
+        -- `tg3_parse_file` never borrows
+        let opt := if kind == "f" then opt.map (fun (l : List Nat) => l.take 7) else opt
         let spec := entrySpec (if kind == "f" then "a" else kind) opt src files
         if spec == out then "" else " SPEC " ++ spec
       | _ => ""

@@ -355,8 +355,8 @@ structure FreshAt (m : Mem) (A A' : Arena) (b o n : Nat) : Prop where
   before : ∀ i, o ≤ i → i < o + n → ∀ blk, m b = some blk → ¬ Vis A b i
   small : b < 4294967295 ∧ o + n < 4294967296
 
-theorem Env.fresh {ap cb : Nat} {m m' : Mem} {A : Arena} {c c' : Block} {n b o : Nat}
-    (E : Env ap cb m A c) (E' : Env ap cb m' (A.alloc n).2 c') (h : (A.alloc n).1 = some (b, o)) :
+theorem Env.fresh' {ap cb : Nat} {m m' : Mem} {A : Arena} {c' : Block} {n b o : Nat}
+    (hA : ArenaAt m ap A) (E' : Env ap cb m' (A.alloc n).2 c') (h : (A.alloc n).1 = some (b, o)) :
     FreshAt m A (A.alloc n).2 b o n := by
   obtain ⟨L, hL, hid, hle, ho, hsub⟩ := alloc_some_spec h
   have hLm := List.mem_of_getLast? hL
@@ -367,10 +367,10 @@ theorem Env.fresh {ap cb : Nat} {m m' : Mem} {A : Arena} {c c' : Block} {n b o :
     subst this; omega
   · by_cases hin : b ∈ ids A
     · obtain ⟨B, hB, e⟩ := List.mem_map.mp hin
-      have := alloc_fresh_slice E.arena h B hB e
+      have := alloc_fresh_slice hA h B hB e
       have := hv B hB e
       omega
-    · exact alloc_foreign (n := n) E.arena hm hin
+    · exact alloc_foreign (n := n) hA hm hin
         (fun e => E'.own b hbm (Or.inr (Or.inl e))) hbm
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, hch, _, hids, _, _, hnx, htot, hbud⟩ := E'.arena
     obtain ⟨_, _, _, _, _, _, _, hu, _⟩ := hch.last hL
@@ -381,6 +381,10 @@ theorem Env.fresh {ap cb : Nat} {m m' : Mem} {A : Arena} {c c' : Block} {n b o :
     have h3 := E'.budget
     simp only [Arena.hdr] at h2
     omega
+
+theorem Env.fresh {ap cb : Nat} {m m' : Mem} {A : Arena} {c c' : Block} {n b o : Nat}
+    (E : Env ap cb m A c) (E' : Env ap cb m' (A.alloc n).2 c') (h : (A.alloc n).1 = some (b, o)) :
+    FreshAt m A (A.alloc n).2 b o n := Env.fresh' E.arena E' h
 
 theorem FreshAt.pull {ap cb : Nat} {m m1 : Mem} {A A' : Arena} {R : Nat → Nat → Prop} {b o n : Nat}
     (h : FreshAt m1 A A' b o n) (hs : StepW ap cb m m1 A A R) (hb : ¬ Own ap cb b) :

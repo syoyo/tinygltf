@@ -10,6 +10,7 @@
 import GlTF.C.Proofs.T5String
 import GlTF.C.Proofs.T5Fits
 import GlTF.C.Proofs.T4TreeFrame
+import GlTF.C.Proofs.ExtStep
 
 namespace GlTF.C.Proofs
 open GlTF GlTF.C GlTF.Json GlTF.FromJson
@@ -229,6 +230,21 @@ theorem Small.get? {v u : Value} {key : Bytes} (h : Small v) (hu : FromJson.get?
 namespace World
 variable (w : World)
 
+/-- The callbacks follow the script `sc` and are somewhere in it. -/
+def Script (sc : Bytes) (m : Mem) : Prop := ∃ os k, m extBlockId = some (extMk os (sc.drop k)) ∧ os.length < 4294967296
+
+/-- The callbacks only go forward in their script. -/
+def Keeps (m m' : Mem) : Prop := ∀ sc, Script sc m → Script sc m'
+
+/-- The bytes `d` are the contents of a file that `read_file` delivers at `m`
+    or later. -/
+def Served (m : Mem) (d : Bytes) : Prop := ∀ sc, Script sc m → ∃ k, d = scriptData (sc.drop k)
+
+theorem Keeps.refl (m : Mem) : Keeps m m := fun _ h => h
+theorem Keeps.trans {m m1 m2 : Mem} (h1 : Keeps m m1) (h2 : Keeps m1 m2) : Keeps m m2 := fun s h => h2 s (h1 s h)
+theorem Keeps.same {m m' : Mem} (h : m' extBlockId = m extBlockId) : Keeps m m' := fun _ ⟨os, k, h1, h2⟩ => ⟨os, k, h.trans h1, h2⟩
+theorem Served.back {m m' : Mem} {d : Bytes} (h : Served m' d) (k : Keeps m m') : Served m d := fun s hs => h s (k s hs)
+
 structure St (m : Mem) (A : Arena) (c : Block) : Prop where
   env : Env w.ap w.cb m A c
   inv : oomErr c → hasErr c
@@ -236,6 +252,7 @@ structure St (m : Mem) (A : Arena) (c : Block) : Prop where
   ro : ∀ x, w.J x → m x = w.mj x ∧ (∃ b, w.mj x = some b) ∧ ¬ Own w.ap w.cb x ∧ x ∉ ids A
   /-- The world of the callbacks: files `os` are open. -/
   ext : ∃ os s, m extBlockId = some (extMk os s) ∧ os.length < 4294967296
+  scr : Keeps w.mj m
   litJ : w.J 4096
   lit : w.mj 4096 = some Gen.literals
 
@@ -244,15 +261,15 @@ def freeSet (w : World) : Prop := ¬ Fld w.c0 96 0
 
 /-- Files that were open stay open, and with `free_file` no others are left. -/
 def ExtTo (fre : Prop) (m m' : Mem) : Prop :=
-  ∀ os s, m extBlockId = some (extMk os s) → os.length < 4294967296 → ∃ os' s', m' extBlockId = some (extMk (os' ++ os) s') ∧ (os' ++ os).length < 4294967296 ∧ (fre → os' = [])
+  Keeps m m' ∧ ∀ os s, m extBlockId = some (extMk os s) → os.length < 4294967296 → ∃ os' s', m' extBlockId = some (extMk (os' ++ os) s') ∧ (os' ++ os).length < 4294967296 ∧ (fre → os' = [])
 
 theorem ExtTo.same {fre : Prop} {m m' : Mem} (h : m' extBlockId = m extBlockId) : ExtTo fre m m' :=
-  fun os s he hl => ⟨[], s, h.trans he, hl, fun _ => rfl⟩
+  ⟨.same h, fun os s he hl => ⟨[], s, h.trans he, hl, fun _ => rfl⟩⟩
 
 theorem ExtTo.trans {fre : Prop} {m m1 m2 : Mem} (h1 : ExtTo fre m m1) (h2 : ExtTo fre m1 m2) : ExtTo fre m m2 := by
-  intro os s he hl
-  obtain ⟨o1, s1, e1, l1, g1⟩ := h1 os s he hl
-  obtain ⟨o2, s2, e2, l2, g2⟩ := h2 _ s1 e1 l1
+  refine ⟨h1.1.trans h2.1, fun os s he hl => ?_⟩
+  obtain ⟨o1, s1, e1, l1, g1⟩ := h1.2 os s he hl
+  obtain ⟨o2, s2, e2, l2, g2⟩ := h2.2 _ s1 e1 l1
   exact ⟨o2 ++ o1, s2, by rw [e2, List.append_assoc], by simpa [Nat.add_assoc] using l2, fun h => by rw [g1 h, g2 h]; rfl⟩
 
 /-- One step of the builder, writing old data only inside `R`. -/
@@ -268,10 +285,10 @@ variable {w}
 theorem St.nextX {m m' : Mem} {A A' : Arena} {c c' : Block} {R : Nat → Nat → Prop} (S : w.St m A c)
     (E : Env w.ap w.cb m' A' c') (hc : CtxTo c c') (hi : oomErr c' → hasErr c')
     (h : StepW w.ap w.cb m m' A A' R) (hX : ExtTo w.freeSet m m') (hR : ∀ x i, w.J x → ¬ R x i) : w.To m A c m' A' c' R := by
-  refine ⟨⟨E, hi, S.ctx.trans hc, fun x hx => ?_, ?_, S.litJ, S.lit⟩, h, hc, hX⟩
+  refine ⟨⟨E, hi, S.ctx.trans hc, fun x hx => ?_, ?_, S.scr.trans hX.1, S.litJ, S.lit⟩, h, hc, hX⟩
   rotate_left
   · obtain ⟨os, s, e, l⟩ := S.ext
-    obtain ⟨os', s', e', l', _⟩ := hX os s e l
+    obtain ⟨os', s', e', l', _⟩ := hX.2 os s e l
     exact ⟨_, _, e', l'⟩
   obtain ⟨h1, ⟨b, h2⟩, h3, h4⟩ := S.ro x hx
   have hm : m x = some b := h1.trans h2

@@ -3721,16 +3721,18 @@ typedef struct tg3__file {
 } tg3__file;
 
 /* Verified core of tg3_parse_file. The file is given back to the callbacks
- * before returning, so the model must not borrow from it. */
+ * before returning, so the model must not borrow from it: the core clears
+ * that option in the caller's copy of the options. */
 static tg3_error_code tg3__parse_file_core(tg3__parse_ctx *ctx, tg3json_value *doc, tg3__parse_work *work,
                                            tg3__glb_frame *frame, tg3__file *file,
                                            tg3_model *model, tg3_error_stack *errors,
                                            const char *filename, uint32_t filename_len,
-                                           const tg3_parse_options *options) {
+                                           tg3_parse_options *options) {
     uint32_t base_dir_len;
     int32_t ok;
     tg3_error_code ret;
     if (!model) return TG3_ERR_FILE_NOT_FOUND;
+    options->borrow_input_buffers = 0;
     tg3__model_init(model);
     if (!filename) return TG3_ERR_FILE_NOT_FOUND;
     if (!options->fs.read_file) {
@@ -3769,8 +3771,6 @@ TINYGLTF3_API tg3_error_code tg3_parse_file(tg3_model *model, tg3_error_stack *e
 #if defined(TINYGLTF3_ENABLE_FS) && !defined(TINYGLTF3_NO_STDLIB)
     tg3__set_default_fs(&opts.fs);
 #endif
-    /* The input is freed before this function returns. */
-    opts.borrow_input_buffers = 0;
     tg3__select_allocator(&opts, &work.allocator);
     return tg3__parse_file_core(&ctx, &doc, &work, &frame, &file, model, errors,
                                 filename, filename_len, &opts);

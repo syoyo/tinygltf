@@ -56,10 +56,23 @@ def numComponents (t : Int32) : Int32 :=
 
 /-! ## Objects -/
 
+/-- Where the data of a buffer is. -/
+inductive BufData where
+  /-- These bytes, in memory that the model owns. -/
+  | bytes (bs : List UInt8)
+  /-- Not copied (`borrow_input_buffers`): the data starts at this address,
+      block and offset, in the memory of the caller. -/
+  | borrowed (block offset : Nat)
+  deriving Repr
+
+instance : Inhabited BufData := ⟨.bytes []⟩
+
 structure Buffer where
   byteLength : UInt64 := 0
   /-- `data.count`: number of bytes actually loaded (0 = not loaded). -/
   dataCount : UInt64 := 0
+  /-- `data.data` -/
+  data : BufData := .bytes []
   deriving Repr, Inhabited
 
 structure BufferView where

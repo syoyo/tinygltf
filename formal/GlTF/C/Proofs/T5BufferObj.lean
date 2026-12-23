@@ -32,19 +32,19 @@ theorem cutFd_keep {d k : Nat} {f : Fd} : ∀ {F : List Fd}, f ∈ F → (d + k 
       · exact cutFd_keep h hd
 
 def BufferC (q qo : Nat) (x : Buffer) (m : Mem) : Prop :=
-  U64 q (qo + 16) x.byteLength m ∧ U64 q (qo + 32) x.dataCount m
+  U64 q (qo + 16) x.byteLength m ∧ U64 q (qo + 32) x.dataCount m ∧ DataC q (qo + 24) x.data m
 
 /-- What the choice of the payload is about. -/
-def paySpec (bin : Bin) (file : Option Nat) (idx : Nat) (uri : Bytes) (bl : UInt64) : Option UInt64 :=
+def paySpec (bin : Bin) (file : Option Bytes) (idx : Nat) (uri : Bytes) (bl : UInt64) : Option Pay :=
   if uri = [] then
     match bin, idx with
     | some chunk, 0 => binSpec chunk bl
-    | _, _ => some 0
-  else if B64.isDataUri uri = 1 then uriSpec uri bl else if uriSafe uri then file.map Nat.toUInt64 else none
+    | _, _ => some ⟨0, .bytes []⟩
+  else if B64.isDataUri uri = 1 then uriSpec uri bl else if uriSafe uri then file.map fun f => ⟨f.length.toUInt64, .bytes f⟩ else none
 
-theorem buffer_spec {bin : Bin} {file : Option Nat} {idx : Nat} {ov : Value} {nm uri : Bytes} {bl n : UInt64} (h0 : FromJson.string ov "name" = some nm)
+theorem buffer_spec {bin : Bin} {file : Option Bytes} {idx : Nat} {ov : Value} {nm uri : Bytes} {bl : UInt64} {n : Pay} (h0 : FromJson.string ov "name" = some nm)
     (h1 : FromJson.string ov "uri" = some uri) (h2 : FromJson.uint64 ov "byteLength" true = some bl) (h3 : paySpec bin file idx uri bl = some n) :
-    FromJson.buffer bin file idx ov = some { byteLength := bl, dataCount := n } := by
+    FromJson.buffer bin file idx ov = some ⟨bl, n.n, n.d⟩ := by
   unfold paySpec at h3
   by_cases hu : uri = []
   · subst hu
@@ -55,7 +55,7 @@ theorem buffer_spec {bin : Bin} {file : Option Nat} {idx : Nat} {ov : Value} {nm
       cases chunk with
       | none => simp [binSpec] at h3
       | some k =>
-        by_cases hk : k < bl.toNat
+        by_cases hk : k.bytes.length < bl.toNat
         · simp [binSpec, hk] at h3
         · simp only [binSpec, hk, if_false, Option.some.injEq] at h3
           subst h3; simp [hk]
@@ -88,7 +88,7 @@ theorem buffer_spec {bin : Bin} {file : Option Nat} {idx : Nat} {ov : Value} {nm
 
 /-- The specification of a buffer, for some answer of the caller's `read_file`. -/
 def BufP (w : World) (bin : Bin) (i : Nat) (ov : Value) (x : Buffer) : Prop :=
-  ∃ f : Option Nat, (Fld w.c0 88 0 → f = none) ∧ FromJson.buffer bin f i ov = some x
+  ∃ f : Option Bytes, (Fld w.c0 88 0 → f = none) ∧ (∀ d, f = some d → Served w.mj d) ∧ FromJson.buffer bin f i ov = some x
 
 theorem is_data_uri_ev {uE lE : Expr} {s : Bytes} {b o : Nat} (S : w.St m A c) (hu : EvE Gen.prog ⟨lc, m, false⟩ uE (.ptr b o))
     (hl : EvE Gen.prog ⟨lc, m, false⟩ lE (.int IntTy.u32 s.length)) (hs : s.length < 4294967296) (h : At m b o (s ++ [0])) :
@@ -108,7 +108,7 @@ def BufMid (w : World) (bin : Bin) (i : Nat) (op : Val) (ov : Value) (bl : UInt6
     (lc : Locals) (m : Mem) : Prop :=
   lc 0 = some (.ptr w.cb 0) ∧ lc 1 = some op ∧ lc 2 = some (.ptr q qo) ∧ ∃ A' c' n F' Q',
     ⟨16, 8, U64 q (qo + 16) bl⟩ ∈ cutFd 56 72 F' ∧ (∀ m, (∀ f ∈ cutFd 56 72 F', f.P m) → CntC q (qo + 24) n m) ∧
-    w.Run m0 A0 c0 q qo 128 F' Q' m A' c' ∧ (Q' → w.BufP bin i ov ⟨bl, n⟩)
+    w.Run m0 A0 c0 q qo 128 F' Q' m A' c' ∧ (Q' → w.BufP bin i ov ⟨bl, n.n, n.d⟩)
 
 def BufR (w : World) (bin : Bin) (i : Nat) (op : Val) (ov : Value) (bl : UInt64) (m0 : Mem) (A0 : Arena) (c0 : Block) (q qo : Nat)
     (o : Outcome) (s : State) : Prop :=
@@ -116,19 +116,19 @@ def BufR (w : World) (bin : Bin) (i : Nat) (op : Val) (ov : Value) (bl : UInt64)
     ((∃ r, o = .ret r) ∧ w.FinP m0 A0 c0 q qo 128 BufferC (w.BufP bin i ov) o s)
 
 /-- A parser of the payload, followed by `if (!ok) return 0;`. -/
-theorem pay_step {st : Stmt} {P : UInt64 → Prop} {bin : Bin} {i : Nat} {op : Val} {ov : Value} {bl : UInt64}
+theorem pay_step {st : Stmt} {P : Pay → Prop} {bin : Bin} {i : Nat} {op : Val} {ov : Value} {bl : UInt64}
     (r : w.Run m0 A0 c0 q qo 128 F Q m A c) (hF : ⟨16, 8, U64 q (qo + 16) bl⟩ ∈ F) (a : w.Args lc 1 2 op ov q qo)
-    (h : w.PayOk m A c lc q qo st P) (hQ : ¬ hasErr c → ∀ n, P n → w.BufP bin i ov ⟨bl, n⟩) :
+    (h : w.PayOk m A c lc q qo st P) (hQ : ¬ hasErr c → ∀ n, P n → w.BufP bin i ov ⟨bl, n.n, n.d⟩) :
     Wp (w.BufR bin i op ov bl m0 A0 c0 q qo) lc m
       (.seq st (.ite (.un .lnot IntTy.i32 (.var 4)) (.ret (some (.const (.int IntTy.i32 0)))) .skip)) := by
   obtain ⟨b, m3, A3, c3, x, hx, T3, hC, hs⟩ := h
-  have r3 := (r.write (d := 24) (k := 16) (by omega) T3).add (P := CntC q (qo + 24) x) (Q' := b = true ∧ w.BufP bin i ov ⟨bl, x⟩) (by omega)
+  have r3 := (r.write (d := 24) (k := 16) (by omega) T3).add (P := CntC q (qo + 24) x) (Q' := b = true ∧ w.BufP bin i ov ⟨bl, x.n, x.d⟩) (by omega)
     (hC.mono fun y i hy _ h => ⟨r.T.step.old r.T.st.env.nodup hy h.1, h.2⟩) fun he => ⟨(hs he).1, hQ (T3.err he) _ (hs he).2⟩
   have k1 : (⟨16, 8, U64 q (qo + 16) bl⟩ : Fd) ∈ cutFd 24 16 F := cutFd_keep hF (Or.inr (by simp))
   have hb4 : EvE Gen.prog ⟨lc.upd 4 (boolVal b), m3, false⟩ (.un .lnot IntTy.i32 (.var 4)) (boolVal (!b)) := ev_lnot (EvE.var rfl)
   refine Goal.seq hx (Goal.ite hb4 (truthy_boolVal _) (fun h => ?_) fun h => ?_)
-  · exact ⟨_, _, ExS.ret (EvE.const _), Or.inr ⟨⟨_, rfl⟩, Run.finP (s' := ⟨lc.upd 4 (boolVal b), m3, false⟩) r3 ⟨bl, x⟩ (Or.inr ⟨_, rfl⟩)
-      (fun m h => ⟨h _ (List.mem_cons_of_mem _ k1), h _ (List.mem_cons_self ..)⟩) fun _ h' => h'.2.2⟩⟩
+  · exact ⟨_, _, ExS.ret (EvE.const _), Or.inr ⟨⟨_, rfl⟩, Run.finP (s' := ⟨lc.upd 4 (boolVal b), m3, false⟩) r3 ⟨bl, x.n, x.d⟩ (Or.inr ⟨_, rfl⟩)
+      (fun m h => ⟨h _ (List.mem_cons_of_mem _ k1), (h _ (List.mem_cons_self ..) : CntC q (qo + 24) x m)⟩) fun _ h' => h'.2.2⟩⟩
   · exact Goal.skip (Or.inl ⟨rfl, rfl, a.h0, a.ho, a.hp, A3, c3, x, _, _, cutFd_keep (List.mem_cons_of_mem _ k1) (Or.inr (by simp)),
       fun m h => h _ (cutFd_keep (List.mem_cons_self ..) (Or.inr (by simp))), r3, fun h => h.2.2⟩)
 
@@ -188,25 +188,25 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
     · simpa [h] using EvE.land_false (b := (.bin .eq (some IntTy.i32) (.var 3) (.const (.int IntTy.i32 0)))) e1 (by rw [truthy_i32]; simp [h])
     · simpa [h] using EvE.land_true e1 (by rw [truthy_i32]; simp [h]) e2 (truthy_boolVal _)
   have e := evLandBool l m2 false _ _ _ _ e12 e4
-  have hQ : ¬ hasErr c2 → ∀ f n, (Fld w.c0 88 0 → f = none) → paySpec bin f i uri bl = some n → w.BufP bin i ov ⟨bl, n⟩ := fun he f n hf h => by
+  have hQ : ¬ hasErr c2 → ∀ f (n : Pay), (Fld w.c0 88 0 → f = none) → (∀ d, f = some d → Served w.mj d) → paySpec bin f i uri bl = some n → w.BufP bin i ov ⟨bl, n.n, n.d⟩ := fun he f n hf hd h => by
     have hq := r.sp he
-    exact ⟨f, hf, buffer_spec hq.1.1.2 hq.1.2 hq.2 h⟩
+    exact ⟨f, hf, hd, buffer_spec hq.1.1.2 hq.1.2 hq.2 h⟩
   refine Goal.either (w.BufMid bin i op ov bl m0 A0 c0 q qo) (?_ : Wp (w.BufR bin i op ov bl m0 A0 c0 q qo) l m2 _) ?_
   rotate_left
   · rintro l' m' ⟨h0, h1, h2, A', c', n, F', Q', hm1, hm2, r', hQ⟩
     refine Goal.extras hopt r' (jo := 1) (jp := 2) ⟨h0, h1, h2, hv⟩ rfl (by omega) fun m A c r => ?_
-    exact r.doneP ⟨bl, n⟩ (fun m h => ⟨h _ hm1, hm2 m h⟩) fun _ h => hQ h
+    exact r.doneP ⟨bl, n.n, n.d⟩ (fun m h => ⟨h _ hm1, hm2 m h⟩) fun _ h => hQ h
   refine Goal.ite e (truthy_boolVal _) (fun h => ?_) fun h => ?_
   · -- the BIN chunk
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨h1, rfl⟩, rfl⟩ := h
     obtain ⟨chunk, rfl⟩ := Option.ne_none_iff_exists'.1 (hbn.1 h1)
     exact pay_step r (by fd_mem) a (bin_ok hb r.T.st r.out hz hbl (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil)))
-      fun he n h => hQ he none n (fun _ => rfl) (by simpa [paySpec] using h)
+      fun he n h => hQ he none n (fun _ => rfl) (fun _ h => by cases h) (by simpa [paySpec] using h)
   -- no payload is read: the count stays zero
   have none_ : ∀ {m' c' F' Q'}, w.Run m0 A0 c0 q qo 128 F' Q' m' A2 c' → ⟨16, 8, U64 q (qo + 16) bl⟩ ∈ F' → ⟨32, 8, U64 q (qo + 32) 0⟩ ∈ F' →
-      (¬ hasErr c' → w.BufP bin i ov ⟨bl, 0⟩) → w.BufMid bin i op ov bl m0 A0 c0 q qo l m' := fun {m' c' F' Q'} r' h1 h2 h =>
-    ⟨a.h0, a.ho, a.hp, A2, c', 0, F', _, cutFd_keep h1 (Or.inr (by simp)), fun m hm => hm _ (cutFd_keep h2 (Or.inr (by simp))),
+      (¬ hasErr c' → w.BufP bin i ov ⟨bl, 0, .bytes []⟩) → w.BufMid bin i op ov bl m0 A0 c0 q qo l m' := fun {m' c' F' Q'} r' h1 h2 h =>
+    ⟨a.h0, a.ho, a.hp, A2, c', ⟨0, .bytes []⟩, F', _, cutFd_keep h1 (Or.inr (by simp)), fun m hm => ⟨hm _ (cutFd_keep h2 (Or.inr (by simp))), Or.inl rfl⟩,
       ⟨r'.T, r'.O, r'.fd, h⟩, fun h => h⟩
   refine Goal.ite e5 (truthy_boolVal _) (fun h' => ?_) fun h' => ?_
   · have hne : uri ≠ [] := by simpa using h'
@@ -229,7 +229,7 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
         · exact string_some h hne
       exact pay_step r (by fd_mem) a (data_uri_ok r.T.st r.out hv hg hne hux hz hbl
         (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))))
-        fun he n h => hQ he none n (fun _ => rfl) (by simpa [paySpec, hne, hu1] using h)
+        fun he n h => hQ he none n (fun _ => rfl) (fun _ h => by cases h) (by simpa [paySpec, hne, hu1] using h)
     · have hcl := r.T.st.env.ctxLen
       have f1 := evFieldVar (rr := false) (lc := l) (m := m2) (o := 16) a.h0 r.T.st.env.ctx (by omega)
       have f3 : EvE Gen.prog ⟨l, m2, false⟩ (.field (.field (.field (.var 0) 16) 64) 8) (.ptr w.cb 88) :=
@@ -244,10 +244,11 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
       have hd1 : B64.isDataUri uri ≠ 1 := fun h => by rw [h] at hu; simp at hu
       obtain ⟨b', o', g1, g2, g3, g4, g5⟩ := strC_out (r.fd ⟨40, 16, StrC q (qo + 40) uri⟩ (by fd_mem)).2 r.T.st.env.own r.out.own hne
       refine pay_step r (by fd_mem) a (buffer_file_ok hb.base hread r.T.st r.out hz g1 (by omega) hux.2.1 g3 hux.1 g4.left g5
-        (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))) fun he n h => hQ he (some n.toNat) n (fun h => absurd h hread) ?_
-      simp [paySpec, hne, hd1, h]
+        (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))) fun he n h => ?_
+      obtain ⟨hs, f, hf, rfl⟩ := h
+      exact hQ he (some f) _ (fun h => absurd h hread) (fun d hd => by cases hd; exact hf.back r.T.st.scr) (by simp [paySpec, hne, hd1, hs])
   · have hu : uri = [] := by simpa using h'
-    refine Goal.skip (Or.inl ⟨rfl, rfl, none_ r (by fd_mem) (by fd_mem) fun he => hQ he none 0 (fun _ => rfl) ?_⟩)
+    refine Goal.skip (Or.inl ⟨rfl, rfl, none_ r (by fd_mem) (by fd_mem) fun he => hQ he none ⟨0, .bytes []⟩ (fun _ => rfl) (fun _ h => by cases h) ?_⟩)
     subst hu
     unfold paySpec
     rw [if_pos rfl]

@@ -561,7 +561,7 @@ def glb_file(rng, js, bn, v3):
     if rng.random() < 0.1:
         body += chunk(0x12345678, b"abcd", b" ")
     if bn is not None:
-        body += chunk(0x004E4942, b"\7" * bn, b"\0")
+        body += chunk(0x004E4942, bytes((i * 31 + 7) % 256 for i in range(bn)), b"\0")
     if v3:
         return b"glTF" + struct.pack("<IQ", 3, 16 + len(body)) + body
     return b"glTF" + struct.pack("<II", 2, 12 + len(body)) + body
@@ -590,6 +590,8 @@ def entry_cases(rng, n):
             d = d[:rng.randrange(len(d))]
         bud = 1 << 30 if spec else rng.choice([10**7, 10**7, 10**7, rng.randint(1, 4000)])
         opt = f"{rng.choice([0, 1, 0])},{rng.randint(0, 1)},{rng.choice([0, 1, 1])},{rng.choice([0, 1, 1])},{rng.randint(0, 1)},{bud}"
+        if rng.random() < 0.3:
+            opt += ",0,1"  # borrow_input_buffers
         if spec and rng.random() < 0.2:
             opt = "n"
         out.append(f"{'entryspec' if spec else 'entry'} {kind} {opt} {d.hex() or '.'}")
@@ -672,11 +674,27 @@ def cb_cases(rng, n):
             name = rng.choice([None, b"", b"d", b"d/", b"/", b"p" * rng.choice([4080, 4094, 4096])])
         dr = "-" if name is None else name.hex() or "."
         bud = rng.choice([10**7, 10**7, 10**7, rng.randint(1, 4000)])
-        opt = f"{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{bud},{rng.choice([0, 0, 0, 4, 16])}"
+        opt = f"{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{bud},{rng.choice([0, 0, 0, 4, 16])},{rng.choice([0, 0, 1])}"
         tail = f"{kind} {flags} {opt} {dr} {script.hex() or '.'} {d.hex() or '.'}"
         out.append("cbf " + tail)
         out.append("cbferr " + tail)
     out.append("cbf f 3 1,1,1,1,0,10000000,0 - . .")
+    # a BIN chunk that is used, with and without borrow_input_buffers
+    for i in range(max(24, n // 10)):
+        kind, borrow, bn = "gaf"[i % 3], i // 3 % 2, rng.choice([0, 1, 4, 5, 64, 100])
+        used = rng.choice([bn, bn, bn, max(0, bn - 1), bn // 2, bn + 4])
+        bufs = [{"byteLength": used}]
+        if rng.random() < 0.4:
+            bufs.append({"byteLength": 4, "uri": "a.bin"})
+        if rng.random() < 0.2:
+            bufs.insert(0, {"byteLength": 3, "uri": "data:application/octet-stream;base64,AQID"})
+        d = glb_file(rng, json.dumps({"asset": {"version": "2.0"}, "buffers": bufs}).encode(), bn, rng.random() < 0.3)
+        script = b"\2" + struct.pack("<I", 4) + rng.randbytes(4)
+        if kind == "f":
+            script, d = b"\2" + struct.pack("<I", len(d)) + d + script, b""
+        tail = f"{kind} {rng.choice([1, 3, 3])} 1,1,1,1,0,10000000,0,{borrow} {b'm.glb'.hex()} {script.hex()} {d.hex() or '.'}"
+        out.append("cbf " + tail)
+        out.append("cbferr " + tail)
     return out
 
 

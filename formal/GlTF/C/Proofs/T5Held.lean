@@ -86,12 +86,36 @@ theorem extMk_rep {o1 o2 : List Nat} {s1 s2 : List UInt8} (h : extMk o1 s1 = ext
     exact (List.append_cancel_left a).symm
   exact ⟨hl, fun l s => by simp [extMk, hl, hf]⟩
 
+theorem extMk_inj {o1 o2 : List Nat} {s1 s2 : List UInt8} (h : extMk o1 s1 = extMk o2 s2) (h1 : o1.length < 4294967296)
+    (h2 : o2.length < 4294967296) : s1 = s2 := by
+  have := extMk_drop (s := s1) h1; rw [h, extMk_drop h2] at this; exact this.symm
+
 namespace World
 variable {w : World} {m m' m0 m1 m2 : Mem} {A A' A0 A1 : Arena} {c c' c0 c1 : Block} {q qo : Nat} {lc : Locals} {os : List Nat}
 
+theorem Keeps.mk {o1 o2 : List Nat} {s s' : List UInt8} (h : m extBlockId = some (extMk o1 s)) (hl : o1.length < 4294967296)
+    (h' : m' extBlockId = some (extMk o2 s')) (hl' : o2.length < 4294967296) (hk : ∃ k, s' = s.drop k) : Keeps m m' := by
+  rintro sc ⟨o3, k, e, l⟩
+  obtain ⟨j, rfl⟩ := hk
+  rw [h] at e
+  obtain rfl := extMk_inj (Option.some.inj e) hl l
+  exact ⟨o2, k + j, by rw [h', List.drop_drop], hl'⟩
+
+/-- Where the callbacks are after some steps. -/
+theorem Keeps.at {o1 o2 : List Nat} {s s' : List UInt8} (h : Keeps m m') (h1 : m extBlockId = some (extMk o1 s)) (hl : o1.length < 4294967296)
+    (h2 : m' extBlockId = some (extMk o2 s')) (hl' : o2.length < 4294967296) : ∃ k, s' = s.drop k := by
+  obtain ⟨o3, k, e, l⟩ := h s ⟨o1, 0, by simpa using h1, hl⟩
+  rw [h2] at e
+  exact ⟨k, extMk_inj (Option.some.inj e) hl' l⟩
+
+theorem Served.mk {s : List UInt8} (h : m extBlockId = some (extMk os s)) (hl : os.length < 4294967296) : Served m (scriptData s) := by
+  rintro sc ⟨o3, k, e, l⟩
+  rw [h] at e
+  exact ⟨k, by rw [extMk_inj (Option.some.inj e) hl l]⟩
+
 theorem ExtTo.mk {fre : Prop} {l : List Nat} {s s' : List UInt8} (h : m extBlockId = some (extMk os s)) (hl : os.length < 4294967296)
-    (h' : m' extBlockId = some (extMk (l ++ os) s')) (hl' : (l ++ os).length < 4294967296) (hf : fre → l = []) : ExtTo fre m m' := by
-  intro o1 s1 e1 l1
+    (h' : m' extBlockId = some (extMk (l ++ os) s')) (hl' : (l ++ os).length < 4294967296) (hf : fre → l = []) (hk : ∃ k, s' = s.drop k) : ExtTo fre m m' := by
+  refine ⟨Keeps.mk h hl h' hl' hk, fun o1 s1 e1 l1 => ?_⟩
   rw [h] at e1
   obtain ⟨g1, g2⟩ := extMk_rep (Option.some.inj e1) hl l1
   exact ⟨l, s', by rw [h', g2], by simp only [List.length_append] at hl' ⊢; omega, hf⟩
@@ -108,8 +132,8 @@ theorem Qt.trans (h1 : w.Qt m A c m1 A1 c1) (h2 : w.Qt m1 A1 c1 m' A' c') : w.Qt
 theorem Qt.to (h : w.Qt m A c m' A' c') (hx : ExtTo w.freeSet m m') : w.To m A c m' A' c' Nil := ⟨h.st, h.step, h.ctx, hx⟩
 
 theorem St.qt (S : w.St m A c) (E : Env w.ap w.cb m' A' c') (hc : CtxTo c c') (hi : oomErr c' → hasErr c')
-    (h : StepW w.ap w.cb m m' A A' Nil) (hx : ∃ os s, m' extBlockId = some (extMk os s) ∧ os.length < 4294967296) : w.Qt m A c m' A' c' := by
-  refine ⟨⟨E, hi, S.ctx.trans hc, fun x hx => ?_, hx, S.litJ, S.lit⟩, h, hc⟩
+    (h : StepW w.ap w.cb m m' A A' Nil) (hx : ∃ os s, m' extBlockId = some (extMk os s) ∧ os.length < 4294967296) (hk : Keeps m m') : w.Qt m A c m' A' c' := by
+  refine ⟨⟨E, hi, S.ctx.trans hc, fun x hx => ?_, hx, S.scr.trans hk, S.litJ, S.lit⟩, h, hc⟩
   obtain ⟨h1, ⟨b, h2⟩, h3, h4⟩ := S.ro x hx
   have hm : m x = some b := h1.trans h2
   refine ⟨by rw [h.same h3 h4 (fun _ h => h) hm, h2], ⟨b, h2⟩, h3, fun hin => ?_⟩
@@ -123,13 +147,15 @@ theorem scratch_step (S : w.St m A c) {bs : Bytes} {d : Nat} (hd : 296 ≤ d) (h
   obtain ⟨E, T⟩ := S.env.setCtx h.1 (fun _ _ => False)
   exact S.next E h.1 (fun ho => h.2.1.2 (S.inv (h.2.2.1 ho))) T fun _ _ _ h => h
 
-theorem ext_step (S : w.St m A c) {o1 : List Nat} {s1 : List UInt8} (hl : o1.length < 4294967296) :
+theorem ext_step (S : w.St m A c) {o1 : List Nat} {s1 : List UInt8} (hl : o1.length < 4294967296)
+    (hk : ∀ os s, m extBlockId = some (extMk os s) → os.length < 4294967296 → ∃ k, s1 = s.drop k) :
     w.Qt m A c (m.upd extBlockId (extMk o1 s1)) A c := by
   have E := S.env
   obtain ⟨xb, hxb⟩ := E.extMem
   refine S.qt ⟨E.arena.upd_foreign hxb E.apExt (by decide) E.extIds, by simp [Mem.upd, E.cbExt.symm, E.ctx], E.ctxRoom, E.ctxArena, E.ctxErr, E.cbAp,
     E.cbMeta, E.cbIds, ⟨_, by simp [Mem.upd]; rfl⟩, E.apExt, E.cbExt, E.extIds, E.budget⟩ (.refl _) S.inv
     ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩ ⟨o1, s1, by simp [Mem.upd], hl⟩
+    (by obtain ⟨os, s, e, l⟩ := S.ext; exact .mk e l (by simp [Mem.upd]) hl (hk os s e l))
   have : x ≠ extBlockId := fun e => ho (Or.inr (Or.inr (Or.inr e)))
   exact ⟨blk, by simp [Mem.upd, this, hm], rfl, fun _ _ _ => rfl⟩
 
@@ -167,7 +193,7 @@ theorem appear_step (S : w.St m A c) {id n : Nat} {data : Block} (h : allocStep 
     · exact ne hxb h.symm
   refine ⟨_, S.qt ⟨hA, by rw [kk _ (ne E.ctx) E.cbMeta]; exact E.ctx, E.ctxRoom, E.ctxArena, E.ctxErr, E.cbAp, E.cbMeta, E.cbIds,
     ⟨xb, by rw [kk _ (ne hxb) (by decide)]; exact hxb⟩, E.apExt, E.cbExt, E.extIds, E.budget⟩ (.refl _) S.inv
-    ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩ ?_, hn, hin, hno, fun hJ => ?_, hlt, hk⟩
+    ⟨fun B hB => ⟨B, hB, rfl, Nat.le_refl _⟩, fun x hx => Or.inl hx, fun x blk ho hm => ?_⟩ ?_ (.same (kk _ (ne hxb) (by decide))), hn, hin, hno, fun hJ => ?_, hlt, hk⟩
   · exact ⟨blk, by rw [kk x (ne hm) fun e => ho (Or.inr (Or.inl e))]; exact hm, rfl, fun _ _ _ => rfl⟩
   · rw [kk _ (ne hxb) (by decide)]; exact S.ext
   · obtain ⟨h1, ⟨b, h2⟩, _⟩ := S.ro id hJ
@@ -195,7 +221,7 @@ theorem vanish_step (S : w.St m A c) {id : Nat} (h0 : m0 id = none) (hs : StepW 
         exact hfr x h1 h2
   have ex := kk extBlockId (ne (Or.inr (Or.inr (Or.inr rfl))))
   refine ⟨⟨⟨hA, by rw [kk _ (ne (Or.inr (Or.inr (Or.inl rfl))))]; exact E.ctx, E.ctxRoom, E.ctxArena, E.ctxErr, E.cbAp, E.cbMeta, E.cbIds,
-    by rw [ex]; exact E.extMem, E.apExt, E.cbExt, E.extIds, E.budget⟩, S.inv, S.ctx, fun x hx => ?_, by rw [ex]; exact S.ext, S.litJ, S.lit⟩,
+    by rw [ex]; exact E.extMem, E.apExt, E.cbExt, E.extIds, E.budget⟩, S.inv, S.ctx, fun x hx => ?_, by rw [ex]; exact S.ext, S.scr.trans (.same ex), S.litJ, S.lit⟩,
     ⟨hs.sub, hs.fresh, fun x blk ho hm => ?_⟩⟩
   · rw [kk x fun e => hJ (e ▸ hx)]; exact S.ro x hx
   · have : x ≠ id := fun e => by rw [e, h0] at hm; cases hm
@@ -213,10 +239,18 @@ structure Held (w : World) (m0 : Mem) (A0 : Arena) (c0 : Block) (os : List Nat) 
   opn : ∃ s, (p = .null ∧ m extBlockId = some (extMk os s)) ∨
     ∃ id f, p = .ptr id 0 ∧ m extBlockId = some (extMk (id :: os) s) ∧ (id :: os).length < 4294967296 ∧ m id = some f ∧ f.length = n ∧
       m0 id = none ∧ id ∉ ids A ∧ ¬ Own w.ap w.cb id ∧ ¬ w.J id ∧ id < 4294967295
+  scr : Keeps m0 m
+  dat : ∀ id f, p = .ptr id 0 → m id = some f → Served m0 f
 
 theorem Held.next {p : Val} {n : Nat} (H : w.Held m0 A0 c0 os p n m A c) (T : w.To m A c m' A' c' Nil) (hx : m' extBlockId = m extBlockId)
     (h0 : Fld c' 304 (ptrPack p)) (h1 : Fld c' 312 n) : w.Held m0 A0 c0 os p n m' A' c' := by
-  refine ⟨H.base, H.qt.trans T.qt, h0, h1, ?_⟩
+  refine ⟨H.base, H.qt.trans T.qt, h0, h1, ?_, H.scr.trans (.same hx), fun x g e hg => ?_⟩
+  rotate_left
+  · obtain ⟨_, ⟨e', _⟩ | ⟨id, f, e', _, _, hm, _, _, hin, hno, _⟩⟩ := H.opn
+    · rw [e'] at e; cases e
+    · obtain rfl : id = x := by rw [e'] at e; cases e; rfl
+      have := T.step.same hno hin (fun _ h => h) hm
+      rw [this] at hg; cases hg; exact H.dat _ _ e' hm
   obtain ⟨s, ⟨e, h⟩ | ⟨id, f, e, h, hl, hm, hf, hn, hin, hno, hJ, hlt⟩⟩ := H.opn
   · exact ⟨s, Or.inl ⟨e, hx.trans h⟩⟩
   · refine ⟨s, Or.inr ⟨id, f, e, hx.trans h, hl, T.step.same hno hin (fun _ h => h) hm, hf, hn, fun h => ?_, hno, hJ, hlt⟩⟩
@@ -255,23 +289,27 @@ theorem Held.err {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os 
 
 /-- `tg3__free_external_file(ctx)`: the file is given back, exactly once. -/
 theorem Held.free {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os p n m A c) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0]) :
-    ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (.call none 228 args) .normal ⟨lc, m', false⟩ ∧ w.To m0 A0 c0 m' A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n := by
+    ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (.call none 228 args) .normal ⟨lc, m', false⟩ ∧ w.To m0 A0 c0 m' A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n ∧
+      ∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → m' x = m x := by
   have S := H.qt.st
   have hl := S.env.ctxRoom
-  suffices X : Wp (fun o s => o = .normal ∧ ∃ c', w.To m0 A0 c0 s.mem A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n)
+  suffices X : Wp (fun o s => o = .normal ∧ ∃ c', w.To m0 A0 c0 s.mem A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n ∧
+      ∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → s.mem x = m x)
       (frameLocals [0] [.ptr w.cb 0]) m Gen.tg3__free_external_file.body by
     obtain ⟨o, s', hx, rfl, c', h⟩ := X
     exact ⟨s'.mem, c', ExS.call_any (fn := Gen.tg3__free_external_file) ha rfl rfl hx (Or.inl rfl), h⟩
   generalize hl0 : frameLocals [0] [.ptr w.cb 0] = l0
   have b0 : l0 0 = some (.ptr w.cb 0) := by rw [← hl0]; rfl
   unfold Gen.tg3__free_external_file
-  have fin : ∀ {m1}, w.St m1 A c → StepW w.ap w.cb m0 m1 A0 A Nil → ExtTo w.freeSet m0 m1 →
-      Wp (fun o s => o = .normal ∧ ∃ c', w.To m0 A0 c0 s.mem A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n) l0 m1
-        (.store .ptr (.field (.var 0) 304) (.const .null)) := fun {m1} S1 h1 h2 => by
+  have fin : ∀ {m1}, w.St m1 A c → StepW w.ap w.cb m0 m1 A0 A Nil → ExtTo w.freeSet m0 m1 → (∀ x, x ≠ extBlockId → p ≠ .ptr x 0 → m1 x = m x) →
+      Wp (fun o s => o = .normal ∧ ∃ c', w.To m0 A0 c0 s.mem A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n ∧
+        ∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → s.mem x = m x) l0 m1
+        (.store .ptr (.field (.var 0) 304) (.const .null)) := fun {m1} S1 h1 h2 h3 => by
     have T := scratch_step S1 (bs := encodeLE 8 0) (d := 304) (by omega) (by simp; omega)
     have hs := CtxTo.scratch (c := c) (bs := encodeLE 8 0) (d := 304) (by omega) (by simp; omega)
     exact ⟨_, _, exs_store_ptr (p := .null) b0 S1.env.ctx (by omega) (EvE.const _), rfl, _,
-      (⟨S1, h1, H.qt.ctx⟩ : w.Qt m0 A0 c0 m1 A c).trans T.qt |>.to (h2.trans T.ext), hs.2.1, fld_scratch H.f1 (by simp; omega) (Or.inr (by simp))⟩
+      (⟨S1, h1, H.qt.ctx⟩ : w.Qt m0 A0 c0 m1 A c).trans T.qt |>.to (h2.trans T.ext), hs.2.1, fld_scratch H.f1 (by simp; omega) (Or.inr (by simp)),
+      fun x g1 g2 g3 => by simp only [Mem.upd, if_neg g1]; exact h3 x g2 g3⟩
   obtain ⟨fv, hfv⟩ : ∃ v, Fld w.c0 96 v := fld_any (by have := S.ctx.len; omega)
   have fc := evFieldVar (rr := false) (o := 16) b0 S.env.ctx (by omega)
   have ef : EvE Gen.prog ⟨l0, m, false⟩ (.load .ptr (.field (.field (.field (.var 0) 16) 64) 16)) (ptrUnpack fv) :=
@@ -289,14 +327,20 @@ theorem Held.free {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os
     have en := evLoadFld (rr := false) (evFieldVar (o := 312) b0 S.env.ctx (by omega)) S.env.ctx (by rw [Nat.zero_add]; exact H.f1)
     have hx := extStep_free (fb := b) (fo := o) (t := IntTy.u64) h hlx hm (by omega) (fun e => hno (Or.inr (Or.inl e))) (fun e => hno (Or.inr (Or.inr (Or.inr e))))
     obtain ⟨S1, h1⟩ := vanish_step S hn H.qt.step hin hno hJ hlt
-    have Q := ext_step S1 (o1 := os) (s1 := s) hos
+    have ex : (m.erase id) extBlockId = m extBlockId := by
+      have : extBlockId ≠ id := fun e => hno (Or.inr (Or.inr (Or.inr e.symm)))
+      simp [Mem.erase, this]
+    have Q := ext_step S1 (o1 := os) (s1 := s) hos fun o1 s1 e l => by
+      rw [ex, h] at e; exact ⟨0, by rw [extMk_inj (Option.some.inj e) hlx l]; rfl⟩
     have x := ExS.ext (p := Gen.prog) (s := ⟨l0, m, false⟩) (dst := none) (EvArgs.cons ef (EvArgs.cons ep' (EvArgs.cons en EvArgs.nil))) rfl hx
     exact Goal.seq (t.ite (st' := .skip) (fun _ => x) fun h => absurd hc h) (fin Q.st (h1.trans Q.step S1.env.nodup Q.st.env.own)
-      (ExtTo.mk (l := []) hs0 hos (by simp [Mem.upd]; rfl) hos fun _ => rfl))
-  · refine Goal.seq (t.ite (st := .ext _ _ _) (fun h => absurd h hc) fun _ => ExS.skip) (fin S H.qt.step ?_)
+      (ExtTo.mk (l := []) hs0 hos (by simp [Mem.upd]) hos (fun _ => rfl) (H.scr.at hs0 hos h hlx)) fun x h1 h2 => by
+        have : x ≠ id := fun e => h2 (by rw [e])
+        simp [Mem.upd, Mem.erase, h1, this])
+  · refine Goal.seq (t.ite (st := .ext _ _ _) (fun h => absurd h hc) fun _ => ExS.skip) (fin S H.qt.step ?_ fun _ _ _ => rfl)
     obtain ⟨s, ⟨rfl, h⟩ | ⟨id, f, rfl, h, hlx, _⟩⟩ := H.opn
-    · exact ExtTo.mk (l := []) hs0 hos h hos fun _ => rfl
-    · refine ExtTo.mk (l := [id]) hs0 hos h hlx fun hf => absurd ?_ hc
+    · exact ExtTo.mk (l := []) hs0 hos h hos (fun _ => rfl) (H.scr.at hs0 hos h hos)
+    · refine ExtTo.mk (l := [id]) hs0 hos h hlx (fun hf => absurd ?_ hc) (H.scr.at hs0 hos h hlx)
       refine ⟨fun e => hf (e ▸ hfv), by show 1 + id * 4294967296 + 0 ≠ 0; omega⟩
 
 end World

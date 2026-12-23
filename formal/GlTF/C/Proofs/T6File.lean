@@ -39,6 +39,14 @@ structure EnvF (m : Mem) (cb db wb fb lb q qo : Nat) (opv : Val) (P : POpts) (nv
   name32 : n < 4294967296
   stream : P.stream = 0 ∨ ∃ b o, P.stream = ptrPack (.ptr b o) ∧ b < 4294967296 ∧ RoArg m (fileW cb db wb fb lb q) (.ptr b o) 128
   nodup : (4096 :: fileW cb db wb fb lb q).Nodup
+  /-- the options are a copy that nothing else shares; the core writes to it -/
+  own : ∀ ob oo, opv = .ptr ob oo → ob ≠ 4096 ∧ (∀ b o, nv = .ptr b o → b ≠ ob) ∧
+    ∀ b o, P.stream = ptrPack (.ptr b o) → o < 4294967296 → b ≠ ob
+
+/-- What `TG3_OK` means for `tg3_parse_file`: the model comes from the bytes
+    of the first file that `read_file` delivers, and borrows nothing from them. -/
+def ParsedFile (m' : Mem) (q qo : Nat) (sc : Bytes) (P : POpts) : Prop :=
+  P.read ≠ 0 ∧ ParsedAuto m' q qo 0 (scriptData sc) { P with borrow := 0 } sc
 
 theorem file_core_no_model {i : Nat} {vs : List Val} (hl : vs.length = 10) (h5 : vs[5]? = some .null) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs) :
     ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 1), m, false⟩ := by
@@ -50,19 +58,21 @@ theorem file_core_no_model {i : Nat} {vs : List Val} (hl : vs.length = 10) (h5 :
         (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 1) from rfl)))))
 
 /-- Without a file name the model is reset and the call fails. -/
-theorem file_core_no_name {i : Nat} {vs : List Val} (hl : vs.length = 10) (h5 : vs[5]? = some (.ptr q qo)) (h7 : vs[7]? = some .null)
-    (hq : Room m q (qo + 536)) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs) :
-    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 1), m', false⟩ ∧
-      Wr q qo 536 m m' ∧ World.ModelInit 0 q qo m' := by
-  match vs, hl, h5, h7 with
-  | [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9], _, h5, h7 =>
-    cases h5; cases h7
-    obtain ⟨m1, x1, w1, hM⟩ := model_init_raw (lc := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [v0, v1, v2, v3, v4, .ptr q qo, v6, .null, v8, v9])
-      (args := [.var 5]) hq (EvArgs.cons (EvE.var rfl) EvArgs.nil)
-    exact ⟨m1, ExS.call_dst (fn := Gen.tg3__parse_file_core) ha rfl rfl
-      (ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 5) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x1
+theorem file_core_no_name {i : Nat} {vs : List Val} (hl : vs.length = 10) (h5 : vs[5]? = some (.ptr q qo)) (h7 : vs[7]? = some .null) {ob oo : Nat} (h9 : vs[9]? = some (.ptr ob oo))
+    (hq : Room m q (qo + 536)) (ho : Room m ob (oo + 208 + 4)) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs) :
+    ∃ m1 m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 1), m', false⟩ ∧
+      Wr ob (oo + 208) 4 m m1 ∧ Wr q qo 536 m1 m' ∧ World.ModelInit 0 q qo m' := by
+  match vs, hl, h5, h7, h9 with
+  | [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9], _, h5, h7, h9 =>
+    cases h5; cases h7; cases h9
+    obtain ⟨m0, x0, w0, _⟩ := raw_i32 (lc := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [v0, v1, v2, v3, v4, .ptr q qo, v6, .null, v8, .ptr ob oo]) (v := 0) ho
+      (raw_field (a := 208) (EvE.var (i := 9) rfl) (ho.le (by omega))) (EvE.const (.int IntTy.i32 0))
+    obtain ⟨m1, x1, w1, hM⟩ := model_init_raw (lc := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [v0, v1, v2, v3, v4, .ptr q qo, v6, .null, v8, .ptr ob oo])
+      (args := [.var 5]) (w0.has hq) (EvArgs.cons (EvE.var rfl) EvArgs.nil)
+    exact ⟨m0, m1, ExS.call_dst (fn := Gen.tg3__parse_file_core) ha rfl rfl
+      (ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 5) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x0 (ExS.seq x1
         (ExS.seq_ret (ExS.ite (bc := true) (evLnotNull (EvE.var (i := 7) rfl)) (truthy_boolVal true)
-          (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 1) from rfl))))))), w1, hM⟩
+          (ExS.ret (EvE.cast (EvE.const _) (show evalCast IntTy.u32 _ = .ok (.int IntTy.u32 1) from rfl)))))))), w0, w1, hM⟩
 
 theorem ld_raw {e : Expr} {d v : Nat} (he : EvE Gen.prog ⟨lc, m, false⟩ e (.ptr q d)) (h : At m q d (encodeLE 8 v)) (hv : v < 18446744073709551616) :
     EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr e) (ptrUnpack v) := by
@@ -78,26 +88,22 @@ theorem sink_lit {ev : Val} {i c p : Nat} (herr : errArg ev = true) (h : lc i = 
     (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.const _) (EvArgs.cons (EvE.cast (EvE.un (EvE.const _) rfl) rfl) EvArgs.nil)))))) rfl
     (by simp only [sinkOk, herr, u32Arg, h2, decide_true]; rfl)
 
-/-- **T6 (file).** For any behaviour of `read_file` and `free_file` that keeps
-    their contract, the parse ends without undefined behaviour and keeps its
-    own side: `free_file` gets each file that was opened exactly once, last
-    opened first, with the pointer and size that `read_file` gave. `TG3_OK`
-    means that the model comes from the bytes that `read_file` delivered, and
-    it stays valid after they are released. -/
-theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes}
-    (E : EnvF m cb db wb fb lb q qo opv P nv n os sc) (herr : errArg ev = true)
-    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, opv]) :
-    ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      CorePost P [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo (scriptData sc) P) := by
-  let S7 := [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId]
-  let Q : Mem → Prop := fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo (scriptData sc) P
-  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost P S7 m s.mem q qo r Q)
+/-- What follows the store to `borrow_input_buffers`. -/
+def fileRest : Stmt := match Gen.tg3__parse_file_core.body with
+  | .seq _ (.seq _ r) => r
+  | _ => .skip
+
+theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes}
+    (E : EnvF m cb db wb fb lb q qo opv P nv n os sc) (herr : errArg ev = true) (hbor : P.borrow = 0) :
+    World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧
+        CorePost P [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId] m s.mem q qo r (fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo 0 (scriptData sc) P sc))
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, opv])
-      m Gen.tg3__parse_file_core.body by
-    obtain ⟨o, s', hx, r, rfl, h⟩ := X
-    exact ⟨r, s'.mem, ExS.call_dst (fn := Gen.tg3__parse_file_core) ha rfl rfl hx, h⟩
-  clear ha
-  obtain ⟨hI, hlit, hRc, hRd, hRw, ⟨fblk, hfb, hfl⟩, hRl, hRq, ⟨ob, oo, bs, rfl, hob, oB, hB, hobW⟩, hbud, hext, hos, ⟨nb, no, nblk, path, rfl, hnW, hno, hnb, hpl, hnl, hpz⟩, hn32, hstr, hnd⟩ := E
+      m fileRest := by
+  let S7 := [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId]
+  let Q : Mem → Prop := fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo 0 (scriptData sc) P sc
+  change World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost P S7 m s.mem q qo r Q) _ m fileRest
+  unfold fileRest Gen.tg3__parse_file_core
+  obtain ⟨hI, hlit, hRc, hRd, hRw, ⟨fblk, hfb, hfl⟩, hRl, hRq, ⟨ob, oo, bs, rfl, hob, oB, hB, hobW⟩, hbud, hext, hos, ⟨nb, no, nblk, path, rfl, hnW, hno, hnb, hpl, hnl, hpz⟩, hn32, hstr, hnd, _⟩ := E
   have hnd' := hnd
   simp only [fileW, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd'
   obtain ⟨⟨a1, a2, a3, a4, a5, a6, a7, a8⟩, ⟨b2, b3, b4, b5, b6, b7, b8⟩, ⟨c3, c4, c5, c6, c7, c8⟩, ⟨d4, d5, d6, d7, d8⟩, ⟨e5, e6, e7, e8⟩, ⟨f6, f7, f8⟩, ⟨g7, g8⟩, h8⟩ := hnd'
@@ -115,7 +121,6 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
   clear hL
   simp only [fileW, List.mem_cons, List.not_mem_nil, or_false, not_or] at hobW hnW
   have hSq : q ∉ S7 := by simp [S7]; exact ⟨Ne.symm b6, Ne.symm c6, Ne.symm d6, Ne.symm e6, Ne.symm f6, g7, g8⟩
-  refine World.Goal.guard (evLnotPtr (EvE.var l5)) (truthy_boolVal false) (fun h => by cases h) fun _ => ?_
   obtain ⟨m1, x1, w1, hM⟩ := model_init_raw (lc := L) (args := [.var 5]) hRq (EvArgs.cons (EvE.var l5) EvArgs.nil)
   refine World.Goal.seq x1 ?_
   refine World.Goal.guard (evLnotPtr (EvE.var l7)) (truthy_boolVal false) (fun h => by cases h) fun _ => ?_
@@ -171,7 +176,7 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
   have u : ∀ i v, i ≠ 11 → L i = some v → M i = some v := fun i v h h' => by rw [← hL4]; simp [Locals.upd, h, h']
   have t11 : TE ⟨M, m4, false⟩ (.var 11) (r ≠ 0) := ⟨_, _, EvE.var (by rw [← hL4]; simp [Locals.upd]; rfl), World.truthy_i32 _, by simp⟩
   clear hL4 hstep
-  rcases hres with ⟨pv, nv, s', h1, h2, h3, rfl⟩ | ⟨hr0, id, ma, inp, s', hal, hdat, hdl, hol, rfl⟩
+  rcases hres with ⟨pv, nv, s', h1, h2, h3, rfl, hsk⟩ | ⟨hr0, id, ma, inp, s', hal, hdat, hdl, hol, rfl, hsk⟩
   · -- the file was not read
     have hcl1 : (splice c 0 pv).length = c.length := splice_length _ _ _ (by omega)
     have hcl2 : (outs c 0 pv nv).length = c.length := (splice_length _ _ _ (by omega)).trans hcl1
@@ -187,7 +192,7 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
       · simp [S7] at hx
         simp only [Mem.upd, if_neg hx.2.2.2.2.2.2, if_neg hx.2.2.2.2.1]
         exact (k31 x hx.2.2.2.2.1).trans hb
-      · exact World.ExtTo.mk (l := []) (s' := s') hext hos (by simp [Mem.upd]) hos fun _ => rfl
+      · exact World.ExtTo.mk (l := []) (s' := s') hext hos (by simp [Mem.upd]) hos (fun _ => rfl) hsk
     · rcases h3 with h3 | h3
       · exact Or.inl (by simpa using h3)
       · right
@@ -263,7 +268,7 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
   -- the parse
   have ex : ∀ {x n}, Room m x n → ∃ b, m x = some b := fun h => h.ex
   have hq4 : m4 q = m1 q := k4 q (idL hRq.ex.choose_spec) (Ne.symm f6) g8 g7
-  have E4 : Env6 m4 cb db wb q qo id inp (.ptr ob oo) P (.ptr nb no) dl := {
+  have E4 : Env6 m4 cb db wb q qo id inp (.ptr ob oo) P (.ptr nb no) dl s' := {
     inv := I4
     lit := (k4m hlit a6 a5 a8 a7).trans hlit
     ctx := hRc.same (k4m (ex hRc).choose_spec b6 b5 b8 b7)
@@ -275,7 +280,7 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
     opts := Or.inr ⟨ob, oo, bs, rfl, hob, oB.same (k4m oB.ex.choose_spec hobW.2.2.2.2.2.1 hobW.2.2.2.2.1 hobW.2.2.2.2.2.2.2 hobW.2.2.2.2.2.2.1), hB, by
       simp; exact ⟨hobW.1, hobW.2.1, hobW.2.2.1, hobW.2.2.2.2.2.1, hobW.2.2.2.2.2.2.1, hobW.2.2.2.2.2.2.2⟩⟩
     budget := hbud
-    ext := ⟨_, _, M4x, by simpa using hol⟩
+    ext := ⟨_, M4x, by simpa using hol⟩
     base := Or.inr ⟨nb, no, nblk, rfl, by simp; exact ⟨hnW.1, hnW.2.1, hnW.2.2.1, hnW.2.2.2.2.2.1, hnW.2.2.2.2.2.2.1, hnW.2.2.2.2.2.2.2⟩, hno, N4, by omega⟩
     baseLen := by omega
     stream := by
@@ -338,25 +343,33 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
       · obtain ⟨b, b', g4, g5, g6⟩ := h3.model
         exact ⟨b, b', hq4.symm.trans g4, (g2 q (idL hRq.ex.choose_spec) g8).trans g5, g6⟩
     · intro mw hw
-      refine ⟨hread, (?_ : ParsedAuto mw q qo (scriptData sc) P)⟩
+      refine ⟨hread, (?_ : ParsedAuto mw q qo 0 (scriptData sc) P sc)⟩
       rw [← hdat]
+      obtain ⟨j, hj⟩ := hsk
+      refine ParsedAuto.move (ib := id) (j := j) ?_ hbor
+      rw [← hj]
       refine h4 h0 mw fun x => ?_
       by_cases hx1 : x = id
       · subst hx1; exact Or.inr ⟨nid hRq.ex, hidm, nid ⟨_, hlit⟩, ⟨_, M4i⟩, fun h => by rw [M5i] at h; cases h⟩
       by_cases hx2 : x = extBlockId
       · subst hx2; exact Or.inr ⟨Ne.symm g8, by decide, Ne.symm a8, ⟨_, M4x⟩, fun h => by
-          obtain ⟨_, _, h', _⟩ := h5 _ _ M4x (by simpa using hol)
+          obtain ⟨_, _, h', _⟩ := h5.2 _ _ M4x (by simpa using hol)
           rw [h] at h'; cases h'⟩
       rcases hw x with h | ⟨i1, i2, i3, ⟨b, i4⟩, i5⟩
       · exact Or.inl (h.trans (g2 x hx1 hx2))
       · exact Or.inr ⟨i1, i2, i3, live4 x b i4, fun h => i5 ((g2 x hx1 hx2).trans h)⟩
   have efr := ld_raw (ev8 (a := 16) (z 9 _ (by omega) (by omega) (by omega) l9) oB5 (by omega)) (oB5.sub8 hB.free) hB.free.2.2
+  have skip : ∀ {l s5}, m5 extBlockId = some (extMk l s5) → l.length < 4294967296 → ∃ k, s5 = sc.drop k := fun g1 g2 => by
+    obtain ⟨j, hj⟩ := hsk
+    obtain ⟨k, e⟩ := h5.1.at M4x (by simpa using hol) g1 g2
+    exact ⟨j + k, by rw [e, hj, List.drop_drop]⟩
   by_cases hf : P.free = 0
   · -- no `free_file`: the file stays open
-    obtain ⟨l, s5, i1, i2, _⟩ := h5 _ _ M4x (by simpa using hol)
+    obtain ⟨l, s5, i1, i2, _⟩ := h5.2 _ _ M4x (by simpa using hol)
     refine ⟨_, _, ExS.seq ((te_ptrRaw efr).ite (st := .ext _ _ _) (fun h => absurd hf h) fun _ => ExS.skip) (ExS.ret (EvE.var z12)), rc, rfl, fin h2 (fun _ _ _ => rfl) ?_⟩
-    exact World.ExtTo.mk (l := l ++ [id]) (s' := s5) hext hos (by simpa using i1) (by simpa using i2) fun h => absurd hf h
-  · obtain ⟨l, s5, i1, i2, i3⟩ := h5 _ _ M4x (by simpa using hol)
+    exact World.ExtTo.mk (l := l ++ [id]) (s' := s5) hext hos (by simpa using i1) (by simpa using i2) (fun h => absurd hf h) (skip i1 i2)
+  · have skip5 := @skip
+    obtain ⟨l, s5, i1, i2, i3⟩ := h5.2 _ _ M4x (by simpa using hol)
     obtain rfl := i3 hf
     rw [List.nil_append] at i1 i2
     obtain ⟨hb, ho, hfp⟩ := ptrUnpack_ne hf
@@ -371,14 +384,113 @@ theorem file_core_ok {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {o
       (evLoadFld (fl (k := 8) z4 R5 (by omega)) M5l f1) EvArgs.nil))) rfl hx
     refine ⟨_, _, ExS.seq (ExS.ite (bc := true) efr rfl x) (ExS.ret (EvE.var z12)), rc, rfl, fin ?_ (fun y h1 h2 => by simp [Mem.upd, Mem.erase, h1, h2]) ?_⟩
     · exact psr_allocInv_upd (vfree_AllocInv_erase h2 hidm) (by simp [Mem.erase, idext, i1]) (by decide)
-    · exact World.ExtTo.mk (l := []) (s' := s5) hext hos (by simp [Mem.upd]) hos fun _ => rfl
+    · exact World.ExtTo.mk (l := []) (s' := s5) hext hos (by simp [Mem.upd]) hos (fun _ => rfl) (skip5 i1 i2)
+
+theorem OptB.noBorrow {bs bs' : Bytes} {P : POpts} (h : OptB bs P) (hl : bs'.length = 232) (h0 : Fld32 bs' 208 0)
+    (k : ∀ a l, a + l ≤ 208 ∨ 212 ≤ a → (bs'.drop a).take l = (bs.drop a).take l) : OptB bs' { P with borrow := 0 } := by
+  have f8 : ∀ {a v}, Fld bs a v → a + 8 ≤ 208 ∨ 212 ≤ a → Fld bs' a v := fun h hd => ⟨by have := h.1; have := ‹OptB bs P›.len; omega, by rw [k _ _ hd]; exact h.2.1, h.2.2⟩
+  have f4 : ∀ {a v}, Fld32 bs a v → a + 4 ≤ 208 ∨ 212 ≤ a → Fld32 bs' a v := fun h hd => ⟨by have := h.1; have := ‹OptB bs P›.len; omega, by rw [k _ _ hd]; exact h.2.1, h.2.2⟩
+  exact {
+    len := hl
+    req := f4 h.req (by omega)
+    strict := f4 h.strict (by omega)
+    budget := f8 h.budget (by omega)
+    maxSingle := f8 h.maxSingle (by omega)
+    blockSize := f4 h.blockSize (by omega)
+    read := f8 h.read (by omega)
+    free := f8 h.free (by omega)
+    stream := f8 h.stream (by omega)
+    maxSize := h.maxSize.imp fun _ h => f8 h (by omega)
+    noOrig := f4 h.noOrig (by omega)
+    skip := h.skip.imp fun _ h => f4 h (by omega)
+    borrow := h0
+    f32 := f4 h.f32 (by omega)
+    indices := f4 h.indices (by omega)
+    ranges := f4 h.ranges (by omega) }
+
+/-- `options->borrow_input_buffers = 0` -/
+theorem opts_store {ob oo : Nat} {bs : Bytes} {P : POpts} (oB : At m ob oo bs) (hB : OptB bs P) (h9 : lc 9 = some (.ptr ob oo)) :
+    ∃ m1 bs', ExS Gen.prog ⟨lc, m, false⟩ (.store (.int IntTy.i32) (.field (.var 9) 208) (.const (.int IntTy.i32 0))) .normal ⟨lc, m1, false⟩ ∧
+      Wr ob (oo + 208) 4 m m1 ∧ At m1 ob oo bs' ∧ OptB bs' { P with borrow := 0 } := by
+  have hl := hB.len
+  obtain ⟨blk, g1, g2, g3⟩ := oB
+  obtain ⟨m1, x, w, a⟩ := raw_i32 (lc := lc) (d := oo + 208) (v := 0) ⟨blk, g1, by omega⟩ (raw_field (a := 208) (EvE.var h9) ⟨blk, g1, by omega⟩) (EvE.const (.int IntTy.i32 0))
+  obtain ⟨_, b, b1, e1, e2, l, hk⟩ := id w
+  rw [g1] at e1; cases e1
+  have hl' : ((b1.drop oo).take 232).length = 232 := by rw [List.length_take, List.length_drop]; omega
+  have A' : At m1 ob oo ((b1.drop oo).take 232) := ⟨b1, e2, by omega, by rw [hl']⟩
+  refine ⟨m1, _, x, w, A', hB.noBorrow hl' (A'.of4 a (by omega) (by decide)) fun a l hd => ?_⟩
+  rw [← g3, hl]
+  simp only [List.drop_take, List.take_take, List.drop_drop]
+  exact take_drop_congr fun i h1 h2 => hk i (by omega)
+
+/-- **T6 (file).** For any behaviour of `read_file` and `free_file` that keeps
+    their contract, the parse ends without undefined behaviour and keeps its
+    own side: `free_file` gets each file that was opened exactly once, last
+    opened first, with the pointer and size that `read_file` gave. `TG3_OK`
+    means that the model comes from the bytes that `read_file` delivered, and
+    it stays valid after they are released. This includes the data of the
+    buffers: whatever the caller asked for, the core clears
+    `borrow_input_buffers` in its copy of the options first. -/
+theorem file_core_ok {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes}
+    (E : EnvF m cb db wb fb lb q qo (.ptr ob oo) P nv n os sc) (herr : errArg ev = true)
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, .ptr ob oo]) :
+    ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
+      CorePost P [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedFile m' q qo sc P) := by
+  obtain ⟨hI, hlit, hRc, hRd, hRw, hfb, hRl, hRq, ⟨ob', oo', bs, e, hob, oB, hB, hobW⟩, hbud, hext, hos, hname, hn32, hstr, hnd, hown⟩ := E
+  cases e
+  obtain ⟨o1, o2, o3⟩ := hown _ _ rfl
+  obtain ⟨m1, bs', x1, w1, oB1, hB1⟩ := opts_store
+    (lc := frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, .ptr ob oo]) oB hB rfl
+  have hw := hobW
+  simp only [fileW, List.mem_cons, List.not_mem_nil, or_false, not_or] at hw
+  obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8⟩ := hw
+  have X1 : m1 extBlockId = m extBlockId := w1.other _ (Ne.symm c8)
+  have E1 : EnvF m1 cb db wb fb lb q qo (.ptr ob oo) { P with borrow := 0 } nv n os sc := {
+    inv := w1.inv c7 hI
+    lit := (w1.other _ (Ne.symm o1)).trans hlit
+    ctx := w1.has hRc
+    doc := w1.has hRd
+    work := w1.has hRw
+    frame := by obtain ⟨b, h, h'⟩ := hfb; exact ⟨b, (w1.other _ (Ne.symm c4)).trans h, h'⟩
+    file := w1.has hRl
+    model := w1.has hRq
+    opts := ⟨ob, oo, bs', rfl, hob, oB1, hB1, hobW⟩
+    budget := hbud
+    ext := X1.trans hext
+    open32 := hos
+    name := by
+      obtain ⟨b, o, blk, path, rfl, h1, h2, h3, h4⟩ := hname
+      exact ⟨b, o, blk, path, rfl, h1, h2, (w1.other _ (o2 _ _ rfl)).trans h3, h4⟩
+    name32 := hn32
+    stream := hstr.imp id fun ⟨b, o, h, h1, h2⟩ => by
+      rcases h2 with h2 | ⟨b', o', blk, e, g1, g2, g3, g4⟩
+      · cases h2
+      · cases e; exact ⟨b, o, h, h1, Or.inr ⟨b, o, blk, rfl, g1, g2, (w1.other _ (o3 _ _ h g2)).trans g3, g4⟩⟩
+    nodup := hnd
+    own := hown }
+  have hq7 : q ∉ [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] := by
+    simp only [fileW, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd ⊢
+    obtain ⟨_, ⟨_, _, _, _, b6, _⟩, ⟨_, _, _, d6, _⟩, ⟨_, _, e6, _⟩, ⟨_, f6, _⟩, ⟨g6, _⟩, ⟨h7, h8⟩, _⟩ := hnd
+    exact ⟨Ne.symm b6, Ne.symm d6, Ne.symm e6, Ne.symm f6, Ne.symm g6, Ne.symm c6, h7, h8⟩
+  obtain ⟨o, s', x, r, rfl, h1, h2, h3, h4, h5⟩ := file_rest_ok E1 herr rfl
+  refine ⟨r, s'.mem, ExS.call_dst (fn := Gen.tg3__parse_file_core) ha rfl rfl
+    (ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var (i := 5) (v := .ptr q qo) rfl)) (truthy_boolVal false) ExS.skip) (ExS.seq x1 x)), h1, h2,
+    Fr.trans (Fr.of (fun x b hx hS => (w1.other x fun e => hS (by simp [e])).trans hx) hRq hq7) (h3.mono (by simp)),
+    fun h => (h4 h).of w1.live, (World.ExtTo.same X1).trans h5⟩
+
+/-- After `TG3_OK` every buffer of the model is `data.count` bytes at
+    `data.data`, or empty, and as part of `Kept` this survives the release of
+    the file. -/
+theorem ParsedFile.data {sc : Bytes} {P : POpts} (h : ParsedFile m q qo sc P) :
+    ∃ mo, World.ModelC q qo mo m ∧ ∀ b ∈ mo.buffers, ∃ bs, b.data = .bytes bs ∧ b.dataCount = bs.length.toUInt64 := h.2.data rfl
 
 /-- **`tg3_parse_file`** with real error reporting. -/
-theorem file_core_reported {cb db wb fb lb n i : Nat} {opv ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes} (ω : Nat → Fmt) {G : EMem} {T : ErrStack.ES}
-    (H : ErrLink.EOk G T) (E : EnvF m cb db wb fb lb q qo opv P nv n os sc) (herr : errArg ev = true)
-    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, opv]) :
+theorem file_core_reported {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes} (ω : Nat → Fmt) {G : EMem} {T : ErrStack.ES}
+    (H : ErrLink.EOk G T) (E : EnvF m cb db wb fb lb q qo (.ptr ob oo) P nv n os sc) (herr : errArg ev = true)
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, .ptr ob oo]) :
     ∃ r m' G' T', ErrLink.Runs Gen.prog ω ⟨lc, m, false⟩ G T (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ G' T' ∧
-      CorePost P [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo (scriptData sc) P) := by
+      CorePost P [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedFile m' q qo sc P) := by
   obtain ⟨r, m', hx, h⟩ := file_core_ok (i := i) E herr ha
   obtain ⟨G', T', R⟩ := hx.reported ω H
   exact ⟨r, m', G', T', R, h⟩
@@ -407,7 +519,11 @@ theorem callerMemF_env {ob name tab sc : Bytes} {rm : Nat} {P : POpts} (hr : rm 
   refine ⟨⟨5000, rm, ?_, by omega, fun k h1 h2 => ?_⟩, by simp [callerMemF, allocMetaBlockId], ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩,
     ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨6, 0, ob, rfl, by omega, ⟨ob, rfl, by simp, by simp⟩, ho, by simp [fileW, allocMetaBlockId, extBlockId]⟩, hb,
     by simp [callerMemF, allocMetaBlockId, extBlockId], by simp, ⟨7, 0, _, name, rfl, by simp [fileW, allocMetaBlockId, extBlockId], by omega, rfl, rfl, by simp, by simp [List.take_of_length_le]⟩, hn, ?_,
-    by simp [fileW, allocMetaBlockId, extBlockId]⟩
+    by simp [fileW, allocMetaBlockId, extBlockId], fun b o h => ?_⟩
+  rotate_right
+  · cases h
+    refine ⟨by decide, fun b o h => by cases h; decide, fun b o h ho => ?_⟩
+    rcases hs with h' | h' <;> rw [h'] at h <;> simp only [ptrPack] at h <;> omega
   · simp [readAllocMeta, callerMemF, allocMetaBlockId, List.take_append, List.drop_append, List.take_of_length_le, List.drop_of_length_le, decodeLE_encodeLE, Nat.mod_eq_of_lt hr]
   · unfold callerMemF extBlockId
     repeat rw [if_neg (by omega)]

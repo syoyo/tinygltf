@@ -19,6 +19,26 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-24** -- contents and lifetime of buffer data.
+  * `Buffer.data` in the specification is now either the bytes of the buffer
+    (`.bytes`) or, for a BIN chunk with `borrow_input_buffers`, the address of
+    the chunk in the caller's input (`.borrowed`). `fromJson` takes the BIN chunk
+    and the external files as bytes instead of sizes.
+  * T5 and T6 prove it for all three sources: BIN chunk, data URI
+    (`DataUri.decode`) and external file. `TG3_OK` means that `data.data` points
+    at `data.count` bytes with the contents that the specification says, in
+    memory that the model owns. As part of `Kept` this stays true
+    after the input, the options and the files are gone.
+  * `ParsedAuto.data`, `ParsedFile.data`: without borrowing every buffer is of
+    the `.bytes` kind. `tg3_parse_file` never borrows (`ParsedFile`): its core now
+    clears the option itself, which moved from the unverified wrapper into
+    `tg3__parse_file_core`. Without that line the theorem would not hold,
+    which is the use after free fixed in the entry below.
+  * The contents of an external buffer are those of a file that the
+    callbacks' script delivers (`Served`, `scriptData`).
+  * `cdiff.py` compares the bytes of every buffer, and the offset of borrowed
+    ones, and has cases for BIN chunks with and without borrowing. Eight bugs
+    planted in the C buffer code were all caught.
 - **2026-12-23** -- `tg3_parse_file` and the file and stream callbacks.
   * New statement `Stmt.ext` for a call of `fs.read_file`, `fs.free_file` or a
     stream callback. `extStep` (`Semantics.lean`) is the contract: a call that
@@ -34,8 +54,8 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     (`T6File`) cover `tg3__parse_file_core`: `TG3_OK` means that the model is
     the one of the bytes that `read_file` delivered.
   * `Kept`: the parsed model stays valid whatever becomes of the caller's other
-    blocks (input, options, scratch objects, files). Buffer data is not part of
-    this, see "What is trusted".
+    blocks (input, options, scratch objects, files). (Buffer data followed
+    later, see the entry above.)
   * Five defects in `tiny_gltf_v3.c` found on the way, all fixed, with
     regression tests in `check_external_files` (`tests/tester_v3_c.c`):
     a stack buffer overflow in `tg3_parse_file` for a directory of 4096 bytes or
@@ -1288,7 +1308,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T3 | base64, data-URI, `tg3_component_size`, `tg3_num_components`, `tg3_accessor_byte_stride`, the arena (`tg3__arena_init/new_block/alloc/strdup/destroy`) | `GlTF/B64.lean`, `GlTF/Arena.lean`, `GlTF/DataUri.lean`; **`component_size_correct`**, **`num_components_correct`**, **`b64_decoded_len_correct`**, **`b64_decode_char_correct`**, **`accessor_byte_stride_correct`**, **`b64_decode_into_correct`**, **`b64_trim_len_correct`**, **`is_data_uri_ptr/null_correct`**, **`parse_data_uri_ptr/null_correct`**, **`decode_trimPad`** / **`decode_fits`**; arena: **`arena_init_call`**, **`new_block_call`**, **`arena_alloc_call`**, **`strdup_body`**, **`destroy_body`** with the invariant `ArenaAt` and `ArenaKeep` for T5; glue over the arena: **`b64_decode_arena`**, **`decode_data_uri_arena`**. `tg3__arena_create` is verified in T6 (`arena_create_raw`) | **done** |
 | T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | **done**: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. `tg3json__parse_impl` and the public wrappers are verified in the same sense (`parse_impl_call`, `parse_n_opts_correct`, `parse_n_correct`, `parse_correct`). Valid input is accepted unless the depth limit or a resource limit is reached (`DocPost.accept`) |
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | with file and stream callbacks (see below), without `store_original_json`: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
-| T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`, `tg3_parse_file` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`file_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5 |
+| T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`, `tg3_parse_file` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, buffer contents included, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`file_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5 |
 | -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`), linked to the parser proofs (`ErrLink`, `ErrParse`); `vsnprintf` is outside |
 | T7 | serializer | `parse (write m) ≈ m` | optional |
 
@@ -1365,15 +1385,16 @@ the trusted base is:
   theorems do not say:
   - that a stream callback can follow the pointers inside an element (only the
     element itself is proved readable);
-  - where the data pointer of a buffer points, or which bytes are there. The
-    size is specified, the contents are not, and neither is the lifetime, so
-    a borrowed buffer is outside the theorems;
-  - which external file belongs to which path.
+  - that a borrowed buffer stays readable. The address of its data is
+    specified (the BIN chunk in the input); keeping the input alive is up to the
+    caller, as `borrow_input_buffers` documents;
+  - which external file belongs to which path or buffer, only that the data of
+    each external buffer is a file that `read_file` delivered in this parse.
   The stdio functions behind `TINYGLTF3_ENABLE_FS` are outside the proof;
 * **the public wrappers**: `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto` and
   `tg3_parse_file` declare the scratch objects on the stack, select the
-  allocator (`tg3_parse_file` also copies the options, fills in the stdio
-  callbacks and turns `borrow_input_buffers` off) and call the verified
+  allocator (`tg3_parse_file` also copies the options, which its core writes
+  to, and fills in the stdio callbacks) and call the verified
   `tg3__parse_*_core`;
 * **the JSON lexer's allocator wrappers**: `tg3json__mem_alloc(size)` /
   `tg3json__mem_free(ptr, size)` in `tinygltf_json_c.h` are translated as
