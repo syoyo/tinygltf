@@ -1263,6 +1263,7 @@ static int check_nonfinite_write_rejected(void) {
   uint64_t out_size = 0;
   tg3_error_code err;
   double nan_value;
+  tg3_material *materials = NULL;
   uint64_t nan_bits = 0x7ff8000000000000ULL;
 
   memcpy(&nan_value, &nan_bits, sizeof(nan_value));
@@ -1276,7 +1277,8 @@ static int check_nonfinite_write_rejected(void) {
     return 0;
   }
   /* the arena-owned array is ours; the pointer is const-qualified for consumers */
-  ((tg3_material *)model.materials)[0].alpha_cutoff = nan_value;
+  memcpy(&materials, &model.materials, sizeof(materials));
+  materials[0].alpha_cutoff = nan_value;
   tg3_write_options_init(&wopts);
   err = tg3_write_to_memory(&model, &errors, &out, &out_size, &wopts);
   if (err != TG3_ERR_SERIALIZE_FAILED || out != NULL) {

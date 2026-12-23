@@ -161,7 +161,7 @@ theorem indices_ok_call (loc : Locals) (m : Mem) (rr : Bool)
       (asbase' := hL.spec.sbase) (asblk' := hL.spec.sblk)
       (hpAnim := hL.spec.hanptr) (bAnim := hL.spec.hanbase) (hAnim := hL.hAnimIdx)
       -- Remaining indices layout fields are reconstructed below where not
-      -- present in ModelLayout; see sorry-free helper `remaining`.
+      -- present in ModelLayout.
       (scbase := hL.scbase) (scblk := hL.scblk)
       (snbase := hL.snbase) (snblk := hL.snblk) (sebase := hL.sebase) (seblk := hL.seblk)
       (hpScene := hL.hpScene) (bScene := hL.bScene) (hScene := hL.hScene)

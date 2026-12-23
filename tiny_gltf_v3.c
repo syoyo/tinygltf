@@ -3151,9 +3151,9 @@ static tg3_error_code tg3__validate_model(tg3__parse_ctx *ctx, const tg3_model *
     /* Verified end to end (formal GlTF/C/Proofs/T2ValidateModel.lean): the
      * reporting passes only push diagnostics, and the returned code is
      * Validate.validate. */
-    tg3_error_code verdict = (tg3_error_code)tg3__validate_code(m,
+    tg3_error_code verdict = (tg3_error_code)(tg3__validate_code(m,
         ctx->opts.validate_indices ? 1 : 0, ctx->opts.validate_ranges ? 1 : 0,
-        ctx->opts.strictness == TG3_STRICT ? 1 : 0);
+        ctx->opts.strictness == TG3_STRICT ? 1 : 0));
     if (ctx->opts.validate_indices) (void)tg3__validate_indices(ctx, m);
     if (ctx->opts.validate_ranges) (void)tg3__validate_resources(ctx, m);
     tg3__validate_spec(ctx, m);
@@ -4709,9 +4709,13 @@ static int tg3__json_tree_has_nonfinite(const tg3json_value *v) {
                 if (tg3__json_tree_has_nonfinite(v->u.object.items[i].value)) return 1;
             }
             return 0;
-        default:
+        case TG3JSON_NULL:
+        case TG3JSON_BOOL:
+        case TG3JSON_INT:
+        case TG3JSON_STRING:
             return 0;
     }
+    return 0;
 }
 
 TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_error_stack *errors,
@@ -4763,7 +4767,7 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
         }
         if (!tg3__glb_layout((uint64_t)json_len, bin_len, options->write_glb_64bit ? 1 : 0,
                              &f, &total) ||
-            total > (uint64_t)SIZE_MAX) {
+            (uint64_t)(size_t)total != total) {
             TINYGLTF3_FREE(json_str);
             tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_WRITE_FAILED,
                             options->write_glb_64bit
