@@ -2123,6 +2123,114 @@ static int check_glb_v2_chunk_exact_fit(void) {
   return 1;
 }
 
+/* Parses `json`, writes it compactly and compares the text with `want`. */
+static int check_rewrite(const char *json, const char *want) {
+  tg3_model model;
+  tg3_error_stack errors;
+  tg3_parse_options po;
+  tg3_write_options wo;
+  uint8_t *out = NULL;
+  uint64_t size = 0;
+  tg3_error_code err;
+  int ok;
+  tg3_error_stack_init(&errors);
+  tg3_parse_options_init(&po);
+  po.validate_indices = 0;
+  tg3_write_options_init(&wo);
+  wo.pretty_print = 0;
+  err = tg3_parse(&model, &errors, (const uint8_t *)json, (uint64_t)strlen(json), "", 0, &po);
+  if (err == TG3_OK) err = tg3_write_to_memory(&model, &errors, &out, &size, &wo);
+  ok = err == TG3_OK && size == (uint64_t)strlen(want) && memcmp(out, want, (size_t)size) == 0;
+  if (!ok) {
+    fprintf(stderr, "rewrite mismatch (err=%d)\n  want %s\n  got  %.*s\n", (int)err, want,
+            (int)size, out ? (const char *)out : "");
+  }
+  tg3_write_free(out, &wo);
+  tg3_model_free(&model);
+  tg3_error_stack_free(&errors);
+  return ok;
+}
+
+/* Members the writer must not drop. */
+static int check_writer_keeps_members(void) {
+#define DOC(rest) "{\"asset\":{\"version\":\"2.0\"}," rest "}"
+#define SAME(rest) check_rewrite(DOC(rest), DOC(rest))
+  tg3_model m;
+  tg3_scene scene;
+  tg3_material mat;
+  tg3_audio_source src;
+  tg3_audio_emitter emitter;
+  tg3_write_options wo;
+  uint8_t *out = NULL;
+  uint64_t size = 0;
+  int32_t ids[1] = {0};
+  int ok = 1;
+  static const char want[] =
+      DOC("\"materials\":[{\"extensions\":{\"MSFT_lod\":{\"ids\":[0]}}}],"
+          "\"scenes\":[{\"extensions\":{\"KHR_audio\":{\"emitters\":[0]}}}],"
+          "\"extensions\":{\"KHR_audio\":{\"sources\":[{\"bufferView\":0}],"
+          "\"emitters\":[{\"gain\":0.5,\"source\":0}]}}");
+  /* pbrMetallicRoughness with nothing but extras (was dropped and leaked) */
+  ok &= SAME("\"materials\":[{\"pbrMetallicRoughness\":{\"extras\":{\"a\":\"some text\"}}}]");
+  /* a value close to its default is not the default */
+  ok &= SAME("\"materials\":[{\"alphaCutoff\":0.5000000000000001}]");
+  /* unknown members next to the ones the node structs hold */
+  ok &= SAME("\"nodes\":[{\"extensions\":{\"KHR_lights_punctual\":{\"light\":0,\"extras\":7}}}]");
+  ok &= SAME("\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"point\",\"x\":1}],\"y\":2}}");
+
+  /* sections of a model that was built, not parsed */
+  memset(&m, 0, sizeof(m));
+  memset(&scene, 0, sizeof(scene));
+  memset(&mat, 0, sizeof(mat));
+  memset(&src, 0, sizeof(src));
+  memset(&emitter, 0, sizeof(emitter));
+  m.default_scene = -1;
+  m.asset.version.data = "2.0";
+  m.asset.version.len = 3;
+  scene.audio_emitters = ids;
+  scene.audio_emitters_count = 1;
+  m.scenes = &scene;
+  m.scenes_count = 1;
+  mat.lods = ids;
+  mat.lods_count = 1;
+  mat.alpha_cutoff = 0.5;
+  mat.pbr_metallic_roughness.metallic_factor = 1.0;
+  mat.pbr_metallic_roughness.roughness_factor = 1.0;
+  mat.pbr_metallic_roughness.base_color_factor[0] = 1.0;
+  mat.pbr_metallic_roughness.base_color_factor[1] = 1.0;
+  mat.pbr_metallic_roughness.base_color_factor[2] = 1.0;
+  mat.pbr_metallic_roughness.base_color_factor[3] = 1.0;
+  mat.pbr_metallic_roughness.base_color_texture.index = -1;
+  mat.pbr_metallic_roughness.metallic_roughness_texture.index = -1;
+  mat.normal_texture.index = -1;
+  mat.occlusion_texture.index = -1;
+  mat.emissive_texture.index = -1;
+  m.materials = &mat;
+  m.materials_count = 1;
+  m.audio_sources = &src;
+  m.audio_sources_count = 1;
+  emitter.gain = 0.5;
+  emitter.positional.cone_inner_angle = 6.283185307179586;
+  emitter.positional.cone_outer_angle = 6.283185307179586;
+  emitter.positional.max_distance = 100.0;
+  emitter.positional.ref_distance = 1.0;
+  emitter.positional.rolloff_factor = 1.0;
+  m.audio_emitters = &emitter;
+  m.audio_emitters_count = 1;
+  tg3_write_options_init(&wo);
+  wo.pretty_print = 0;
+  if (tg3_write_to_memory(&m, NULL, &out, &size, &wo) != TG3_OK ||
+      size != sizeof(want) - 1u || memcmp(out, want, sizeof(want) - 1u) != 0) {
+    fprintf(stderr, "built model mismatch\n  want %s\n  got  %.*s\n", want, (int)size,
+            out ? (const char *)out : "");
+    ok = 0;
+  }
+  tg3_write_free(out, &wo);
+#undef SAME
+#undef DOC
+  return ok;
+}
+
 static int check_glb64_write_roundtrip(void) {
   static const uint8_t json[] =
       "{\"asset\":{\"version\":\"2.1\"},"
@@ -2544,6 +2652,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (!check_glb_v2_chunk_exact_fit()) {
+    return 1;
+  }
+  if (!check_writer_keeps_members()) {
     return 1;
   }
   if (!check_glb64_write_roundtrip()) {
