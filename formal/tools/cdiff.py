@@ -749,6 +749,70 @@ def cb_cases(rng, n):
     return out
 
 
+def writer_cases(rng, n):
+    """`wr` lines: the writer, on models read from (mutated) documents. The
+    Lean side also gets the file that C wrote, for the digits of doubles."""
+    out = []
+
+    def number():
+        r = rng.random()
+        if r < 0.2:
+            return rng.choice([0, -0.0, 1.0, 0.5, 1e15, 1e16, 1e17, 1e21, 1e22, 1e23, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308,
+                               9007199254740993, 0.1, 0.3, 2 / 3, 1 - 2**-53, 1 + 2**-52, 1e-5, 1e-4, 123456789012345680.0, 2**63, 2**53 + 0.0])
+        if r < 0.5:
+            x = struct.unpack("<d", rng.randbytes(8))[0]
+            return x if x == x and abs(x) != float("inf") else 1.5
+        if r < 0.7:
+            return rng.choice([-1, 1]) * rng.getrandbits(rng.randint(1, 63))
+        return round(rng.uniform(-100, 100), rng.randint(0, 6))
+
+    def value(depth):
+        r = rng.random()
+        if depth and r < 0.2:
+            return [value(depth - 1) for _ in range(rng.randrange(4))]
+        if depth and r < 0.45:
+            return {text(): value(depth - 1) for _ in range(rng.randrange(4))}
+        if r < 0.6:
+            return text()
+        return rng.choice([None, True, False]) if r < 0.7 else number()
+
+    def text():
+        return "".join(chr(rng.choice([rng.randrange(1, 32), 34, 92, 47, 127, rng.randrange(32, 127), rng.randrange(97, 123), 233, 0x4E00, 0x1F600]))
+                       for _ in range(rng.randrange(5)))
+
+    def fill(v):
+        """Other values for some numbers and extras."""
+        for k, e in v.items() if isinstance(v, dict) else enumerate(v):
+            if k in ("extras", "X_y"):
+                v[k] = value(3)
+            elif isinstance(e, float) and rng.random() < 0.5:
+                v[k] = number()
+            elif isinstance(e, (dict, list)):
+                fill(e)
+
+    for line in model_cases(rng, n):
+        w = line.split()
+        doc = json.loads(bytes.fromhex(w[-1]))
+        if isinstance(doc, dict) and rng.random() < 0.8:
+            fill(doc)
+        d = json.dumps(doc).encode()
+        if rng.random() < 0.1:  # the same members twice
+            d = d[:-1] + b"," + d[1:] if len(d) > 2 else d
+        if rng.random() < 0.4:
+            d = glb_file(rng, d, rng.choice([None, 0, 1, 4, 5, 100]), rng.random() < 0.3)
+        out.append(f"wr {rng.choice([0, 1, 2, 3, 4, 5, 6, 7]) + rng.choice([0, 0, 8, 24]) + rng.choice([0, 0, 0, 32])} {d.hex()}")
+    # data of every length, embedded and as a BIN chunk
+    for k in range(40):
+        data = rng.randbytes(k)
+        for fl in (0, 4, 8, 12, 24):
+            d = json.dumps({"asset": {"version": "2.0"}, "buffers": [{"byteLength": k}]}).encode()
+            js = d + b" " * (-len(d) % 4)
+            body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", k, 0x004E4942) + data
+            body += bytes(-len(body) % 4)
+            out.append(f"wr {fl} {(b'glTF' + struct.pack('<II', 2, 12 + len(body)) + body).hex()}")
+    return out
+
+
 def run_sharded(cmd, lines):
     """Run the line-in/line-out program `cmd` over `lines` in parallel shards;
     every line is an independent case, and the output order is that of `lines`."""
@@ -778,7 +842,7 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n) + cb_cases(rng, n)
+    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n) + cb_cases(rng, n) + writer_cases(rng, n)
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
@@ -786,7 +850,8 @@ def main():
                                "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
         c_out = run_sharded([exe], lines)
     subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
-    lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lines)
+    lean_in = [f"{l} {c.split()[0] if len(c) > 1 else '.'}" if l.startswith("wr ") else l for l, c in zip(lines, c_out)]
+    lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lean_in)
     bad = 0
     for line, c, l in zip(lines, c_out, lean_out):
         minic, spec = [x.strip() for x in l.split("|")]

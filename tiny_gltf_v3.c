@@ -3968,6 +3968,11 @@ static int tg3__serialize_str(tg3json_value *o, const char *key, tg3_str val) {
     return tg3__json_set_string_n(o, key, val.data, val.len);
 }
 
+/* A string that the parser requires is written even if it is empty. */
+static int tg3__serialize_req_str(tg3json_value *o, const char *key, tg3_str val) {
+    return tg3__json_set_string_n(o, key, val.data ? val.data : "", val.data ? val.len : 0);
+}
+
 static int tg3__serialize_int(tg3json_value *o, const char *key, int32_t val,
                               int32_t default_val, int write_defaults) {
     if (val == default_val && !write_defaults) return 1;
@@ -4555,10 +4560,20 @@ fail:
 }
 
 static int tg3__serialize_skin(const tg3_skin *s, int wd, tg3json_value *out) {
+    tg3json_value joints;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", s->name) ||
-        !tg3__serialize_int_array(out, "joints", s->joints, s->joints_count) ||
+    /* required, so written even if it is empty */
+    if (!tg3__json_from_int_array(s->joints, s->joints ? s->joints_count : 0, &joints)) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    if (!tg3__serialize_str(out, "name", s->name)) {
+        tg3json_value_free(&joints);
+        tg3json_value_free(out);
+        return 0;
+    }
+    if (!tg3__json_set_take(out, "joints", &joints) ||
         !tg3__serialize_extras_ext(out, &s->ext)) {
         tg3json_value_free(out);
         return 0;
@@ -4595,7 +4610,7 @@ static int tg3__serialize_animation(const tg3_animation *a, int wd, tg3json_valu
                 goto fail;
             }
             if (!tg3__json_set_int(&ch, "sampler", a->channels[i].sampler) ||
-                !tg3__serialize_str(&tgt, "path", a->channels[i].target.path) ||
+                !tg3__serialize_req_str(&tgt, "path", a->channels[i].target.path) ||
                 !tg3__serialize_extras_ext(&tgt, &a->channels[i].target.ext) ||
                 !tg3__json_set_take(&ch, "target", &tgt) ||
                 !tg3__serialize_extras_ext(&ch, &a->channels[i].ext) ||
@@ -4643,7 +4658,7 @@ static int tg3__serialize_camera(const tg3_camera *c, int wd, tg3json_value *out
     (void)wd;
     tg3json_value_init_object(out);
     if (!tg3__serialize_str(out, "name", c->name) ||
-        !tg3__serialize_str(out, "type", c->type)) goto fail;
+        !tg3__serialize_req_str(out, "type", c->type)) goto fail;
     if (c->type.data && tg3_str_equals_cstr(c->type, "perspective")) {
         tg3json_value_init_object(&tmp);
         if ((c->perspective.aspect_ratio > 0.0 &&
@@ -4693,7 +4708,7 @@ static int tg3__serialize_light(const tg3_light *l, int wd, tg3json_value *out) 
     tg3json_value spot;
     tg3json_value_init_object(out);
     if (!tg3__serialize_str(out, "name", l->name) ||
-        !tg3__serialize_str(out, "type", l->type) ||
+        !tg3__serialize_req_str(out, "type", l->type) ||
         !tg3__serialize_double(out, "intensity", l->intensity, 1.0, wd) ||
         !tg3__serialize_double(out, "range", l->range, 0.0, wd)) goto fail;
     if ((l->color[0] != 1.0 || l->color[1] != 1.0 || l->color[2] != 1.0 || wd) &&

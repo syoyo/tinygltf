@@ -2178,6 +2178,11 @@ static int check_writer_keeps_members(void) {
   ok &= SAME("\"nodes\":[{\"extensions\":{\"KHR_lights_punctual\":{\"light\":0,\"extras\":7}}}]");
   ok &= SAME("\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"point\",\"x\":1}],\"y\":2}}");
 
+  /* members the parser requires, although they are empty */
+  ok &= SAME("\"skins\":[{\"joints\":[]}],\"cameras\":[{\"type\":\"\"}]");
+  ok &= check_rewrite(DOC("\"animations\":[{\"channels\":[{\"sampler\":0}]}]"),
+                      DOC("\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"path\":\"\"}}]}]"));
+
   /* sections of a model that was built, not parsed */
   memset(&m, 0, sizeof(m));
   memset(&scene, 0, sizeof(scene));

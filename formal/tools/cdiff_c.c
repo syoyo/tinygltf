@@ -553,6 +553,54 @@ static void run_cbf(char kind, unsigned flags, const char *opt, const char *dirh
     tg3_error_stack_free(&es);
 }
 
+/* The writer: parses a file, writes the model, and does both again with the
+ * file it wrote. P: rejected, W: not written, = / ~: same / other file. */
+static void run_writer(unsigned flags, const char *hex) {
+    size_t len = strlen(hex) / 2, i;
+    uint8_t *d = (uint8_t *)malloc(len ? len : 1);
+    uint64_t size = len;
+    uint8_t *first = NULL;
+    uint64_t first_size = 0;
+    tg3_parse_options po;
+    tg3_write_options wo;
+    int gen;
+    for (i = 0; i < len; ++i) d[i] = (uint8_t)(hexval(hex[2 * i]) * 16 + hexval(hex[2 * i + 1]));
+    tg3_parse_options_init(&po);
+    po.validate_indices = 0;
+    po.validate_ranges = 0;
+    tg3_write_options_init(&wo);
+    wo.pretty_print = flags & 1;
+    wo.serialize_defaults = flags >> 1 & 1;
+    wo.embed_buffers = flags >> 2 & 1;
+    wo.write_binary = flags >> 3 & 1;
+    wo.write_glb_64bit = flags >> 4 & 1;
+    for (gen = 0; gen < 2; ++gen) {
+        tg3_model m;
+        uint8_t *out = NULL;
+        uint64_t n = 0;
+        tg3_error_code r = tg3_parse_auto(&m, NULL, gen ? first : d, gen ? first_size : size, "", 0, &po);
+        if (r != TG3_OK) { tg3_model_free(&m); printf(gen ? " P" : "P"); break; }
+        if (!gen && (flags & 32)) {
+            m.ext.extensions = NULL; m.ext.extensions_count = 0;
+#define STRIP(arr) for (i = 0; i < m.arr##_count; ++i) { tg3_extras_ext *e = (tg3_extras_ext *)&m.arr[i].ext; e->extensions = NULL; e->extensions_count = 0; }
+            STRIP(nodes) STRIP(materials) STRIP(scenes)
+        }
+        r = tg3_write_to_memory(&m, NULL, &out, &n, &wo);
+        tg3_model_free(&m);
+        if (r != TG3_OK) { printf(gen ? " W" : "W"); break; }
+        if (gen) {
+            printf(n == first_size && memcmp(out, first, (size_t)n) == 0 ? " =" : " ~");
+            tg3_write_free(out, &wo);
+        } else {
+            for (i = 0; i < n; ++i) printf("%02x", out[i]);
+            first = out; first_size = n;
+        }
+    }
+    puts("");
+    tg3_write_free(first, &wo);
+    free(d);
+}
+
 int main(void) {
     static char line[1 << 20];
     while (fgets(line, sizeof(line), stdin)) {
@@ -688,6 +736,8 @@ int main(void) {
             r = tg3json__parse_int64_span(d, d + len, &v);
             if (r) printf("1 %lld\n", (long long)v);
             else printf(v == 0 ? "0\n" : "0 WROTE\n");
+        } else if (strncmp(line, "wr ", 3) == 0) {
+            run_writer((unsigned)strtoul(line + 3, NULL, 10), strchr(line + 3, ' ') + 1);
         } else if (strncmp(line, "doc ", 4) == 0) {
             /* doc F32 HEX ("." = empty): complete document parse with
              * depth_limit=100000 and parse_float32=F32, then canonical tree. */
