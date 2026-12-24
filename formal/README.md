@@ -435,6 +435,43 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     `tests/tester_v3_json_c.c`. All new theorems depend only on
     `propext`, `Classical.choice`, and `Quot.sound`.
 
+- **2026-12-20** -- T4 rounding-error bound:
+  * `min_le_half_den`, `rat_div_le_of_mul_le` and
+    `roundQuotRem_error_le_half`:
+    ```lean
+    absRat ((Q + r/den) - roundQuotRem Q r den) ≤ 1/2
+    ```
+  * expresses the nearest-even decision in units of the grid step: the chosen
+    mantissa is at most half a step from the exact value, the key bound for
+    cross-binade domination.
+- **2026-12-20** -- T4 `twoPow` monotonicity:
+  * `twoPow_ge_one` and `twoPow_mono` (`a ≤ b → 2^a ≤ 2^b`), the order
+    facts cross-binade domination needs for non-negative exponents.
+- **2026-12-20** -- T4 overflow-aware rounding specification:
+  * `Binary64.maxFinite` (`DBL_MAX`), `maxFinite_finite` and
+    `maxFinite_toRat = (2^53-1) * 2^971`;
+  * `roundThreshold = maxFinite + 2^970` (halfway to the next magnitude) and
+    `maxFinite_lt_threshold`;
+  * `RoundsTo q o`: `some x` means nearest-even and `|q|` below the threshold,
+    `none` means overflow (`threshold ≤ |q|`), with
+    `roundsTo_some_below`, `roundsTo_none_iff` and
+    `not_roundsTo_some_of_none`.
+- **2026-12-20** -- T4 nearest mantissa on the subnormal grid:
+  * `subnormal_grid_nearest`: for the fixed exponent `2^-1074`, the mantissa
+    `roundQuotRem Q r den` minimizes the Rat distance to `(Q + r/den)*2^-1074`
+    over all grid points;
+  * `subnormal_toRat_nearest`: the same for actual subnormal `Binary64`
+    values (`m < 2^52`, `Q+1 < 2^52`), using `subnormal_toRat`.
+- **2026-12-20** -- T4 nearest mantissa in a normal binade:
+  * `pow2_pos`, `rat_natCast_le` (Nat casts are monotone), `absDiff_add_left`;
+  * `normal_toRat`: for `E ≥ 1`, `⟨false,E,mant⟩.toRat` is
+    `(2^52+mant) * pow2 (E-1075)`;
+  * `normal_grid_nearest`: using `dist_transport` and
+    `roundQuotRem_global_min`, the mantissa `roundQuotRem Q r den` minimizes
+    the Rat distance to the exact value `(2^52+Q + r/den) * 2^(E-1075)` over
+    all mantissas of the binade.
+  * Remaining for full `IsRNE`: domination of values in other binades and
+    overflow to non-finite.
 - **2026-12-20** -- T4 string lexer verified: `tg3json__parse_string_raw`:
   * new `GlTF/C/Proofs/T4String.lean` proves `parse_string_raw_call`. For any
     input span `[cur, end)` and two output slots, the call is UB-free and
