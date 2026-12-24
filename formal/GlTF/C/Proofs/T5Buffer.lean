@@ -488,9 +488,9 @@ theorem pay_store {P : Pay → Prop} {j : Nat} {pE nE : Expr} {p : Val} {x : Pay
   exact Goal.seq y1 (Goal.seq y2 ⟨_, _, ExS.ret (EvE.const _), true, A', c', x, rfl, TT,
     ((OO.holds TT a2 (by omega) (by simp)).and ((OO.holds TT a1' (by omega) (by simp)).and g)).imp fun _ h => ⟨h.1, h.2.2.data h.2.1⟩, fun he => ⟨rfl, hs he⟩⟩)
 
-/-- `opts.base_dir` with its length: null or a readable string. -/
-def BaseOk (w : World) : Prop := ∃ bv bl, Fld w.c0 248 (ptrPack bv) ∧ Fld32 w.c0 256 bl ∧ (bv = .null ∨
-    ∃ b o blk, bv = .ptr b o ∧ w.J b ∧ b < 4294967295 ∧ o < 4294967296 ∧ w.mj b = some blk ∧ o + bl ≤ blk.length)
+/-- `opts.base_dir` with its length: null or a readable string, the directory `dir`. -/
+def BaseOk (w : World) : Prop := ∃ bv bl, Fld w.c0 248 (ptrPack bv) ∧ Fld32 w.c0 256 bl ∧ (bv = .null ∧ w.dir = [] ∨
+    ∃ b o blk, bv = .ptr b o ∧ w.J b ∧ b < 4294967295 ∧ o < 4294967296 ∧ w.mj b = some blk ∧ o + bl ≤ blk.length ∧ w.dir = (blk.drop o).take bl)
 
 /-- The options and the container as seen by the buffer parser. -/
 structure BinOk (w : World) (bin : Bin) : Prop where

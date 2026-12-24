@@ -520,7 +520,7 @@ def modelSpec (bin : String) (req : Nat) (bs : List UInt8) : String :=
   match Json.parseDocument false bs with
   | none => "NODOC"
   | some doc =>
-    match FromJson.fromJson (if bin == "-" then none else some (bin.toNat?.map fun n => { bytes := testBin n })) (fun _ => none) (req % 2 = 1) doc with
+    match FromJson.fromJson (if bin == "-" then none else some (bin.toNat?.map fun n => { bytes := testBin n })) (fun _ _ => none) (req % 2 = 1) doc with
     | none => "E"
     | some mo => "0 " ++ showModel mo
 
@@ -614,11 +614,8 @@ def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (cb : 
   | .ub => "UB"
   | _ => "ERR"
 
-/-- The file that a script delivers to `read_file` (`scriptData` in the proofs). -/
-def delivered (s : List UInt8) : List UInt8 := (s.drop 5).take (decodeLE ((s.drop 1).take 4))
-
 /-- What the T6 theorems say about `TG3_OK`: `0` and the model, or `E`. -/
-def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (files : FromJson.Files := fun _ => none) : String :=
+def entrySpec (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (files : FromJson.Files := fun _ _ => none) : String :=
   let o := (opt.getD [1, 0, 1, 1, 0, 0]).toArray
   let vo : Validate.Options := ⟨o[2]! != 0, o[3]! != 0, if o[1]! == 1 then .strict else .permissive⟩
   let text := fun (bin : FromJson.Bin) (src : List UInt8) =>
@@ -1003,11 +1000,15 @@ def runLine (line : String) : String :=
     let bad := match res with
       | some (0, m) =>
         let mo := readModel m 5
-        let files : FromJson.Files := fun i => if flags.toNat! % 2 = 1 then match (mo.buffers[i]?).map GlTF.Buffer.data with
-          | some (.bytes d) => if (List.range (cb.script.length + 1)).any (fun k => delivered (cb.script.drop k) == d) then some d else none
+        -- the files of the buffers: answers to a call for the path of the URI
+        let name := cb.dir.getD []
+        let dir := if kind == "f" then FromJson.dirOf name else name
+        let calls := (List.range 64).map (scriptAt cb.script)
+        let files : FromJson.Files := fun i u => if flags.toNat! % 2 = 1 then match (mo.buffers[i]?).map GlTF.Buffer.data with
+          | some (.bytes d) => if calls.any (fun s => fileOf s (FromJson.joinPath dir u) == some d) then some d else none
           | _ => none
           else none
-        let src := if kind == "f" then delivered cb.script else h hex
+        let src := if kind == "f" then (fileOf cb.script name).getD [] else h hex
         -- `tg3_parse_file` never borrows
         let opt := if kind == "f" then opt.map (fun (l : List Nat) => l.take 7) else opt
         let spec := entrySpec (if kind == "f" then "a" else kind) opt src files

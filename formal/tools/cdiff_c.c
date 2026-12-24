@@ -434,25 +434,46 @@ static void cb_take(void *out, size_t n) {
     cb_left -= k;
 }
 
+/* One answer of the script (see "The callbacks" in Semantics.lean). */
+static struct { uint8_t tag, raw[16]; const uint8_t *key, *data; uint32_t klen, n; } cb_a;
+
+static void cb_skip(const uint8_t **p, uint32_t *n) {
+    cb_take(n, 4);
+    if (*n > cb_left) *n = (uint32_t)cb_left;
+    *p = cb_script;
+    cb_script += *n;
+    cb_left -= *n;
+}
+
+static void cb_next(void) {
+    size_t k = cb_left < 17 ? cb_left : 17;
+    memset(&cb_a, 0, sizeof(cb_a));
+    if (k > 1) memcpy(cb_a.raw, cb_script + 1, k - 1);
+    cb_take(&cb_a.tag, 1);
+    if (cb_a.tag <= 1) { uint8_t skip[16]; cb_take(skip, cb_a.tag == 0 ? 16 : 8); return; }
+    cb_skip(&cb_a.key, &cb_a.klen);
+    cb_skip(&cb_a.data, &cb_a.n);
+}
+
 static int32_t cb_read(uint8_t **out, uint64_t *size, const char *path, uint32_t len, void *ud) {
-    uint8_t tag;
-    uint32_t n;
     uint8_t *f;
     (void)ud;
     cb_touch(path, (size_t)len + 1);
     if (path[len] != 0) cb_bad = 1;
-    cb_take(&tag, 1);
-    if (tag == 0) { cb_take(out, 8); cb_take(size, 8); return 0; }
-    if (tag == 1) { *out = NULL; cb_take(size, 8); return 1; }
-    cb_take(&n, 4);
-    if (n > cb_left) n = (uint32_t)cb_left;
-    f = (uint8_t *)malloc(n ? n : 1);
-    cb_take(f, n);
+    cb_next();
+    if (cb_a.tag == 1) { *out = NULL; memcpy(size, cb_a.raw, 8); return 1; }
+    if (cb_a.tag == 0 || (cb_a.tag == 2 && (cb_a.klen != len || memcmp(cb_a.key, path, len) != 0))) {
+        memcpy(out, cb_a.raw, 8);
+        memcpy(size, cb_a.raw + 8, 8);
+        return 0;
+    }
+    f = (uint8_t *)malloc(cb_a.n ? cb_a.n : 1);
+    memcpy(f, cb_a.data, cb_a.n);
     cb_open[cb_nopen] = f;
-    cb_size[cb_nopen++] = n;
+    cb_size[cb_nopen++] = cb_a.n;
     *out = f;
-    *size = n;
-    return tag;
+    *size = cb_a.n;
+    return cb_a.tag;
 }
 
 static void cb_free(uint8_t *data, uint64_t size, void *ud) {
@@ -465,7 +486,8 @@ static void cb_free(uint8_t *data, uint64_t size, void *ud) {
 static tg3_stream_action cb_act(const void *p, size_t n) {
     uint32_t v;
     cb_touch(p, n);
-    cb_take(&v, 4);
+    cb_next();
+    memcpy(&v, cb_a.raw, 4);
     return (tg3_stream_action)v;
 }
 static tg3_stream_action cb_asset(const tg3_asset *a, void *ud) { (void)ud; return cb_act(a, sizeof(*a)); }

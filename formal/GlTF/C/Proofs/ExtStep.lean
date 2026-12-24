@@ -62,8 +62,23 @@ theorem extMk_take {os : List Nat} {s : List UInt8} (h : os.length < 4294967296)
 theorem scriptTake_length (s : List UInt8) (n : Nat) : (scriptTake s n).length = n := by
   simp only [scriptTake, List.length_append, List.length_take, List.length_replicate]; omega
 
-/-- The contents of the next file that the script delivers. -/
-def scriptData (s : List UInt8) : List UInt8 := (s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))
+theorem scriptAt_add (s : List UInt8) (j : Nat) : ∀ k, scriptAt (scriptAt s j) k = scriptAt s (j + k)
+  | 0 => rfl
+  | k + 1 => congrArg scriptNext (scriptAt_add s j k)
+
+theorem scriptNum_lt (s : List UInt8) (o : Nat) : scriptNum s o < 4294967296 := by
+  have := decodeLE_lt' (scriptTake (s.drop o) 4); rwa [scriptTake_length] at this
+
+theorem fileOf_len {s path d : List UInt8} (h : fileOf s path = some d) : d.length < 4294967296 := by
+  have hd : (scriptData s).length < 4294967296 := by
+    have := scriptNum_lt (scriptBody s) 0
+    unfold scriptData; rw [List.length_take]; omega
+  unfold fileOf at h
+  split at h
+  · cases h
+  · split at h <;> cases h; simp
+  · split at h <;> cases h; exact hd
+  · cases h; exact hd
 
 /-- The outputs of `read_file` at `(q, d)` and `(q, d + 8)`. -/
 def outs (c : Block) (d : Nat) (pv nv : List UInt8) : Block := splice (splice c d pv) (d + 8) nv
@@ -74,81 +89,75 @@ theorem extStep_read {m : Mem} {os : List Nat} {s : List UInt8} {fb fo q d b o :
     (hb : m b = some pb) (hbl : o + path.length + 1 ≤ pb.length) (hp : (pb.drop o).take (path.length + 1) = path ++ [0]) :
     ∃ r m', extStep .readFile m [.ptr fb fo, .ptr q d, .ptr q (d + 8), .ptr b o, .int t path.length] = .ok (.int IntTy.i32 r, m') ∧
       r < 256 ∧
-      ((∃ pv nv s', pv.length = 8 ∧ nv.length = 8 ∧ (r = 0 ∨ pv = encodeLE 8 0) ∧
-          m' = (m.upd q (outs c d pv nv)).upd extBlockId (extMk os s') ∧ ∃ k, s' = s.drop k) ∨
-       (r ≠ 0 ∧ ∃ id m1 data s', allocStep m data.length = .ok (some id, m1) ∧ data = scriptData s ∧ data.length < 4294967296 ∧
+      ((∃ pv nv, pv.length = 8 ∧ nv.length = 8 ∧ (r = 0 ∨ pv = encodeLE 8 0 ∧ (nv = encodeLE 8 0 → fileOf s path = some [])) ∧
+          m' = (m.upd q (outs c d pv nv)).upd extBlockId (extMk os (scriptNext s))) ∨
+       (r ≠ 0 ∧ ∃ id m1 data, allocStep m data.length = .ok (some id, m1) ∧ fileOf s path = some data ∧ data.length < 4294967296 ∧
           os.length + 1 < 4294967296 ∧
           m' = ((m1.upd id data).upd q (outs c d (encodeLE 8 (ptrPack (.ptr id 0))) (encodeLE 8 data.length))).upd
-            extBlockId (extMk (id :: os) s') ∧ ∃ k, s' = s.drop k)) := by
+            extBlockId (extMk (id :: os) (scriptNext s)))) := by
   have hrd : readBytes m b o (path.length + 1) = .ok (path ++ [0]) := by
     simp only [readBytes, hb]; rw [if_pos (by omega), hp]
   have hpz : ((path ++ [0])[path.length]? == some (0 : UInt8)) = true := by simp
-  have quiet : ∀ (pv nv s' : List UInt8), pv.length = 8 → nv.length = 8 →
+  have hpt : (path ++ [0]).take path.length = path := List.take_left' rfl
+  have quiet : ∀ (pv nv : List UInt8), pv.length = 8 → nv.length = 8 →
       writeBytes m q d pv = .ok (m.upd q (splice c d pv)) ∧
-      writeBytes (m.upd q (splice c d pv)) q (d + 8) nv = .ok (m.upd q (outs c d pv nv)) := fun pv nv s' h1 h2 => by
+      writeBytes (m.upd q (splice c d pv)) q (d + 8) nv = .ok (m.upd q (outs c d pv nv)) := fun pv nv h1 h2 => by
     refine ⟨writeBytes_eq _ _ _ _ hq _ (by omega), ?_⟩
     rw [writeBytes_eq _ _ _ (splice c d pv) (by simp [Mem.upd]) _ (by rw [splice_length _ _ _ (by omega)]; omega)]
     congr 1; funext x; by_cases h : x = q <;> simp [Mem.upd, h, outs]
-  have fin0 : ∀ (r : Nat) (pv nv s' : List UInt8), pv.length = 8 → nv.length = 8 →
-      extAnswer m (decide (4294967295 ≤ decodeLE ((extMk os s).take 4))) ((extMk os s).drop (extHead (extMk os s))) =
-        .ok (r, pv, nv, m, none, s') →
+  have fin0 : ∀ (r : Nat) (pv nv : List UInt8), pv.length = 8 → nv.length = 8 →
+      extAnswer m (decide (4294967295 ≤ decodeLE ((extMk os s).take 4))) path ((extMk os s).drop (extHead (extMk os s))) =
+        .ok (r, pv, nv, m, none) →
       extStep .readFile m [.ptr fb fo, .ptr q d, .ptr q (d + 8), .ptr b o, .int t path.length] =
-        .ok (.int IntTy.i32 r, (m.upd q (outs c d pv nv)).upd extBlockId (extMk os s')) := fun r pv nv s' h1 h2 h => by
-    obtain ⟨w1, w2⟩ := quiet pv nv s' h1 h2
-    simp only [extStep, hx, hrd, Res.bind_eq, Res.bind_ok, hpz, guard, ite_true, h, w1, w2]
-    rw [extMk_take hl]; rfl
+        .ok (.int IntTy.i32 r, (m.upd q (outs c d pv nv)).upd extBlockId (extMk os (scriptNext s))) := fun r pv nv h1 h2 h => by
+    obtain ⟨w1, w2⟩ := quiet pv nv h1 h2
+    simp only [extStep, hx, hrd, Res.bind_eq, Res.bind_ok, hpz, hpt, guard, ite_true, h, w1, w2]
+    rw [extMk_take hl, extMk_drop hl]; rfl
   rw [extMk_drop hl, extMk_count hl] at fin0
-  by_cases t0 : (scriptTake s 1).headD 0 = 0
-  · refine ⟨0, _, fin0 0 (scriptTake (s.drop 1) 8) (scriptTake (s.drop 9) 8) (s.drop 17) (scriptTake_length _ _) (scriptTake_length _ _) ?_,
-      by decide, Or.inl ⟨_, _, _, scriptTake_length _ _, scriptTake_length _ _, Or.inl rfl, rfl, _, rfl⟩⟩
-    simp only [extAnswer, t0]
   by_cases t1 : (scriptTake s 1).headD 0 = 1
-  · refine ⟨1, _, fin0 1 (encodeLE 8 0) (scriptTake (s.drop 1) 8) (s.drop 9) (encodeLE_length _ _) (scriptTake_length _ _) ?_,
-      by decide, Or.inl ⟨_, _, _, encodeLE_length _ _, scriptTake_length _ _, Or.inr rfl, rfl, _, rfl⟩⟩
-    simp only [extAnswer, t1]
-  have hA : ∀ full, extAnswer m full s =
-      (match (if full then .ok (none, m) else allocStep m ((s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))).length) with
-      | .ok (some id, m') => .ok (((scriptTake s 1).headD 0).toNat, encodeLE 8 (ptrPack (.ptr id 0)), encodeLE 8 ((s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))).length,
-          m'.upd id ((s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))), some id, (s.drop 5).drop ((s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))).length)
-      | _ => .ok (0, encodeLE 8 0, encodeLE 8 0, m, none, (s.drop 5).drop ((s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))).length)) := by
-    intro full; unfold extAnswer; split
-    · contradiction
-    · contradiction
-    · rfl
-  generalize hdat : (s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4)) = data at hA
-  have hdl : data.length < 4294967296 := by
-    have h1 := decodeLE_lt' (scriptTake (s.drop 1) 4)
-    rw [scriptTake_length] at h1
-    have : data.length ≤ decodeLE (scriptTake (s.drop 1) 4) := by rw [← hdat, List.length_take]; omega
-    omega
+  · refine ⟨1, _, fin0 1 (encodeLE 8 0) (scriptTake (s.drop 1) 8) (encodeLE_length _ _) (scriptTake_length _ _) ?_,
+      by decide, Or.inl ⟨_, _, encodeLE_length _ _, scriptTake_length _ _, Or.inr ⟨rfl, fun h => ?_⟩, rfl⟩⟩
+    · simp only [extAnswer, t1, ite_true]
+    · simp only [fileOf, t1, h, decodeLE_encodeLE]; rfl
+  cases hf : fileOf s path with
+  | none =>
+    refine ⟨0, _, fin0 0 (scriptTake (s.drop 1) 8) (scriptTake (s.drop 9) 8) (scriptTake_length _ _) (scriptTake_length _ _) ?_,
+      by decide, Or.inl ⟨_, _, scriptTake_length _ _, scriptTake_length _ _, Or.inl rfl, rfl⟩⟩
+    simp only [extAnswer, t1, hf, if_false]
+  | some data =>
+  have t0 : (scriptTake s 1).headD 0 ≠ 0 := fun h => by simp only [fileOf, h] at hf; cases hf
+  have hdl := fileOf_len hf
+  have hA : ∀ full, extAnswer m full path s =
+      (match (if full then .ok (none, m) else allocStep m data.length) with
+      | .ok (some id, m') => .ok (((scriptTake s 1).headD 0).toNat, encodeLE 8 (ptrPack (.ptr id 0)), encodeLE 8 data.length, m'.upd id data, some id)
+      | _ => .ok (0, encodeLE 8 0, encodeLE 8 0, m, none)) := fun full => by
+    simp only [extAnswer, t1, hf, if_false]; rfl
   have none' : ∀ full, (∀ id m1, (if full = true then .ok (none, m) else allocStep m data.length) ≠ .ok (some id, m1)) →
-      extAnswer m full s = .ok (0, encodeLE 8 0, encodeLE 8 0, m, none, (s.drop 5).drop data.length) := fun full h => by
+      extAnswer m full path s = .ok (0, encodeLE 8 0, encodeLE 8 0, m, none) := fun full h => by
     rw [hA]; split
     · rename_i id m1 e; exact absurd e (h _ _)
     · rfl
+  have fail := fun h => fin0 0 _ _ (encodeLE_length 8 0) (encodeLE_length 8 0) (none' _ h)
   by_cases hfull : 4294967295 ≤ os.length
-  · refine ⟨0, _, fin0 0 _ _ _ (encodeLE_length _ _) (encodeLE_length _ _) (none' _ (by simp [hfull])), by decide,
-      Or.inl ⟨_, _, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl, _, List.drop_drop ..⟩⟩
+  · exact ⟨0, _, fail (by simp [hfull]), by decide, Or.inl ⟨_, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl⟩⟩
   cases hal : allocStep m data.length with
   | ok r =>
     obtain ⟨id, m1⟩ := r
     cases id with
-    | none =>
-      exact ⟨0, _, fin0 0 _ _ _ (encodeLE_length _ _) (encodeLE_length _ _) (none' _ (by simp [hfull, hal])), by decide,
-        Or.inl ⟨_, _, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl, _, List.drop_drop ..⟩⟩
+    | none => exact ⟨0, _, fail (by simp [hfull, hal]), by decide, Or.inl ⟨_, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl⟩⟩
     | some id =>
       obtain ⟨hn, _, _⟩ := allocStep_success hal
       have hqi : q ≠ id := fun e => by rw [e, hn] at hq; cases hq
       have hq1 : (m1.upd id data) q = some c := by
         simp only [Mem.upd, if_neg hqi]; rw [allocStep_success_other hal hqm hqi]; exact hq
       refine ⟨((scriptTake s 1).headD 0).toNat, _, ?_, UInt8.toNat_lt _, Or.inr ⟨fun h => t0 (UInt8.toNat_inj.1 (by simpa using h)),
-        id, m1, data, (s.drop 5).drop data.length, hal, hdat.symm, hdl, by omega, rfl, _, List.drop_drop ..⟩⟩
+        id, m1, data, hal, rfl, hdl, by omega, rfl⟩⟩
       have w1 := writeBytes_eq (m1.upd id data) q d c hq1 (encodeLE 8 (ptrPack (.ptr id 0))) (by simp; omega)
       have w2 := writeBytes_eq ((m1.upd id data).upd q (splice c d (encodeLE 8 (ptrPack (.ptr id 0))))) q (d + 8) _ (by simp [Mem.upd]; rfl)
         (encodeLE 8 data.length) (by rw [splice_length _ _ _ (by simp; omega)]; simp; omega)
-      have e1 : extAnswer m (decide (4294967295 ≤ os.length)) s = _ := hA _
+      have e1 : extAnswer m (decide (4294967295 ≤ os.length)) path s = _ := hA _
       simp only [hfull, decide_false, hal, Bool.false_eq_true, if_false] at e1
-      simp only [extStep, hx, hrd, Res.bind_eq, Res.bind_ok, hpz, guard, ite_true, extMk_drop hl, extMk_count hl, hfull, decide_false, e1, w1, w2]
+      simp only [extStep, hx, hrd, Res.bind_eq, Res.bind_ok, hpz, hpt, guard, ite_true, extMk_drop hl, extMk_count hl, hfull, decide_false, e1, w1, w2]
       rw [extMk_take hl]
       have e2 : (encodeLE 4 os.length ++ os.flatMap (encodeLE 8)).drop 4 = os.flatMap (encodeLE 8) :=
         List.drop_left' (encodeLE_length _ _)
@@ -160,10 +169,8 @@ theorem extStep_read {m : Mem} {os : List Nat} {s : List UInt8} {fb fo q d b o :
       split
       · rfl
       · split <;> rfl
-  | ub => exact ⟨0, _, fin0 0 _ _ _ (encodeLE_length _ _) (encodeLE_length _ _) (none' _ (by simp [hfull, hal])), by decide,
-      Or.inl ⟨_, _, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl, _, List.drop_drop ..⟩⟩
-  | timeout => exact ⟨0, _, fin0 0 _ _ _ (encodeLE_length _ _) (encodeLE_length _ _) (none' _ (by simp [hfull, hal])), by decide,
-      Or.inl ⟨_, _, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl, _, List.drop_drop ..⟩⟩
+  | ub => exact ⟨0, _, fail (by simp [hfull, hal]), by decide, Or.inl ⟨_, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl⟩⟩
+  | timeout => exact ⟨0, _, fail (by simp [hfull, hal]), by decide, Or.inl ⟨_, _, encodeLE_length _ _, encodeLE_length _ _, Or.inl rfl, rfl⟩⟩
 
 theorem extStep_free {m : Mem} {os : List Nat} {s : List UInt8} {fb fo b : Nat} {f : Block} {t : IntTy}
     (hx : m extBlockId = some (extMk (b :: os) s)) (hl : (b :: os).length < 4294967296)
@@ -191,10 +198,9 @@ theorem extStep_free {m : Mem} {os : List Nat} {s : List UInt8} {fb fo b : Nat} 
 theorem extStep_stream {m : Mem} {os : List Nat} {s : List UInt8} {fb fo b o n : Nat} {blk : Block}
     (hx : m extBlockId = some (extMk os s)) (hl : os.length < 4294967296)
     (hb : m b = some blk) (hn : o + n ≤ blk.length) :
-    ∃ v s', v < 4294967296 ∧ extStep (.stream n) m [.ptr fb fo, .ptr b o] = .ok (.int IntTy.u32 v, m.upd extBlockId (extMk os s')) ∧ ∃ k, s' = s.drop k := by
-  refine ⟨decodeLE (scriptTake s 4), s.drop 4, ?_, ?_, _, rfl⟩
-  · have := decodeLE_lt' (scriptTake s 4); rwa [scriptTake_length] at this
-  · have hrd : readBytes m b o n = .ok ((blk.drop o).take n) := by simp only [readBytes, hb]; rw [if_pos hn]
-    simp only [extStep, hx, hrd, Res.bind_eq, Res.bind_ok, extMk_drop hl, extMk_take hl]; rfl
+    ∃ v, v < 4294967296 ∧ extStep (.stream n) m [.ptr fb fo, .ptr b o] = .ok (.int IntTy.u32 v, m.upd extBlockId (extMk os (scriptNext s))) := by
+  refine ⟨scriptNum s 1, scriptNum_lt _ _, ?_⟩
+  have hrd : readBytes m b o n = .ok ((blk.drop o).take n) := by simp only [readBytes, hb]; rw [if_pos hn]
+  simp only [extStep, hx, hrd, Res.bind_eq, Res.bind_ok, extMk_drop hl, extMk_take hl]; rfl
 
 end GlTF.C

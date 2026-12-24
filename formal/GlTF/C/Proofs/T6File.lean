@@ -19,9 +19,9 @@ variable {m m' m1 m2 : Mem} {q qo : Nat} {lc : Locals} {args : List Expr} {S : L
 def fileW (cb db wb fb lb q : Nat) : List Nat := [cb, db, wb, fb, lb, q, allocMetaBlockId, extBlockId]
 
 /-- What the caller of the core provides: five scratch objects, the output
-    model, options, and a NUL-terminated file name of `n` bytes. The callbacks
+    model, options, and the NUL-terminated file name `path` of `n` bytes. The callbacks
     have the files `os` open and will behave as the script `sc` says. -/
-structure EnvF (m : Mem) (cb db wb fb lb q qo : Nat) (opv : Val) (P : POpts) (nv : Val) (n : Nat) (os : List Nat) (sc : Bytes) : Prop where
+structure EnvF (m : Mem) (cb db wb fb lb q qo : Nat) (opv : Val) (P : POpts) (nv : Val) (n : Nat) (path : Bytes) (os : List Nat) (sc : Bytes) : Prop where
   inv : AllocInv m
   lit : m 4096 = some Gen.literals
   ctx : Room m cb 4416
@@ -34,7 +34,7 @@ structure EnvF (m : Mem) (cb db wb fb lb q qo : Nat) (opv : Val) (P : POpts) (nv
   budget : P.budget < 4294967296
   ext : m extBlockId = some (extMk os sc)
   open32 : os.length < 4294967296
-  name : ∃ b o blk path, nv = .ptr b o ∧ b ∉ fileW cb db wb fb lb q ∧ o < 4294967296 ∧ m b = some blk ∧
+  name : ∃ b o blk, nv = .ptr b o ∧ b ∉ fileW cb db wb fb lb q ∧ o < 4294967296 ∧ m b = some blk ∧
     path.length = n ∧ o + n + 1 ≤ blk.length ∧ (blk.drop o).take (n + 1) = path ++ [0]
   name32 : n < 4294967296
   stream : P.stream = 0 ∨ ∃ b o, P.stream = ptrPack (.ptr b o) ∧ b < 4294967296 ∧ RoArg m (fileW cb db wb fb lb q) (.ptr b o) 128
@@ -43,10 +43,11 @@ structure EnvF (m : Mem) (cb db wb fb lb q qo : Nat) (opv : Val) (P : POpts) (nv
   own : ∀ ob oo, opv = .ptr ob oo → ob ≠ 4096 ∧ (∀ b o, nv = .ptr b o → b ≠ ob) ∧
     ∀ b o, P.stream = ptrPack (.ptr b o) → o < 4294967296 → b ≠ ob
 
-/-- What `TG3_OK` means for `tg3_parse_file`: the model comes from the bytes
-    of the first file that `read_file` delivers, and borrows nothing from them. -/
-def ParsedFile (m' : Mem) (q qo : Nat) (sc : Bytes) (P : POpts) : Prop :=
-  P.read ≠ 0 ∧ ParsedAuto m' q qo 0 (scriptData sc) { P with borrow := 0 } sc
+/-- What `TG3_OK` means for `tg3_parse_file`: the first call of `read_file`,
+    for `path`, gave a file. The model comes from its bytes, borrows nothing
+    from them, and the external buffers are relative to the directory of `path`. -/
+def ParsedFile (m' : Mem) (q qo : Nat) (path sc : Bytes) (P : POpts) : Prop :=
+  P.read ≠ 0 ∧ ∃ inp, fileOf sc path = some inp ∧ ParsedAuto m' q qo 0 inp { P with borrow := 0 } (dirOf path) sc
 
 theorem file_core_no_model {i : Nat} {vs : List Val} (hl : vs.length = 10) (h5 : vs[5]? = some .null) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args vs) :
     ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 1), m, false⟩ := by
@@ -93,17 +94,17 @@ def fileRest : Stmt := match Gen.tg3__parse_file_core.body with
   | .seq _ (.seq _ r) => r
   | _ => .skip
 
-theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes}
-    (E : EnvF m cb db wb fb lb q qo opv P nv n os sc) (herr : errArg ev = true) (hbor : P.borrow = 0) :
+theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os : List Nat} {path sc : Bytes}
+    (E : EnvF m cb db wb fb lb q qo opv P nv n path os sc) (herr : errArg ev = true) (hbor : P.borrow = 0) :
     World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧
-        CorePost P [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId] m s.mem q qo r (fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo 0 (scriptData sc) P sc))
+        CorePost P [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId] m s.mem q qo r (fun m' => P.read ≠ 0 ∧ ∃ inp, fileOf sc path = some inp ∧ ParsedAuto m' q qo 0 inp P (dirOf path) sc))
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, opv])
       m fileRest := by
   let S7 := [cb, db, wb, fb, lb, allocMetaBlockId, extBlockId]
-  let Q : Mem → Prop := fun m' => P.read ≠ 0 ∧ ParsedAuto m' q qo 0 (scriptData sc) P sc
+  let Q : Mem → Prop := fun m' => P.read ≠ 0 ∧ ∃ inp, fileOf sc path = some inp ∧ ParsedAuto m' q qo 0 inp P (dirOf path) sc
   change World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ CorePost P S7 m s.mem q qo r Q) _ m fileRest
   unfold fileRest Gen.tg3__parse_file_core
-  obtain ⟨hI, hlit, hRc, hRd, hRw, ⟨fblk, hfb, hfl⟩, hRl, hRq, ⟨ob, oo, bs, rfl, hob, oB, hB, hobW⟩, hbud, hext, hos, ⟨nb, no, nblk, path, rfl, hnW, hno, hnb, hpl, hnl, hpz⟩, hn32, hstr, hnd, _⟩ := E
+  obtain ⟨hI, hlit, hRc, hRd, hRw, ⟨fblk, hfb, hfl⟩, hRl, hRq, ⟨ob, oo, bs, rfl, hob, oB, hB, hobW⟩, hbud, hext, hos, ⟨nb, no, nblk, rfl, hnW, hno, hnb, hpl, hnl, hpz⟩, hn32, hstr, hnd, _⟩ := E
   have hnd' := hnd
   simp only [fileW, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd'
   obtain ⟨⟨a1, a2, a3, a4, a5, a6, a7, a8⟩, ⟨b2, b3, b4, b5, b6, b7, b8⟩, ⟨c3, c4, c5, c6, c7, c8⟩, ⟨d4, d5, d6, d7, d8⟩, ⟨e5, e6, e7, e8⟩, ⟨f6, f7, f8⟩, ⟨g7, g8⟩, h8⟩ := hnd'
@@ -176,7 +177,9 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
   have u : ∀ i v, i ≠ 11 → L i = some v → M i = some v := fun i v h h' => by rw [← hL4]; simp [Locals.upd, h, h']
   have t11 : TE ⟨M, m4, false⟩ (.var 11) (r ≠ 0) := ⟨_, _, EvE.var (by rw [← hL4]; simp [Locals.upd]; rfl), World.truthy_i32 _, by simp⟩
   clear hL4 hstep
-  rcases hres with ⟨pv, nv, s', h1, h2, h3, rfl, hsk⟩ | ⟨hr0, id, ma, inp, s', hal, hdat, hdl, hol, rfl, hsk⟩
+  have hsk : ∃ k, scriptNext sc = scriptAt sc k := ⟨1, rfl⟩
+  generalize hs' : scriptNext sc = s' at hsk hres
+  rcases hres with ⟨pv, nv, h1, h2, h3, rfl⟩ | ⟨hr0, id, ma, inp, hal, hdat, hdl, hol, rfl⟩
   · -- the file was not read
     have hcl1 : (splice c 0 pv).length = c.length := splice_length _ _ _ (by omega)
     have hcl2 : (outs c 0 pv nv).length = c.length := (splice_length _ _ _ (by omega)).trans hcl1
@@ -193,7 +196,7 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
         simp only [Mem.upd, if_neg hx.2.2.2.2.2.2, if_neg hx.2.2.2.2.1]
         exact (k31 x hx.2.2.2.2.1).trans hb
       · exact World.ExtTo.mk (l := []) (s' := s') hext hos (by simp [Mem.upd]) hos (fun _ => rfl) hsk
-    · rcases h3 with h3 | h3
+    · rcases h3 with h3 | ⟨h3, _⟩
       · exact Or.inl (by simpa using h3)
       · right
         have : p = 0 := by
@@ -252,7 +255,9 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
     have e := congrArg (List.take path.length) hpz
     rw [List.take_take, Nat.min_eq_left (by omega)] at e
     simpa using e
-  obtain ⟨sd, dl, xd, hsd, hdl'⟩ := dir_len_body (ro := false) (m := m4) (u := path) (p := .ptr nb no) (Or.inr ⟨nb, no, nblk, rfl, N4, by omega, hpath⟩) (by omega)
+  obtain ⟨sd, xd, hsd⟩ := dir_len_body (ro := false) (m := m4) (u := path) (p := .ptr nb no) (Or.inr ⟨nb, no, nblk, rfl, N4, by omega, hpath⟩) (by omega)
+  have hdl' := dirLen_le path
+  generalize hdlE : dirLen path = dl at xd hdl'
   rw [hpl] at xd hdl'
   have xd' := ExS.call_dst (d := 10) (f := 246) (s := ⟨M, m4, false⟩) (fn := Gen.tg3__dir_len) (args := [.var 7, .var 8]) (EvArgs.cons (EvE.var (u 7 _ (by omega) l7)) (EvArgs.cons (EvE.var (u 8 _ (by omega) l8)) EvArgs.nil)) rfl rfl xd
   rw [hsd] at xd'
@@ -268,7 +273,7 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
   -- the parse
   have ex : ∀ {x n}, Room m x n → ∃ b, m x = some b := fun h => h.ex
   have hq4 : m4 q = m1 q := k4 q (idL hRq.ex.choose_spec) (Ne.symm f6) g8 g7
-  have E4 : Env6 m4 cb db wb q qo id inp (.ptr ob oo) P (.ptr nb no) dl s' := {
+  have E4 : Env6 m4 cb db wb q qo id inp (.ptr ob oo) P (.ptr nb no) dl (dirOf path) s' := {
     inv := I4
     lit := (k4m hlit a6 a5 a8 a7).trans hlit
     ctx := hRc.same (k4m (ex hRc).choose_spec b6 b5 b8 b7)
@@ -283,6 +288,8 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
     ext := ⟨_, M4x, by simpa using hol⟩
     base := Or.inr ⟨nb, no, nblk, rfl, by simp; exact ⟨hnW.1, hnW.2.1, hnW.2.2.1, hnW.2.2.2.2.2.1, hnW.2.2.2.2.2.2.1, hnW.2.2.2.2.2.2.2⟩, hno, N4, by omega⟩
     baseLen := by omega
+    dirEq := Or.inr ⟨nb, no, nblk, rfl, N4, by
+      rw [dirOf, hdlE, ← hpath, List.take_take, Nat.min_eq_left (by omega)]⟩
     stream := by
       rcases hstr with h | ⟨b, o, h, _, h'⟩
       · exact Or.inl h
@@ -343,8 +350,7 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
       · obtain ⟨b, b', g4, g5, g6⟩ := h3.model
         exact ⟨b, b', hq4.symm.trans g4, (g2 q (idL hRq.ex.choose_spec) g8).trans g5, g6⟩
     · intro mw hw
-      refine ⟨hread, (?_ : ParsedAuto mw q qo 0 (scriptData sc) P sc)⟩
-      rw [← hdat]
+      refine ⟨hread, inp, hdat, ?_⟩
       obtain ⟨j, hj⟩ := hsk
       refine ParsedAuto.move (ib := id) (j := j) ?_ hbor
       rw [← hj]
@@ -359,10 +365,10 @@ theorem file_rest_ok {cb db wb fb lb n : Nat} {opv ev nv : Val} {P : POpts} {os 
       · exact Or.inl (h.trans (g2 x hx1 hx2))
       · exact Or.inr ⟨i1, i2, i3, live4 x b i4, fun h => i5 ((g2 x hx1 hx2).trans h)⟩
   have efr := ld_raw (ev8 (a := 16) (z 9 _ (by omega) (by omega) (by omega) l9) oB5 (by omega)) (oB5.sub8 hB.free) hB.free.2.2
-  have skip : ∀ {l s5}, m5 extBlockId = some (extMk l s5) → l.length < 4294967296 → ∃ k, s5 = sc.drop k := fun g1 g2 => by
+  have skip : ∀ {l s5}, m5 extBlockId = some (extMk l s5) → l.length < 4294967296 → ∃ k, s5 = scriptAt sc k := fun g1 g2 => by
     obtain ⟨j, hj⟩ := hsk
     obtain ⟨k, e⟩ := h5.1.at M4x (by simpa using hol) g1 g2
-    exact ⟨j + k, by rw [e, hj, List.drop_drop]⟩
+    exact ⟨j + k, by rw [e, hj, scriptAt_add]⟩
   by_cases hf : P.free = 0
   · -- no `free_file`: the file stays open
     obtain ⟨l, s5, i1, i2, _⟩ := h5.2 _ _ M4x (by simpa using hol)
@@ -432,11 +438,11 @@ theorem opts_store {ob oo : Nat} {bs : Bytes} {P : POpts} (oB : At m ob oo bs) (
     it stays valid after they are released. This includes the data of the
     buffers: whatever the caller asked for, the core clears
     `borrow_input_buffers` in its copy of the options first. -/
-theorem file_core_ok {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes}
-    (E : EnvF m cb db wb fb lb q qo (.ptr ob oo) P nv n os sc) (herr : errArg ev = true)
+theorem file_core_ok {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} {os : List Nat} {path sc : Bytes}
+    (E : EnvF m cb db wb fb lb q qo (.ptr ob oo) P nv n path os sc) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, .ptr ob oo]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      CorePost P [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedFile m' q qo sc P) := by
+      CorePost P [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedFile m' q qo path sc P) := by
   obtain ⟨hI, hlit, hRc, hRd, hRw, hfb, hRl, hRq, ⟨ob', oo', bs, e, hob, oB, hB, hobW⟩, hbud, hext, hos, hname, hn32, hstr, hnd, hown⟩ := E
   cases e
   obtain ⟨o1, o2, o3⟩ := hown _ _ rfl
@@ -446,7 +452,7 @@ theorem file_core_ok {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} 
   simp only [fileW, List.mem_cons, List.not_mem_nil, or_false, not_or] at hw
   obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8⟩ := hw
   have X1 : m1 extBlockId = m extBlockId := w1.other _ (Ne.symm c8)
-  have E1 : EnvF m1 cb db wb fb lb q qo (.ptr ob oo) { P with borrow := 0 } nv n os sc := {
+  have E1 : EnvF m1 cb db wb fb lb q qo (.ptr ob oo) { P with borrow := 0 } nv n path os sc := {
     inv := w1.inv c7 hI
     lit := (w1.other _ (Ne.symm o1)).trans hlit
     ctx := w1.has hRc
@@ -460,8 +466,8 @@ theorem file_core_ok {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} 
     ext := X1.trans hext
     open32 := hos
     name := by
-      obtain ⟨b, o, blk, path, rfl, h1, h2, h3, h4⟩ := hname
-      exact ⟨b, o, blk, path, rfl, h1, h2, (w1.other _ (o2 _ _ rfl)).trans h3, h4⟩
+      obtain ⟨b, o, blk, rfl, h1, h2, h3, h4⟩ := hname
+      exact ⟨b, o, blk, rfl, h1, h2, (w1.other _ (o2 _ _ rfl)).trans h3, h4⟩
     name32 := hn32
     stream := hstr.imp id fun ⟨b, o, h, h1, h2⟩ => by
       rcases h2 with h2 | ⟨b', o', blk, e, g1, g2, g3, g4⟩
@@ -482,15 +488,16 @@ theorem file_core_ok {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} 
 /-- After `TG3_OK` every buffer of the model is `data.count` bytes at
     `data.data`, or empty, and as part of `Kept` this survives the release of
     the file. -/
-theorem ParsedFile.data {sc : Bytes} {P : POpts} (h : ParsedFile m q qo sc P) :
-    ∃ mo, World.ModelC q qo mo m ∧ ∀ b ∈ mo.buffers, ∃ bs, b.data = .bytes bs ∧ b.dataCount = bs.length.toUInt64 := h.2.data rfl
+theorem ParsedFile.data {path sc : Bytes} {P : POpts} (h : ParsedFile m q qo path sc P) :
+    ∃ mo, World.ModelC q qo mo m ∧ ∀ b ∈ mo.buffers, ∃ bs, b.data = .bytes bs ∧ b.dataCount = bs.length.toUInt64 := by
+  obtain ⟨_, _, _, h⟩ := h; exact h.data rfl
 
 /-- **`tg3_parse_file`** with real error reporting. -/
-theorem file_core_reported {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} {os : List Nat} {sc : Bytes} (ω : Nat → Fmt) {G : EMem} {T : ErrStack.ES}
-    (H : ErrLink.EOk G T) (E : EnvF m cb db wb fb lb q qo (.ptr ob oo) P nv n os sc) (herr : errArg ev = true)
+theorem file_core_reported {cb db wb fb lb ob oo n i : Nat} {ev nv : Val} {P : POpts} {os : List Nat} {path sc : Bytes} (ω : Nat → Fmt) {G : EMem} {T : ErrStack.ES}
+    (H : ErrLink.EOk G T) (E : EnvF m cb db wb fb lb q qo (.ptr ob oo) P nv n path os sc) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr fb 0, .ptr lb 0, .ptr q qo, ev, nv, .int IntTy.u32 n, .ptr ob oo]) :
     ∃ r m' G' T', ErrLink.Runs Gen.prog ω ⟨lc, m, false⟩ G T (.call (some i) 247 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ G' T' ∧
-      CorePost P [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedFile m' q qo sc P) := by
+      CorePost P [cb, db, wb, fb, lb, ob, allocMetaBlockId, extBlockId] m m' q qo r (fun m' => ParsedFile m' q qo path sc P) := by
   obtain ⟨r, m', hx, h⟩ := file_core_ok (i := i) E herr ha
   obtain ⟨G', T', R⟩ := hx.reported ω H
   exact ⟨r, m', G', T', R, h⟩
@@ -515,10 +522,10 @@ def callerMemF (ob name tab sc : Bytes) (rm : Nat) : Mem := fun b =>
 
 theorem callerMemF_env {ob name tab sc : Bytes} {rm : Nat} {P : POpts} (hr : rm < 18446744073709551616) (ho : OptB ob P) (hb : P.budget < 4294967296)
     (hn : name.length < 4294967296) (ht : tab.length = 128) (hs : P.stream = 0 ∨ P.stream = ptrPack (.ptr 8 0)) :
-    EnvF (callerMemF ob name tab sc rm) 1 2 3 4 9 5 0 (.ptr 6 0) P (.ptr 7 0) name.length [] sc := by
+    EnvF (callerMemF ob name tab sc rm) 1 2 3 4 9 5 0 (.ptr 6 0) P (.ptr 7 0) name.length name [] sc := by
   refine ⟨⟨5000, rm, ?_, by omega, fun k h1 h2 => ?_⟩, by simp [callerMemF, allocMetaBlockId], ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩,
     ⟨_, rfl, by simp⟩, ⟨_, rfl, by simp⟩, ⟨6, 0, ob, rfl, by omega, ⟨ob, rfl, by simp, by simp⟩, ho, by simp [fileW, allocMetaBlockId, extBlockId]⟩, hb,
-    by simp [callerMemF, allocMetaBlockId, extBlockId], by simp, ⟨7, 0, _, name, rfl, by simp [fileW, allocMetaBlockId, extBlockId], by omega, rfl, rfl, by simp, by simp [List.take_of_length_le]⟩, hn, ?_,
+    by simp [callerMemF, allocMetaBlockId, extBlockId], by simp, ⟨7, 0, _, rfl, by simp [fileW, allocMetaBlockId, extBlockId], by omega, rfl, rfl, by simp, by simp [List.take_of_length_le]⟩, hn, ?_,
     by simp [fileW, allocMetaBlockId, extBlockId], fun b o h => ?_⟩
   rotate_right
   · cases h

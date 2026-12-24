@@ -116,3 +116,4 @@ import GlTF.C.Proofs.T5Held
 import GlTF.C.Proofs.T5File
 import GlTF.C.Proofs.T5Stream
 import GlTF.C.Proofs.T6File
+import GlTF.C.Proofs.T6Files
