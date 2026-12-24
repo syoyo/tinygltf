@@ -855,9 +855,14 @@ typedef struct tg3_model {
  *   the same data and size, last opened first. May be NULL: then nothing is
  *   released and the files stay the caller's business.
  *
- * The parser copies what it keeps; the model never points into a file. The
- * paths of external buffers are checked first: absolute paths, '..' segments
- * and NUL bytes are rejected, and so are paths of 4096 bytes or more. */
+ * The parser copies what it keeps; the model never points into a file.
+ *
+ * The path of an external buffer is the base directory, a separator if needed,
+ * and the percent-decoded URI: "my%20file.bin" is the file "my file.bin". A '%'
+ * without two hexadecimal digits after it stands for itself. The decoded name
+ * is checked first: absolute paths, '..' segments and NUL bytes are rejected,
+ * and so are paths of 4096 bytes or more. tg3_buffer.uri keeps the URI as it
+ * is in the file. */
 
 typedef int32_t (*tg3_file_exists_fn)(const char *path, uint32_t path_len,
                                       void *user_data);
@@ -924,7 +929,9 @@ typedef struct tg3_image_callbacks {
     void              *user_data;
 } tg3_image_callbacks;
 
-/* --- URI Callbacks --- */
+/* --- URI Callbacks ---
+ * Reserved: neither the parser nor the writer calls these. The parser decodes
+ * percent-encoded buffer URIs itself (see tg3_fs_callbacks above). */
 
 typedef int32_t (*tg3_uri_encode_fn)(char *out, uint32_t out_cap,
                                      uint32_t *out_len,

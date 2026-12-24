@@ -40,7 +40,7 @@ def paySpec (bin : Bin) (file : Option Bytes) (idx : Nat) (uri : Bytes) (bl : UI
     match bin, idx with
     | some chunk, 0 => binSpec chunk bl
     | _, _ => some ⟨0, .bytes []⟩
-  else if B64.isDataUri uri = 1 then uriSpec uri bl else if uriSafe uri then file.map fun f => ⟨f.length.toUInt64, .bytes f⟩ else none
+  else if B64.isDataUri uri = 1 then uriSpec uri bl else if uriSafe (percentDecode uri) then file.map fun f => ⟨f.length.toUInt64, .bytes f⟩ else none
 
 theorem buffer_spec {bin : Bin} {file : Bytes → Option Bytes} {idx : Nat} {ov : Value} {nm uri : Bytes} {bl : UInt64} {n : Pay} (h0 : FromJson.string ov "name" = some nm)
     (h1 : FromJson.string ov "uri" = some uri) (h2 : FromJson.uint64 ov "byteLength" true = some bl) (h3 : paySpec bin (file uri) idx uri bl = some n) :
@@ -79,16 +79,20 @@ theorem buffer_spec {bin : Bin} {file : Bytes → Option Bytes} {idx : Nat} {ov 
         · simp only [hb, if_false, Option.some.injEq] at h3
           subst h3; simp [hk, hb]
     · rw [if_neg hd] at h3 ⊢
-      by_cases hs : uriSafe uri
+      by_cases hs : uriSafe (percentDecode uri)
       · rw [if_pos hs] at h3 ⊢
         cases hf : file uri with
         | none => rw [hf] at h3; cases h3
         | some k => rw [hf] at h3; simp only [Option.map_some, Option.some.injEq] at h3; subst h3; rfl
       · rw [if_neg hs] at h3; cases h3
 
+theorem ptr_split {b o b' o' : Nat} (h1 : b < 4294967295) (h2 : b' < 4294967295) (h3 : o < 4294967296) (h4 : o' < 4294967296)
+    (e : (1 + b * 4294967296 + o) % 256 ^ 8 = (1 + b' * 4294967296 + o') % 256 ^ 8) : b = b' ∧ o = o' := by
+  rw [show (256 : Nat) ^ 8 = 18446744073709551616 by decide] at e; omega
+
 /-- The specification of a buffer, for some answer of the caller's `read_file`. -/
 def BufP (w : World) (bin : Bin) (i : Nat) (ov : Value) (x : Buffer) : Prop :=
-  ∃ f : Bytes → Option Bytes, (Fld w.c0 88 0 → f = fun _ => none) ∧ (∀ u d, f u = some d → Served w.mj (joinPath w.dir u) d) ∧ FromJson.buffer bin f i ov = some x
+  ∃ f : Bytes → Option Bytes, (Fld w.c0 88 0 → f = fun _ => none) ∧ (∀ u d, f u = some d → Served w.mj (uriPath w.dir u) d) ∧ FromJson.buffer bin f i ov = some x
 
 theorem is_data_uri_ev {uE lE : Expr} {s : Bytes} {b o : Nat} (S : w.St m A c) (hu : EvE Gen.prog ⟨lc, m, false⟩ uE (.ptr b o))
     (hl : EvE Gen.prog ⟨lc, m, false⟩ lE (.int IntTy.u32 s.length)) (hs : s.length < 4294967296) (h : At m b o (s ++ [0])) :
@@ -188,7 +192,7 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
     · simpa [h] using EvE.land_false (b := (.bin .eq (some IntTy.i32) (.var 3) (.const (.int IntTy.i32 0)))) e1 (by rw [truthy_i32]; simp [h])
     · simpa [h] using EvE.land_true e1 (by rw [truthy_i32]; simp [h]) e2 (truthy_boolVal _)
   have e := evLandBool l m2 false _ _ _ _ e12 e4
-  have hQ : ¬ hasErr c2 → ∀ f (n : Pay), (Fld w.c0 88 0 → f = fun _ => none) → (∀ u d, f u = some d → Served w.mj (joinPath w.dir u) d) → paySpec bin (f uri) i uri bl = some n → w.BufP bin i ov ⟨bl, n.n, n.d⟩ := fun he f n hf hd h => by
+  have hQ : ¬ hasErr c2 → ∀ f (n : Pay), (Fld w.c0 88 0 → f = fun _ => none) → (∀ u d, f u = some d → Served w.mj (uriPath w.dir u) d) → paySpec bin (f uri) i uri bl = some n → w.BufP bin i ov ⟨bl, n.n, n.d⟩ := fun he f n hf hd h => by
     have hq := r.sp he
     exact ⟨f, hf, hd, buffer_spec hq.1.1.2 hq.1.2 hq.2 h⟩
   refine Goal.either (w.BufMid bin i op ov bl m0 A0 c0 q qo) (?_ : Wp (w.BufR bin i op ov bl m0 A0 c0 q qo) l m2 _) ?_
@@ -243,7 +247,20 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
       have hread : ¬ Fld w.c0 88 0 := fun h => h0 fun h' => h' (Fld.inj hfv h)
       have hd1 : B64.isDataUri uri ≠ 1 := fun h => by rw [h] at hu; simp at hu
       obtain ⟨b', o', g1, g2, g3, g4, g5⟩ := strC_out (r.fd ⟨40, 16, StrC q (qo + 40) uri⟩ (by fd_mem)).2 r.T.st.env.own r.out.own hne
-      refine pay_step r (by fd_mem) a (buffer_file_ok hb.base hread r.T.st r.out hz g1 (by omega) hux.2.1 g3 hux.1 g4.left g5
+      have hsrc : ∀ m' A', w.To m2 A2 c2 m' A' c2 Nil → At m' b' o' uri := fun m' A' T => by
+        have h1 := (r.fd ⟨40, 16, StrC q (qo + 40) uri⟩ (by fd_mem)).2.step T.step (fun _ _ _ _ h => h.elim) T.st.env.nodup
+        obtain ⟨b2, o2, k1, k2, k3, k4, _⟩ := strC_out h1 T.st.env.own r.out.own hne
+        have k5 := T.at (r.out.sub (qo' := qo) (n' := 128) (Nat.le_refl _) (Nat.le_refl _)) g3 (by omega) (by simp) (fun _ _ _ h => h.elim)
+        obtain ⟨z, z1, z2, z3⟩ := k3
+        obtain ⟨z', z1', _, z3'⟩ := k5
+        rw [z1] at z1'; cases z1'
+        rw [encodeLE_length] at z3 z3'
+        have e := congrArg decodeLE (z3.symm.trans z3')
+        rw [decodeLE_encodeLE, decodeLE_encodeLE] at e
+        simp only [ptrPack] at e
+        have : b2 = b' ∧ o2 = o' := ptr_split k1 g1 (by omega) (by omega) e
+        rw [← this.1, ← this.2]; exact k4.left
+      refine pay_step r (by fd_mem) a (buffer_file_ok hb.base hread r.T.st r.out hz g1 (by omega) hux.2.1 g3 hux.1 hsrc
         (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))) fun he n h => ?_
       obtain ⟨hs, f, hf, rfl⟩ := h
       exact hQ he (fun u' => if u' = uri then some f else none) _ (fun h => absurd h hread) (fun u' d hd => by

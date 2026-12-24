@@ -2,7 +2,7 @@
   T5: buffers in external files (`tg3__external_path`, `tg3__load_external_file`,
   `tg3__parse_buffer_file`).
 -/
-import GlTF.C.Proofs.T5Held
+import GlTF.C.Proofs.ExtPercent
 
 namespace GlTF.C.Proofs
 open GlTF GlTF.C GlTF.Json GlTF.FromJson
@@ -395,12 +395,13 @@ theorem Held.nil {path : Bytes} {p : Val} (H : w.Held m0 A0 c0 os path p 0 m A c
   · have := H.dat id f e h; rwa [List.length_eq_zero_iff.1 h0] at this
 
 /-- The payload `x` is the contents of a file that `read_file` delivered. -/
-def FileP (w : World) (m : Mem) (u : Bytes) (x : Pay) : Prop := uriSafe u ∧ ∃ f, Served m (joinPath w.dir u) f ∧ x = ⟨f.length.toUInt64, .bytes f⟩
+def FileP (w : World) (m : Mem) (u : Bytes) (x : Pay) : Prop :=
+  uriSafe (percentDecode u) ∧ ∃ f, Served m (uriPath w.dir u) f ∧ x = ⟨f.length.toUInt64, .bytes f⟩
 
 /-- `tg3__parse_buffer_file(ctx, buf)`: the payload is a copy of the file, which is closed again. -/
 theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c) (O : w.Out m A q qo 128) {args : List Expr} {ub uo : Nat} {u : Bytes}
     (hz : U64 q (qo + 32) 0 m) (hub : ub < 4294967295) (huo : uo < 4294967296) (hul : u.length < 4294967296)
-    (hp : At m q (qo + 40) (encodeLE 8 (ptrPack (.ptr ub uo)))) (hlen : At m q (qo + 48) (encodeLE 4 u.length)) (hu : At m ub uo u) (hne : ub ≠ w.cb)
+    (hp : At m q (qo + 40) (encodeLE 8 (ptrPack (.ptr ub uo)))) (hlen : At m q (qo + 48) (encodeLE 4 u.length)) (hsrc : ∀ m' A', w.To m A c m' A' c Nil → At m' ub uo u)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr q qo]) : w.PayOk m A c lc q qo (.call (some 4) 230 args) (w.FileP m u) := by
   refine PayOk.of (fn := Gen.tg3__parse_buffer_file) ha rfl rfl ?_
   show Wp _ (frameLocals [0, 1] [.ptr w.cb 0, .ptr q qo]) m _
@@ -414,20 +415,62 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     evLoadFldPtr' (O.offE (j := 1) (d := 40) b1 rfl (by omega)) hO.mem (hp.fld hO.mem (by simp only [ptrPack]; omega)) (by omega) (by omega)
   have a2 : EvE Gen.prog ⟨l0, m, false⟩ (.load (.int IntTy.u32) (.field (.field (.var 1) 40) 8)) (.int IntTy.u32 u.length) :=
     ld32 (d := 48) O b1 rfl (by omega) hlen hul rfl
-  obtain ⟨o, s', hx, b, A2, c2, rfl, hR⟩ := load_body hbase hread S hu hne hul
-  replace hx := ExS.call_dst (d := 3) (f := 229) (fn := Gen.tg3__load_external_file) (EvArgs.cons (EvE.var b0) (EvArgs.cons a1 (EvArgs.cons a2 EvArgs.nil))) rfl rfl hx
+  -- room for the decoded URI
+  obtain ⟨mα, xα, Tα, _, hrα⟩ := raw_allocX (d := 4) (n := u.length) (lc := l0) S (by omega)
+    (EvArgs.cons (S.env.ev_arena b0) (EvArgs.cons (EvE.cast a2 (evalCast_u64_u32 _ hul)) EvArgs.nil))
+  refine Goal.seq xα ?_
+  generalize hlα : l0.upd 4 (resVal (A.alloc u.length).1) = lα
+  have b0α : lα 0 = some (.ptr w.cb 0) := by rw [← hlα]; exact b0
+  have b1α : lα 1 = some (.ptr q qo) := by rw [← hlα]; exact b1
+  have b4α : lα 4 = some (resVal (A.alloc u.length).1) := by rw [← hlα]; rfl
+  have tα : TE ⟨lα, mα, false⟩ (.var 4) ((A.alloc u.length).1 ≠ none) := by
+    cases h : (A.alloc u.length).1 with
+    | none => rw [h] at b4α; exact (TE.null (EvE.var b4α)).congr (by simp)
+    | some x => rw [h] at b4α; exact (TE.ptr (EvE.var b4α)).congr (by simp)
+  refine Goal.guardT tα.lnot (fun _ => ?_) fun hsα => ?_
+  · obtain ⟨m2, c2, hx, T2, he⟩ := bufErr_step (lc := lα) Tα.st b0α (code := 50) (msg := 7007) (by omega)
+    exact Goal.seq hx (pay_fail O hz (Tα.trans T2 fun _ _ _ _ h => h) he)
+  obtain ⟨⟨ub', uo'⟩, hbα⟩ := Option.ne_none_iff_exists'.1 (Decidable.not_not.1 hsα)
+  obtain ⟨Oα, hub', huo', hnewα⟩ := hrα ub' uo' hbα
+  rw [hbα] at b4α
+  have back : ∀ {m'}, w.To mα (A.alloc u.length).2 c m' (A.alloc u.length).2 c (Reg ub' uo' u.length) → w.To m A c m' (A.alloc u.length).2 c Nil := fun T =>
+    Tα.trans T fun x i hx hold h => by obtain ⟨rfl, h1, h2⟩ := h; exact hnewα i h1 h2 hold
+  -- decoding
+  have O' := O.next Tα
+  obtain ⟨blk', hO'⟩ := O'.ex
+  have hp' := Tα.at (O.sub (qo' := qo) (n' := 128) (Nat.le_refl _) (Nat.le_refl _)) hp (by omega) (by simp) (fun _ _ _ h => h.elim)
+  have hlen' := Tα.at (O.sub (qo' := qo) (n' := 128) (Nat.le_refl _) (Nat.le_refl _)) hlen (by omega) (by simp) (fun _ _ _ h => h.elim)
+  have a1' : EvE Gen.prog ⟨lα, mα, false⟩ (.load .ptr (.field (.field (.var 1) 40) 0)) (.ptr ub uo) :=
+    evLoadFldPtr' (O'.offE (j := 1) (d := 40) b1α rfl (by omega)) hO'.mem (hp'.fld hO'.mem (by simp only [ptrPack]; omega)) (by omega) (by omega)
+  have a2' : EvE Gen.prog ⟨lα, mα, false⟩ (.load (.int IntTy.u32) (.field (.field (.var 1) 40) 8)) (.int IntTy.u32 u.length) :=
+    ld32 (d := 48) O' b1α rfl (by omega) hlen' hul rfl
+  obtain ⟨mβ, xβ, Tβ, hdec⟩ := percent_call (lc := lα) Tα.st hul (fun m' T => hsrc m' _ (back T)) Oα
+    (EvArgs.cons (EvE.var b4α) (EvArgs.cons a1' (EvArgs.cons a2' EvArgs.nil)))
+  refine Goal.seq xβ ?_
+  have T0 := back Tβ
+  have hdl := percentDecode_length u
+  have hncb : ub' ≠ w.cb := fun e => Oα.ex.choose_spec.own (Or.inr (Or.inr (Or.inl e)))
+  generalize hd : percentDecode u = d at hdec hdl ⊢
+  generalize hlβ : lα.upd 5 (.int IntTy.u32 d.length) = lβ
+  have b0β : lβ 0 = some (.ptr w.cb 0) := by rw [← hlβ]; exact b0α
+  have b1β : lβ 1 = some (.ptr q qo) := by rw [← hlβ]; exact b1α
+  have b4β : lβ 4 = some (.ptr ub' uo') := by rw [← hlβ]; exact b4α
+  have b5β : lβ 5 = some (.int IntTy.u32 d.length) := by rw [← hlβ]; rfl
+  obtain ⟨o, s', hx, b, A2, c2, rfl, hR⟩ := load_body hbase hread Tβ.st hdec hncb (by omega)
+  replace hx := ExS.call_dst (s := ⟨lβ, mβ, false⟩) (d := 3) (f := 229) (fn := Gen.tg3__load_external_file) (EvArgs.cons (EvE.var b0β) (EvArgs.cons (EvE.var b4β) (EvArgs.cons (EvE.var b5β) EvArgs.nil))) rfl rfl hx
   refine Goal.seq hx ?_
   generalize hm4 : s'.mem = m4 at hR ⊢
-  generalize hl1 : l0.upd 3 (boolVal b) = l1
-  have d0 : l1 0 = some (.ptr w.cb 0) := by rw [← hl1]; exact b0
-  have d1 : l1 1 = some (.ptr q qo) := by rw [← hl1]; exact b1
+  generalize hl1 : lβ.upd 3 (boolVal b) = l1
+  have d0 : l1 0 = some (.ptr w.cb 0) := by rw [← hl1]; exact b0β
+  have d1 : l1 1 = some (.ptr q qo) := by rw [← hl1]; exact b1β
   have t3 := (TE.bool (P := b = true) (EvE.var (p := Gen.prog) (s := ⟨l1, m4, false⟩) (i := 3) (v := boolVal b) (by rw [← hl1]; rfl)) Iff.rfl).lnot
   rcases hR with ⟨rfl, T, he⟩ | ⟨rfl, hsafe, m3, A3, c3, os, p, n, T3, H, hnull⟩
-  · exact Goal.guardT t3 (fun _ => pay_fail O hz T he) fun h => absurd (by simp) h
+  · exact Goal.guardT t3 (fun _ => pay_fail O hz (T0.trans T fun _ _ _ _ h => h) he) fun h => absurd (by simp) h
+  replace T3 := T0.trans T3 fun _ _ _ _ h => h
   refine Goal.guardT t3 (fun h => absurd rfl h) fun _ => ?_
   clear t3 hx
   -- leaving after an error closes the file
-  have bail : ∀ {l' : Locals} {m' A' c'} {code msg : Nat}, l' 0 = some (.ptr w.cb 0) → w.Held m3 A3 c3 os (joinPath w.dir u) p n m' A' c' → code < 2147483648 →
+  have bail : ∀ {l' : Locals} {m' A' c'} {code msg : Nat}, l' 0 = some (.ptr w.cb 0) → w.Held m3 A3 c3 os (joinPath w.dir d) p n m' A' c' → code < 2147483648 →
       Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (w.FileP m u) o s) l' m'
         (.seq (bufErr code msg) (.seq (.call none 228 [(.var 0)]) (.ret (some (.const (.int IntTy.i32 0)))))) := fun {l' m' A' c' code msg} h0 H hc => by
     obtain ⟨m5, c5, x5, H5, he⟩ := H.err (lc := l') h0 (args := [(.load .ptr (.field (.var 0) 8)), (.cast IntTy.u32 (.const (.int IntTy.i32 2))),
@@ -455,18 +498,18 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     | some x => rw [h] at g2; exact (TE.ptr (EvE.var g2)).congr (by simp)
   refine Goal.guardT (TE.land t2.lnot fun _ => te_u64gt (H5.size g0) ev0u64) (fun _ => bail g0 H5 (by omega)) fun hg => ?_
   -- copy, close, store
-  have fin : ∀ {m6 : Mem} {f : Bytes}, Served m3 (joinPath w.dir u) f → f.length = n →
+  have fin : ∀ {m6 : Mem} {f : Bytes}, Served m3 (joinPath w.dir d) f → f.length = n →
       (∀ m7 c7, w.St m7 (A2.alloc n).2 c7 → (∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → m7 x = m6 x) →
-        Holds w.ap w.cb m7 (A2.alloc n).2 (Old m A) (Points (resVal (A2.alloc n).1) (.bytes f))) → w.Held m3 A3 c3 os (joinPath w.dir u) p n m6 (A2.alloc n).2 c2 → Wp (w.PayR m A c q qo (w.FileP m u)) l2 m6
+        Holds w.ap w.cb m7 (A2.alloc n).2 (Old m A) (Points (resVal (A2.alloc n).1) (.bytes f))) → w.Held m3 A3 c3 os (joinPath w.dir d) p n m6 (A2.alloc n).2 c2 → Wp (w.PayR m A c q qo (w.FileP m u)) l2 m6
       (.seq (.call none 228 [(.var 0)]) (.seq (.store .ptr (.field (.field (.var 1) 24) 0) (.var 2)) (.seq (.store (.int IntTy.u64) (.field (.field (.var 1) 24) 8) (.load (.int IntTy.u64) (.field (.var 0) 312)))
         (.ret (some (.const (.int IntTy.i32 1))))))) := fun {m6 f} hS hfl hH H6 => by
     obtain ⟨m7, c7, x7, T7, _, f7, k7⟩ := H6.free (lc := l2) (EvArgs.cons (EvE.var g0) EvArgs.nil)
     refine Goal.seq x7 (pay_store (x := ⟨n.toUInt64, .bytes f⟩) O (T3.trans T7 fun _ _ _ _ h => h) g1 (EvE.var g2) (fun mm Sm => ?_)
-      (hH m7 c7 T7.st k7) fun _ => ⟨hsafe, f, hS.back T3.ext.1, by rw [hfl]⟩)
+      (hH m7 c7 T7.st k7) fun _ => ⟨by rw [hd]; exact hsafe, f, by unfold uriPath; rw [hd]; exact hS.back T3.ext.1, by rw [hfl]⟩)
     have hl := Sm.env.ctxRoom
     rw [show n.toUInt64.toNat = n by simp; omega]
     exact evLoadFld (rr := false) (evFieldVar (o := 312) g0 Sm.env.ctx (by omega)) Sm.env.ctx (by rw [Nat.zero_add]; exact f7)
-  have served0 : n = 0 → Served m3 (joinPath w.dir u) [] := fun e => by subst e; exact H.nil
+  have served0 : n = 0 → Served m3 (joinPath w.dir d) [] := fun e => by subst e; exact H.nil
   by_cases h0 : 0 < n
   rotate_left
   · exact Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st := .memcpy _ _ _) (fun h => absurd h h0) fun _ => ExS.skip) (fin (served0 (by omega)) (by simp; omega) (fun _ _ _ _ => points_nil) H5)

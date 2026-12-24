@@ -144,7 +144,7 @@ theorem Goal.streamAsset (hst : w.StreamOk) (fail : ∀ o s, w.Bad m0 A0 c0 q qo
 
 /-- Any answers of the caller's `read_file`; without that function there are no files. -/
 def BuffersP (w : World) (bin : Bin) (ov : Value) (key : String) (xs : List Buffer) : Prop :=
-  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → Served w.mj (joinPath w.dir u) d) ∧ sectionIdx (fun i => buffer bin (files i) i) ov key = some xs
+  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → Served w.mj (uriPath w.dir u) d) ∧ sectionIdx (fun i => buffer bin (files i) i) ov key = some xs
 
 /-! ### The sections -/
 
@@ -157,7 +157,7 @@ theorem buffers_ok {bin : Bin} (hb : w.BinOk bin) : w.SecOkP 190 128 BufferC (w.
   obtain ⟨r, m', hr, hx, A', c', x, T, H, hs⟩ := sectionP_ok (f := 165) (F := 190) rfl (by omega) (buffer_ok hopt hb) S O hz hv hk ha (d := d)
   refine ⟨r, m', hr, hx, A', c', x, T, H, fun he => ?_⟩
   obtain ⟨h0, h1, h2⟩ := hs he
-  have h3 : ∀ i, ∃ f : Bytes → Option Bytes, (Fld w.c0 88 0 → f = fun _ => none) ∧ (∀ u d, f u = some d → Served w.mj (joinPath w.dir u) d) ∧ (i < (arr ov key).length → ∃ y es, x[i]? = some y ∧ (arr ov key)[i]? = some (.object es) ∧
+  have h3 : ∀ i, ∃ f : Bytes → Option Bytes, (Fld w.c0 88 0 → f = fun _ => none) ∧ (∀ u d, f u = some d → Served w.mj (uriPath w.dir u) d) ∧ (i < (arr ov key).length → ∃ y es, x[i]? = some y ∧ (arr ov key)[i]? = some (.object es) ∧
       buffer bin f i (.object es) = some y) := fun i => by
     by_cases hi : i < (arr ov key).length
     · obtain ⟨y, es, g1, g2, f, g3, g5, g4⟩ := h2 i hi
@@ -306,7 +306,7 @@ structure DocOpts (w : World) (bin : Bin) (req : Bool) (o : Validate.Options) : 
 /-- What the specification says about the model of a document, for some answers
     of the caller's `read_file`. -/
 def Parses (w : World) (bin : Bin) (req : Bool) (doc : Value) (mo : Model) : Prop :=
-  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → Served w.mj (joinPath w.dir u) d) ∧ fromJson bin files req doc = some mo
+  ∃ files : Files, (Fld w.c0 88 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → Served w.mj (uriPath w.dir u) d) ∧ fromJson bin files req doc = some mo
 
 def assetSpec (req : Bool) (doc : Value) : Option Bytes :=
   match obj? doc "asset" with

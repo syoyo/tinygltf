@@ -299,6 +299,9 @@ FUNCTIONS = [
     "tg3__stream_lights",
     "tg3__dir_len",
     "tg3__parse_file_core",
+    # percent-encoded URIs
+    "tg3__hex_digit",
+    "tg3__percent_decode",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown

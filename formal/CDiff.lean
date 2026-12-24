@@ -19,6 +19,8 @@ import GlTF.Json
 import GlTF.JsonTree
 import GlTF.FromJson
 import GlTF.FromJsonModel
+import GlTF.Write
+import Std.Data.HashMap
 import GlTF.C.Semantics
 import GlTF.C.Gen
 import GlTF.C.Push
@@ -756,6 +758,85 @@ def arenaField (kind : String) (req : Bool) (bud : Nat) (bs : List UInt8) : Stri
             s!"1 {f} {xs.length}{out}"
   s!"{minic} | {spec}"
 
+/-! ### The writer -/
+
+/-- The number lexemes of a JSON text, in order. -/
+partial def lexemes (bs : List UInt8) (acc : Array (List UInt8)) : Array (List UInt8) :=
+  match bs with
+  | [] => acc
+  | c :: r =>
+    if c = 0x22 then
+      let rec skip : List UInt8 → List UInt8
+        | 0x5c :: _ :: r => skip r
+        | 0x22 :: r => r
+        | _ :: r => skip r
+        | [] => []
+      lexemes (skip r) acc
+    else if c = 0x2d ∨ Json.isDigit c then
+      let p := fun (b : UInt8) => Json.isDigit b || b == 0x2d || b == 0x2b || b == 0x2e || b == 0x45 || b == 0x65
+      lexemes (r.dropWhile p) (acc.push (c :: r.takeWhile p))
+    else lexemes r acc
+
+partial def numbersOf (v : Json.Value) (acc : Array (Option Json.Binary64)) : Array (Option Json.Binary64) :=
+  match v with
+  | .int _ => acc.push none
+  | .real x => acc.push (some x)
+  | .array vs => vs.foldl (fun a v => numbersOf v a) acc
+  | .object es => es.foldl (fun a e => numbersOf e.2 a) acc
+  | _ => acc
+
+/-- The JSON text in a file and its BIN chunk. -/
+def docOf (bs : List UInt8) : Option (FromJson.Bin × List UInt8) :=
+  if bs.take 4 == [0x67, 0x6C, 0x54, 0x46] then
+    match Glb.parseFrame bs with
+    | .error _ => none
+    | .ok f => some (some (if f.hasBin then some { bytes := (bs.drop f.binOff).take f.binLen } else none),
+        (bs.drop f.jsonOff).take f.jsonLen)
+  else some (none, bs)
+
+def readFull (bs : List UInt8) : Option Write.WModel := do
+  let (bin, src) ← docOf bs
+  Write.readDoc bin (fun _ _ => none) true (← Json.parseDocument false src)
+
+/-- Without the extensions as they were read, like a model made by hand. -/
+def stripExts (m : Write.WModel) : Write.WModel :=
+  let s := fun (e : Write.Ext) => { e with exts := [] }
+  { m with ext := s m.ext, nodes := m.nodes.map fun x => { x with ext := s x.ext }
+           materials := m.materials.map fun x => { x with ext := s x.ext }
+           scenes := m.scenes.map fun x => { x with ext := s x.ext } }
+
+/-- What the writer makes of `m`. The texts of doubles are taken from `out`, the
+    file that C wrote, if they are correct (`fmtOk`); all else is specified. -/
+def writeSpec (o : Write.Options) (m : Write.WModel) (out : List UInt8) : String × List UInt8 :=
+  let xs := numbersOf (Write.toJson o.defaults o.embed m) #[]
+  let ls := match docOf out with | some (_, t) => lexemes t #[] | none => #[]
+  let tbl := (xs.zip ls).foldl (fun (t : Std.HashMap Nat (List UInt8)) (x, l) =>
+    match x with | some x => t.insertIfNew x.toBits l | none => t) {}
+  let fmt := fun (x : Json.Binary64) => (tbl.get? x.toBits).getD (str "?")
+  let ok := xs.all fun x => match x with
+    | none => true
+    | some x => match Json.parseNumber (fmt x) with
+      | some (n, []) => match (Json.numberValue false n).bind FromJson.toDouble? with
+        | some y => y.toBits == x.toBits
+        | none => false
+      | _ => false
+  match Write.write fmt o m with
+  | none => ("W", [])
+  | some bs => ((if ok then "" else "BADFMT ") ++ hexOf bs, bs)
+
+def writerLine (flags : Nat) (bs out : List UInt8) : String :=
+  let bit := fun k => flags / 2 ^ k % 2 = 1
+  let o : Write.Options := ⟨bit 0, bit 1, bit 2, bit 3, bit 4⟩
+  match readFull bs with
+  | none => "P"
+  | some m =>
+    let (s, b1) := writeSpec o (if bit 5 then stripExts m else m) out
+    if s = "W" then s else
+    match readFull b1 with
+    | none => s ++ " P"
+    | some m2 => let (s2, b2) := writeSpec o m2 out
+      s ++ (if s2 = "W" then " W" else if b2 = b1 then " =" else " ~")
+
 def runLine (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
   | ["frame", hex] =>
@@ -1005,7 +1086,7 @@ def runLine (line : String) : String :=
         let dir := if kind == "f" then FromJson.dirOf name else name
         let calls := (List.range 64).map (scriptAt cb.script)
         let files : FromJson.Files := fun i u => if flags.toNat! % 2 = 1 then match (mo.buffers[i]?).map GlTF.Buffer.data with
-          | some (.bytes d) => if calls.any (fun s => fileOf s (FromJson.joinPath dir u) == some d) then some d else none
+          | some (.bytes d) => if calls.any (fun s => fileOf s (FromJson.uriPath dir u) == some d) then some d else none
           | _ => none
           else none
         let src := if kind == "f" then (fileOf cb.script name).getD [] else h hex
@@ -1162,6 +1243,9 @@ def runLine (line : String) : String :=
       | none => s!"0 {epos}"
       | some (dec, rest) => s!"1 {if dec = [] then "-" else hexOf dec} {bs.length - rest.length}"
     s!"{minic} | {spec}"
+  | ["wr", flags, hex, out] =>
+    let s := writerLine flags.toNat! (parseHex hex) (if out = "." then [] else parseHex out)
+    s!"{s} | {s}"
   | ["doc", fstr, hex] =>
     let bs := if hex = "." then [] else parseHex hex
     let f32 := fstr == "1"

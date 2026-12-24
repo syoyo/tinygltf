@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FORMAL = os.path.join(ROOT, "formal")
@@ -610,8 +611,9 @@ def entry_cases(rng, n):
 
 
 def join_path(d, uri):
-    """The path of an external file (`joinPath` in the specification)."""
+    """The path of an external file (`uriPath` in the specification)."""
     d = d or b""
+    uri = urllib.parse.unquote_to_bytes(uri)
     return d + (b"" if d == b"" or d[-1:] in (b"/", b"\\") else b"/") + uri
 
 
@@ -636,7 +638,9 @@ def cb_cases(rng, n):
             b = {"byteLength": rng.choice([0, 1, 4, 16])}
             r = rng.random()
             if r < 0.75:
-                b["uri"] = rng.choice(["a.bin", "d/b.bin", "../x", "/x", "c:x", "\\\\x", "a/../b", "", "x" * rng.choice([1, 200, 4090, 4094, 4095, 4096, 5000])])
+                b["uri"] = rng.choice(["a.bin", "d/b.bin", "../x", "/x", "c:x", "\\\\x", "a/../b", "",
+                                       "a%20b.bin", "%2e%2E/x", "a/%2e./b", "%2Fx", "%5cx", "c%3ax", "a%00b", "%", "%4", "%4g%g4%41", "%25%32%30", "x%", "%c3%A9/%zz",
+                                       "%41" * rng.choice([100, 1365, 4000]), "x" * rng.choice([1, 200, 4090, 4094, 4095, 4096, 5000])])
             elif r < 0.85:
                 b["uri"] = "data:application/octet-stream;base64,AAAA"
             if rng.random() < 0.1:
@@ -727,7 +731,7 @@ def cb_cases(rng, n):
         if kind == "f":
             name = rng.choice([b"m.gltf", b"/m.gltf", b"\\m.gltf", b"d/m.gltf", b"d\\m.gltf", b"a/b\\m", b"a\\b/m", b"//m", b"a//m", b"d/"])
             base = dir_of(name)
-        us = [rng.choice(["a.bin", "b.bin", "d/a.bin", "d\\a.bin", "a", "a.bin/", "%20", "a b", "\u00e9"]) for _ in range(rng.randint(1, 4))]
+        us = [rng.choice(["a.bin", "b.bin", "d/a.bin", "d\\a.bin", "a", "a.bin/", "%20", "a b", "\u00e9", "a%20b", "%61.bin", "d%2Fa.bin", "%%41", "%2541", "%C3%a9", "%6", "a%", "%6f%6Fa", "%6g%6G", "%3/%3:%3@%3`", "%a0%A0%f9%F9", "%:0%/0%@0%`0%g0%G0"]) for _ in range(rng.randint(1, 4))]
         d = json.dumps({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 1, "uri": u} for u in us]}).encode()
         keys = [join_path(base, u.encode()) for u in us]
         r = rng.random()
@@ -743,6 +747,127 @@ def cb_cases(rng, n):
         out.append("cbf " + tail)
         out.append("cbferr " + tail)
     return out
+
+
+def writer_cases(rng, n):
+    """`wr` lines: the writer, on models read from (mutated) documents. The
+    Lean side also gets the file that C wrote, for the digits of doubles."""
+    out = []
+
+    def number():
+        r = rng.random()
+        if r < 0.2:
+            return rng.choice([0, -0.0, 1.0, 0.5, 1e15, 1e16, 1e17, 1e21, 1e22, 1e23, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308,
+                               9007199254740993, 0.1, 0.3, 2 / 3, 1 - 2**-53, 1 + 2**-52, 1e-5, 1e-4, 123456789012345680.0, 2**63, 2**53 + 0.0])
+        if r < 0.5:
+            x = struct.unpack("<d", rng.randbytes(8))[0]
+            return x if x == x and abs(x) != float("inf") else 1.5
+        if r < 0.7:
+            return rng.choice([-1, 1]) * rng.getrandbits(rng.randint(1, 63))
+        return round(rng.uniform(-100, 100), rng.randint(0, 6))
+
+    def value(depth):
+        r = rng.random()
+        if depth and r < 0.2:
+            return [value(depth - 1) for _ in range(rng.randrange(4))]
+        if depth and r < 0.45:
+            return {text(): value(depth - 1) for _ in range(rng.randrange(4))}
+        if r < 0.6:
+            return text()
+        return rng.choice([None, True, False]) if r < 0.7 else number()
+
+    def text():
+        return "".join(chr(rng.choice([rng.randrange(1, 32), 34, 92, 47, 127, rng.randrange(32, 127), rng.randrange(97, 123), 233, 0x4E00, 0x1F600]))
+                       for _ in range(rng.randrange(5)))
+
+    def fill(v):
+        """Other values for some numbers and extras."""
+        for k, e in v.items() if isinstance(v, dict) else enumerate(v):
+            if k in ("extras", "X_y"):
+                v[k] = value(3)
+            elif isinstance(e, float) and rng.random() < 0.5:
+                v[k] = number()
+            elif isinstance(e, (dict, list)):
+                fill(e)
+
+    for line in model_cases(rng, n):
+        w = line.split()
+        doc = json.loads(bytes.fromhex(w[-1]))
+        if isinstance(doc, dict) and rng.random() < 0.8:
+            fill(doc)
+        d = json.dumps(doc).encode()
+        if rng.random() < 0.1:  # the same members twice
+            d = d[:-1] + b"," + d[1:] if len(d) > 2 else d
+        if rng.random() < 0.4:
+            d = glb_file(rng, d, rng.choice([None, 0, 1, 4, 5, 100]), rng.random() < 0.3)
+        out.append(f"wr {rng.choice([0, 1, 2, 3, 4, 5, 6, 7]) + rng.choice([0, 0, 8, 24]) + rng.choice([0, 0, 0, 32])} {d.hex()}")
+    # data of every length, embedded and as a BIN chunk
+    for k in range(40):
+        data = rng.randbytes(k)
+        for fl in (0, 4, 8, 12, 24):
+            d = json.dumps({"asset": {"version": "2.0"}, "buffers": [{"byteLength": k}]}).encode()
+            js = d + b" " * (-len(d) % 4)
+            body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", k, 0x004E4942) + data
+            body += bytes(-len(body) % 4)
+            out.append(f"wr {fl} {(b'glTF' + struct.pack('<II', 2, 12 + len(body)) + body).hex()}")
+    # members that are only written sometimes, one at a time
+    for sect, o in WRITER_EDGES:
+        d = {"asset": {"version": "2.0"}}
+        if "." in sect:
+            name, key = sect.split(".")
+            d["extensions"] = {name: {key: [o]}}
+        else:
+            d[sect] = o if sect in ("asset", "scene") else [o]
+        for fl in (0, 2, 32, 34):
+            out.append(f"wr {fl} {json.dumps(d).encode().hex()}")
+    return out
+
+
+def _writer_edges():
+    ex = {"extras": 1}
+    out = [("asset", {"version": "2.0", **ex}), ("scene", 0), ("skins", {"joints": []}), ("skins", {"joints": [0], "skeleton": 0}),
+           ("skins", {"joints": [0], "inverseBindMatrices": 0}), ("cameras", {"type": ""}), ("scenes", {"nodes": [0]}),
+           ("scenes", {"extensions": {"KHR_audio": {"emitters": [0], "x": 1}}}), ("files", {"uri": "a", "mimeType": "b", **ex})]
+    pbr = [ex, {"id": "p"}, {"extensions": {"X": {}}}, {"metallicFactor": 0.5}, {"roughnessFactor": 0.5}, {"baseColorTexture": {"index": 0}},
+           {"metallicRoughnessTexture": {"index": 0, "texCoord": 1}}] + [{"baseColorFactor": [0.5 if i == j else 1 for i in range(4)]} for j in range(4)]
+    out += [("materials", {"pbrMetallicRoughness": p}) for p in pbr]
+    out += [("materials", m) for m in [{"alphaMode": "MASK"}, {"alphaCutoff": 0.25}, {"doubleSided": True}, {"normalTexture": {"index": 0, "scale": 0}},
+            {"occlusionTexture": {"index": 0, "strength": 0}}, {"emissiveTexture": {"index": 0}}, {"extensions": {"MSFT_lod": {"ids": [1], "x": 2}}}]
+            + [{"emissiveFactor": [0.5 if i == j else 0 for i in range(3)]} for j in range(3)]]
+    for key, dflt in (("translation", [0, 0, 0]), ("rotation", [0, 0, 0, 1]), ("scale", [1, 1, 1])):
+        out += [("nodes", {key: [0.5 if i == j else x for i, x in enumerate(dflt)]}) for j in range(len(dflt))]
+    out += [("nodes", m) for m in [{"mesh": 0}, {"skin": 0}, {"camera": 0}, {"weights": [0]}, {"children": [0]}, {"matrix": [0] * 16},
+            {"extensions": {"KHR_lights_punctual": {"light": 0, "x": 1}, "KHR_audio": {"emitter": 0}, "MSFT_lod": {"ids": [0]}}}]]
+    for t in ("perspective", "orthographic", "other"):
+        out.append(("cameras", {"type": t, "perspective": {"yfov": 1, "znear": 0.5, "zfar": 2, "aspectRatio": 0.5, **ex},
+                                "orthographic": {"xmag": 1, "ymag": 2, "zfar": 3, "znear": 0, "id": "o"}}))
+        out.append(("cameras", {"type": t, "perspective": {"yfov": 1, "znear": 0.5, "zfar": 0, "aspectRatio": -1},
+                                "orthographic": {"xmag": 0, "ymag": 0, "zfar": 0, "znear": 0}}))
+    for t in ("spot", "point", ""):
+        for m in ({}, {"spot": {"innerConeAngle": 0.25}}, {"spot": {"outerConeAngle": 0.5}}, {"spot": ex}, {"color": [1, 1, 0.5]},
+                  {"color": [1, 0.5, 1]}, {"color": [0.5, 1, 1]}, {"intensity": 0}, {"range": 2}):
+            out.append(("KHR_lights_punctual.lights", {"type": t, **m}))
+    for m in [{}, ex, {"id": "p"}] + [{k: 0.5} for k in ("coneInnerAngle", "coneOuterAngle", "coneOuterGain", "maxDistance", "refDistance", "rolloffFactor")]:
+        out.append(("KHR_audio.emitters", {"positional": m}))
+    out += [("KHR_audio.emitters", m) for m in [{"gain": 0.5}, {"loop": True}, {"playing": True}, {"type": "a"}, {"distanceModel": "b"}, {"source": 0}]]
+    out += [("KHR_audio.sources", m) for m in [{}, {"uri": "a"}, {"bufferView": 0}, {"mimeType": "b"}]]
+    acc = {"componentType": 5126, "count": 1, "type": "SCALAR"}
+    sp = {"count": 1, "indices": {"bufferView": 0, "componentType": 5123}, "values": {"bufferView": 0}}
+    out += [("accessors", {**acc, **m}) for m in [{"normalized": True}, {"byteOffset": 4}, {"bufferView": 0}, {"min": [0]}, {"max": [0]}, {"sparse": sp},
+            {"sparse": {**sp, "indices": {**sp["indices"], "byteOffset": 2, **ex}, **ex}}, {"sparse": {**sp, "values": {"bufferView": 1, "byteOffset": 2, **ex}}}]]
+    bv = {"buffer": 0, "byteLength": 1}
+    out += [("bufferViews", {**bv, **m}) for m in [{"byteOffset": 1}, {"byteStride": 4}, {"byteStride": 252}, {"target": 34962}]]
+    out += [("samplers", m) for m in [{"wrapS": 33071}, {"wrapT": 33071}, {"minFilter": 0}, {"magFilter": 0}]]
+    out += [("textures", m) for m in [{"sampler": 0}, {"source": 0}]]
+    out += [("images", m) for m in [{"uri": "a"}, {"bufferView": 0, "mimeType": "b"}]]
+    out += [("animations", {"channels": [{"sampler": 0, "target": t}], "samplers": [{"input": 0, "output": 1, **i}]})
+            for t, i in [({"path": ""}, {}), ({"path": "scale", "node": 0, **ex}, {"interpolation": "STEP", **ex})]]
+    prim = [{}, {"mode": 0}, {"indices": 0}, {"material": 0}, {"attributes": {"A": 0, "B": 1}}, {"targets": [{}, {"A": 0}]}, ex]
+    out += [("meshes", {"primitives": [m]}) for m in prim] + [("meshes", {"primitives": [{}], "weights": [0]})]
+    return out
+
+
+WRITER_EDGES = _writer_edges()
 
 
 def run_sharded(cmd, lines):
@@ -774,7 +899,7 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n) + cb_cases(rng, n)
+    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n) + cb_cases(rng, n) + writer_cases(rng, n)
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
@@ -782,7 +907,8 @@ def main():
                                "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
         c_out = run_sharded([exe], lines)
     subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
-    lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lines)
+    lean_in = [f"{l} {c.split()[0] if len(c) > 1 else '.'}" if l.startswith("wr ") else l for l, c in zip(lines, c_out)]
+    lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lean_in)
     bad = 0
     for line, c, l in zip(lines, c_out, lean_out):
         minic, spec = [x.strip() for x in l.split("|")]

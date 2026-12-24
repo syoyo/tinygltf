@@ -159,8 +159,22 @@ def uriSafe (u : Bytes) : Prop :=
     (i = 0 ∨ isSep (u.getD (i - 1) 0)) ∧ (i + 2 = u.length ∨ isSep (u.getD (i + 2) 0)))
 instance (u : Bytes) : Decidable (uriSafe u) := by unfold uriSafe; infer_instance
 
-/-- The path of the external file `uri`: the base directory, a separator unless
-    the directory is empty or ends with one, and the URI as it is. -/
+/-- Percent-decoding: `%XX` stands for the byte with that hexadecimal value. A
+    `%` without two hexadecimal digits after it stands for itself. -/
+def percentDecode : Bytes → Bytes
+  | [] => []
+  | c :: r =>
+    match c, r with
+    | 0x25, x :: y :: r' =>
+      match hexVal x, hexVal y with
+      | some hi, some lo => UInt8.ofNat (hi * 16 + lo) :: percentDecode r'
+      | _, _ => 0x25 :: percentDecode (x :: y :: r')
+    | c, r => c :: percentDecode r
+termination_by u => u.length
+
+/-- The path of the external file with the decoded name `uri`: the base
+    directory, a separator unless the directory is empty or ends with one, and
+    the name. -/
 def joinPath (dir uri : Bytes) : Bytes :=
   (if dir = [] ∨ isSep (dir.getD (dir.length - 1) 0) then dir else dir ++ [47]) ++ uri
 
@@ -171,6 +185,9 @@ def dirLen (path : Bytes) : Nat :=
 
 /-- The directory part of a path. -/
 def dirOf (path : Bytes) : Bytes := path.take (dirLen path)
+
+/-- The path of the external file with the URI `uri` as it is in the document. -/
+def uriPath (dir uri : Bytes) : Bytes := joinPath dir (percentDecode uri)
 
 /-- The files outside the document: `files i uri` is the contents of the file
     that was read for entry `i` of `buffers`, which has the URI `uri`, and
@@ -195,7 +212,7 @@ def buffer (bin : Bin) (file : Bytes → Option Bytes) (idx : Nat) (o : Value) :
     match dataUriBytes uri with
     | some bs => return { byteLength, dataCount := bs.length.toUInt64, data := .bytes bs }
     | none => if 0 < byteLength.toNat then none else return { byteLength }
-  else if uriSafe uri then
+  else if uriSafe (percentDecode uri) then
     match file uri with
     | some bs => return { byteLength, dataCount := bs.length.toUInt64, data := .bytes bs }
     | none => none
