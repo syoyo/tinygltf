@@ -651,8 +651,21 @@ Block `extBlockId` stands for the world of the callbacks. It holds the ids of
 the files that `read_file` handed out and `free_file` has not taken back, the
 last one first, and then a script: arbitrary bytes that decide what the
 callbacks will do. The program never looks at the block, and the theorems hold
-for every script, so for every behaviour the contract allows. A script that has
-run out reads as zeros (files cannot be read, streaming continues). -/
+for every script, so for every behaviour the contract allows.
+
+A script is a sequence of answers, one for each call of `read_file` or of a
+stream callback. The first byte of an answer is its kind:
+
+* 0: failure; 16 bytes that a failed `read_file` leaves in its outputs.
+* 1: success without data; 8 bytes with the size that `read_file` reports.
+* 2: a file, but only for one path; `read_file` fails for all others.
+* else: a file, whatever the path.
+
+The last two hold the length of a path (4 bytes), the path, the length of the
+file (4 bytes) and its contents. A stream callback returns the 4 bytes after the
+kind. How long an answer is does not depend on the question, so the answer to
+the k-th call is at a fixed place (`scriptAt`). A script that has run out reads
+as zeros. -/
 
 def extBlockId : Nat := 4099
 
@@ -664,9 +677,36 @@ def extMk (opens : List Nat) (script : List UInt8) : Block :=
 /-- The first `n` bytes of a script. -/
 def scriptTake (s : List UInt8) (n : Nat) : List UInt8 := s.take n ++ List.replicate (n - s.length) 0
 
-/-- What `read_file` does: the return value, the bytes it leaves in `*out_data`
-    and `*out_size`, the memory with the new file, the file's id, and the rest
-    of the script.
+def scriptNum (s : List UInt8) (o : Nat) : Nat := decodeLE (scriptTake (s.drop o) 4)
+
+/-- The path in an answer that is a file, what follows it, and the contents. -/
+def scriptKey (s : List UInt8) : List UInt8 := (s.drop 5).take (scriptNum s 1)
+def scriptBody (s : List UInt8) : List UInt8 := (s.drop 5).drop (scriptKey s).length
+def scriptData (s : List UInt8) : List UInt8 := ((scriptBody s).drop 4).take (scriptNum (scriptBody s) 0)
+
+/-- The script after the first answer. -/
+def scriptNext (s : List UInt8) : List UInt8 :=
+  match (scriptTake s 1).headD 0 with
+  | 0 => s.drop 17
+  | 1 => s.drop 9
+  | _ => ((scriptBody s).drop 4).drop (scriptData s).length
+
+/-- The script after `k` calls. -/
+def scriptAt (s : List UInt8) : Nat → List UInt8
+  | 0 => s
+  | k + 1 => scriptNext (scriptAt s k)
+
+/-- The file that the first answer of the script gives for `path`. Success
+    without data is a file without bytes if the size is 0. -/
+def fileOf (s path : List UInt8) : Option (List UInt8) :=
+  match (scriptTake s 1).headD 0 with
+  | 0 => none
+  | 1 => if decodeLE (scriptTake (s.drop 1) 8) = 0 then some [] else none
+  | 2 => if scriptKey s = path then some (scriptData s) else none
+  | _ => some (scriptData s)
+
+/-- What `read_file` does for `path`: the return value, the bytes it leaves in
+    `*out_data` and `*out_size`, the memory with the new file, and the file's id.
 
     * It returns 0, and the outputs hold garbage.
     * It returns nonzero without data: `*out_data` is null, `*out_size` is
@@ -674,16 +714,15 @@ def scriptTake (s : List UInt8) (n : Nat) : List UInt8 := s.take n ++ List.repli
     * It returns nonzero with a file: a fresh block of `*out_size` bytes (less
       than 4 GiB) with arbitrary contents. This needs memory, and a free entry
       in the list of open files (`full`), which has 2^32 - 1. -/
-def extAnswer (m : Mem) (full : Bool) (s : List UInt8) : Res (Nat × List UInt8 × List UInt8 × Mem × Option Nat × List UInt8) :=
-  match (scriptTake s 1).headD 0 with
-  | 0 => .ok (0, scriptTake (s.drop 1) 8, scriptTake (s.drop 9) 8, m, none, s.drop 17)
-  | 1 => .ok (1, encodeLE 8 0, scriptTake (s.drop 1) 8, m, none, s.drop 9)
-  | tag =>
-    let data := (s.drop 5).take (decodeLE (scriptTake (s.drop 1) 4))
-    match (if full then .ok (none, m) else allocStep m data.length) with
-    | .ok (some id, m') => .ok (tag.toNat, encodeLE 8 (ptrPack (.ptr id 0)), encodeLE 8 data.length,
-        m'.upd id data, some id, (s.drop 5).drop data.length)
-    | _ => .ok (0, encodeLE 8 0, encodeLE 8 0, m, none, (s.drop 5).drop data.length)
+def extAnswer (m : Mem) (full : Bool) (path s : List UInt8) : Res (Nat × List UInt8 × List UInt8 × Mem × Option Nat) :=
+  let tag := (scriptTake s 1).headD 0
+  if tag = 1 then .ok (1, encodeLE 8 0, scriptTake (s.drop 1) 8, m, none)
+  else match fileOf s path with
+    | none => .ok (0, scriptTake (s.drop 1) 8, scriptTake (s.drop 9) 8, m, none)
+    | some data =>
+      match (if full then .ok (none, m) else allocStep m data.length) with
+      | .ok (some id, m') => .ok (tag.toNat, encodeLE 8 (ptrPack (.ptr id 0)), encodeLE 8 data.length, m'.upd id data, some id)
+      | _ => .ok (0, encodeLE 8 0, encodeLE 8 0, m, none)
 
 /-- The contract of the callbacks. The function pointer comes first in the
     arguments and must not be null; `user_data` is left out.
@@ -705,7 +744,8 @@ def extStep (k : ExtCall) (m : Mem) (vs : List Val) : Res (Val × Mem) :=
     | .readFile, [.ptr _ _, .ptr pb po, .ptr nb no, .ptr b o, .int _ len] => do
       let path ← readBytes m b o (len + 1)
       guard (path[len]? == some 0)
-      let (r, pv, nv, m1, id, s) ← extAnswer m (decide (4294967295 ≤ decodeLE (blk.take 4))) (blk.drop h)
+      let s := scriptNext (blk.drop h)
+      let (r, pv, nv, m1, id) ← extAnswer m (decide (4294967295 ≤ decodeLE (blk.take 4))) (path.take len) (blk.drop h)
       let m2 ← writeBytes m1 pb po pv
       let m3 ← writeBytes m2 nb no nv
       let blk' := match id with
@@ -722,7 +762,7 @@ def extStep (k : ExtCall) (m : Mem) (vs : List Val) : Res (Val × Mem) :=
     | .stream size, [.ptr _ _, .ptr b o] => do
       let _ ← readBytes m b o size
       let s := blk.drop h
-      pure (.int IntTy.u32 (decodeLE (scriptTake s 4)), m.upd extBlockId (blk.take h ++ s.drop 4))
+      pure (.int IntTy.u32 (scriptNum s 1), m.upd extBlockId (blk.take h ++ scriptNext s))
     | _, _ => .ub
 
 mutual

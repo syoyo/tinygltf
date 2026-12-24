@@ -149,10 +149,17 @@ theorem RoArg.move {v : Val} (h : RoArg m S v n) (k : ∀ b o, v = .ptr b o → 
   · exact Or.inl h
   · exact Or.inr ⟨b, o, blk, rfl, h1, h2, (k b o rfl).trans h3, h4⟩
 
+/-- `dir` is the string that `v` points at, `n` bytes; null is the empty string. -/
+def DirArg (m : Mem) (v : Val) (n : Nat) (dir : Bytes) : Prop :=
+  v = .null ∧ dir = [] ∨ ∃ b o blk, v = .ptr b o ∧ m b = some blk ∧ dir = (blk.drop o).take n
+
+theorem DirArg.move {v : Val} {n : Nat} {dir : Bytes} (h : DirArg m v n dir) (k : ∀ b o, v = .ptr b o → m' b = m b) : DirArg m' v n dir :=
+  h.imp id fun ⟨b, o, blk, e, h1, h2⟩ => ⟨b, o, blk, e, (k b o e).trans h1, h2⟩
+
 /-- What the caller of the core provides: the scratch objects `ctx`, `doc` and
     `work`, the output model, the input block and the options, in different
     blocks. The input may hold any bytes. -/
-structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P : POpts) (bv : Val) (bl : Nat) (sc : Bytes) : Prop where
+structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P : POpts) (bv : Val) (bl : Nat) (dir sc : Bytes) : Prop where
   inv : AllocInv m
   lit : m 4096 = some Gen.literals
   ctx : Room m cb 4416
@@ -168,23 +175,27 @@ structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P :
   /-- the base directory with its length -/
   base : RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] bv bl
   baseLen : bl < 4294967296
+  /-- which is the directory `dir` -/
+  dirEq : DirArg m bv bl dir
   /-- the table of stream callbacks: null, or 128 readable bytes -/
   stream : P.stream = 0 ∨ ∃ b o, P.stream = ptrPack (.ptr b o) ∧ RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] (.ptr b o) 128
   nodup : [cb, db, wb, q, ib, 4096, allocMetaBlockId, extBlockId].Nodup
 
 /-- `mo` is the model of `doc` by the specification, for some answers of
-    `read_file` about the external buffers. Without `read_file` there are none;
-    otherwise each file is one that the callbacks' script `sc` delivers. -/
-def ParsesP (P : POpts) (sc : Bytes) (bin : Bin) (doc : Value) (mo : Model) : Prop :=
-  ∃ files : Files, (P.read = 0 → files = fun _ => none) ∧ (∀ i d, files i = some d → ∃ k, d = scriptData (sc.drop k)) ∧ fromJson bin files P.reqAsset doc = some mo
+    `read_file` about the external buffers. Without `read_file` there are none.
+    Otherwise the file of a buffer with the URI `u` is the answer to a call for
+    the path of `u` in the base directory `dir`: for some `k`, it is what the
+    callbacks' script `sc` gives for that path in call `k`. -/
+def ParsesP (P : POpts) (dir sc : Bytes) (bin : Bin) (doc : Value) (mo : Model) : Prop :=
+  ∃ files : Files, (P.read = 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → ∃ k, fileOf (scriptAt sc k) (joinPath dir u) = some d) ∧ fromJson bin files P.reqAsset doc = some mo
 
 /-- The text `src` is a JSON document that has a model by the specification,
     the model passes validation, and the output struct holds it, in the memory
     of the arena that the struct owns. This includes the bytes of the buffers
     (`BufferC`), except those that `borrow_input_buffers` leaves in the input:
     for them the struct holds the address. -/
-def Parsed (m' : Mem) (q qo : Nat) (src : Bytes) (P : POpts) (sc : Bytes) (bin : Bin) : Prop :=
-  ∃ doc mo ap A mblk, parseDocument P.f32 src = some doc ∧ ParsesP P sc bin doc mo ∧
+def Parsed (m' : Mem) (q qo : Nat) (src : Bytes) (P : POpts) (dir sc : Bytes) (bin : Bin) : Prop :=
+  ∃ doc mo ap A mblk, parseDocument P.f32 src = some doc ∧ ParsesP P dir sc bin doc mo ∧
     Validate.validate P.vo mo = .ok ∧ ArenaAt m' ap A ∧ At m' q qo (encodeLE 8 (ptrPack (.ptr ap 0))) ∧
     World.ModelC q qo mo m' ∧ Nonempty (ModelLayout m' q qo mblk mo)
 
@@ -210,9 +221,9 @@ theorem Wr.live {d n : Nat} (h : Wr q d n m m') : ∀ x b, m x = some b → ∃ 
 /-- What a parse with return code `r` leaves behind. Whatever the code, only
     the scratch objects and the output model have changed among the blocks of
     the caller, and the allocator is consistent. Code 0 (`TG3_OK`) means `Parsed`. -/
-def TextPost (m m' : Mem) (cb db wb q qo : Nat) (src : Bytes) (P : POpts) (sc : Bytes) (bin : Bin) (r : Nat) : Prop :=
+def TextPost (m m' : Mem) (cb db wb q qo : Nat) (src : Bytes) (P : POpts) (dir sc : Bytes) (bin : Bin) (r : Nat) : Prop :=
   r < 4294967296 ∧ AllocInv m' ∧ Fr [cb, db, wb, allocMetaBlockId, extBlockId] q qo m m' ∧
-  (r = 0 → Kept m q (fun m' => Parsed m' q qo src P sc bin) m') ∧ World.ExtTo (P.free ≠ 0) m m'
+  (r = 0 → Kept m q (fun m' => Parsed m' q qo src P dir sc bin) m') ∧ World.ExtTo (P.free ≠ 0) m m'
 
 theorem World.ModelInit.arena {av : Nat} (h : World.ModelInit 0 q qo m) (w : Wr q (qo + 0) 8 m m') (a : At m' q (qo + 0) (encodeLE 8 av)) :
     World.ModelInit av q qo m' :=
@@ -222,19 +233,19 @@ theorem World.ModelInit.same {av : Nat} (h : World.ModelInit av q qo m) (e : m' 
   ⟨h.1.same e, h.2.1.same e, h.2.2.1.same e, h.2.2.2.same e⟩
 
 /-- The world of the model builder after a successful JSON parse. -/
-def world6 (ap cb db ib : Nat) (ids : List Nat) (R : Nat → Prop) (mj : Mem) (c0 : Block) : World :=
-  ⟨ap, cb, fun x => x = 4096 ∨ x = ib ∨ x = db ∨ x ∈ ids ∨ R x, mj, c0⟩
+def world6 (ap cb db ib : Nat) (ids : List Nat) (R : Nat → Prop) (mj : Mem) (c0 : Block) (dir : Bytes) : World :=
+  ⟨ap, cb, fun x => x = 4096 ∨ x = ib ∨ x = db ∨ x ∈ ids ∨ R x, mj, c0, dir⟩
 
-theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp sc : Bytes} {opv ev bdv bv wv : Val} {P : POpts} {bin : Bin}
-    (E : Env6 m cb db wb q qo ib inp opv P bv bl sc) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp P.borrow bin isb bdv bsz) (herr : errArg ev = true)
+theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp dir sc : Bytes} {opv ev bdv bv wv : Val} {P : POpts} {bin : Bin}
+    (E : Env6 m cb db wb q qo ib inp opv P bv bl dir sc) (hM : World.ModelInit 0 q qo m) (hj : jo + jl ≤ inp.length) (B : BinArg ib inp P.borrow bin isb bdv bsz) (herr : errArg ev = true)
     (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
       .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) :
     ∃ r m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some i) 213 args) .normal ⟨lc.upd i (.int IntTy.u32 r), m', false⟩ ∧
-      TextPost m m' cb db wb q qo (valueSlice inp jo (jo + jl)) P sc bin r := by
-  obtain ⟨hI, hlit, hRc, hRd, hRw, hRq, hinp, hil, hopt, hbud, hext, hbase, hbll, hstr, hnd⟩ := E
+      TextPost m m' cb db wb q qo (valueSlice inp jo (jo + jl)) P dir sc bin r := by
+  obtain ⟨hI, hlit, hRc, hRd, hRw, hRq, hinp, hil, hopt, hbud, hext, hbase, hbll, hdir, hstr, hnd⟩ := E
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true, not_false_eq_true] at hnd
   obtain ⟨⟨n1, n2, n3, n4, n5, n6, v1⟩, ⟨n7, n8, n9, n10, n11, v2⟩, ⟨n12, n13, n14, n15, v3⟩, ⟨n16, n17, n18, v4⟩, ⟨n19, n20, v5⟩, ⟨n21, v6⟩, v7⟩ := hnd
-  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ TextPost m s.mem cb db wb q qo (valueSlice inp jo (jo + jl)) P sc bin r)
+  suffices X : World.Wp (fun o s => ∃ r, o = .ret (some (.int IntTy.u32 r)) ∧ TextPost m s.mem cb db wb q qo (valueSlice inp jo (jo + jl)) P dir sc bin r)
       (frameLocals [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] [.ptr cb 0, .ptr db 0, .ptr wb 0, .ptr q qo, ev, .ptr ib jo, .int IntTy.u64 jl,
         .int IntTy.i32 isb, bdv, .int IntTy.u64 bsz, bv, .int IntTy.u32 bl, opv, wv]) m Gen.tg3__parse_text.body by
     obtain ⟨o, s', hx, r, rfl, h⟩ := X
@@ -527,7 +538,7 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp sc : Bytes} {opv ev 
   have extE : me extBlockId = m extBlockId := (kbe _ (Ne.symm v3) (Ne.symm v4)).trans (kab _ (Ne.symm v3) (Ne.symm v7) ⟨_, hx0⟩)
   have extJ : mj extBlockId = m extBlockId := (kj ⟨_, extE.trans hx0⟩ (Ne.symm v2) (Ne.symm v3) (Ne.symm v7) (Ne.symm v1)).trans extE
   have hxI : extBlockId ∉ ids := hidE ⟨_, extE.trans hx0⟩
-  let w := world6 ap cb db ib ids R mj c0
+  let w := world6 ap cb db ib ids R mj c0 dir
   have flg : ∀ k, 284 ≤ k → k + 4 ≤ 4416 → flagAt c0 k = 0 := fun k h1 h2 => by
     have := ((gz.at (d := k) (k := 4) h1 (by omega)).get hc0).2
     rw [encodeLE_length] at this
@@ -572,22 +583,29 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp sc : Bytes} {opv ev 
   have f4 : ∀ {k v}, Fld32 bs k v → Fld32 c0 (16 + k) v := fun h => (g16.sub4 h).fld32 hc0 h.2.2
   obtain ⟨B1, B2, B3⟩ := B
   have ro : ∀ {b o n}, RoArg m [cb, db, wb, q, allocMetaBlockId, extBlockId] (.ptr b o) n →
-      ∃ blk, w.J b ∧ b < 4294967295 ∧ o < 4294967296 ∧ mj b = some blk ∧ o + n ≤ blk.length := fun {b o n} h => by
+      ∃ blk, w.J b ∧ b < 4294967295 ∧ o < 4294967296 ∧ mj b = some blk ∧ o + n ≤ blk.length ∧ m b = some blk := fun {b o n} h => by
     rcases h with h | ⟨b', o', blk, h, h1, h2, h3, h4⟩
     · cases h
     · injection h with e1 e2; subst e1 e2
       have hR : R b := ⟨h1, _, h3⟩
-      refine ⟨blk, Or.inr (Or.inr (Or.inr (Or.inr hR))), hlt (fun e => h1 (by simp [e])) (hRR hR).2, h2, (hRR hR).1.trans h3, h4⟩
+      refine ⟨blk, Or.inr (Or.inr (Or.inr (Or.inr hR))), hlt (fun e => h1 (by simp [e])) (hRR hR).2, h2, (hRR hR).1.trans h3, h4, h3⟩
   have hbaseJ : w.BaseOk := by
     rcases hbase with rfl | hb
-    · exact ⟨.null, bl, g248.fld hc0 (by decide), g256.fld32 hc0 hbll, Or.inl rfl⟩
+    · refine ⟨.null, bl, g248.fld hc0 (by decide), g256.fld32 hc0 hbll, Or.inl ⟨rfl, ?_⟩⟩
+      rcases hdir with ⟨_, h⟩ | ⟨_, _, _, h, _⟩
+      · exact h
+      · cases h
     · obtain ⟨b, o, _, rfl, _⟩ := id hb
-      obtain ⟨blk, h1, h2, h3, h4, h5⟩ := ro (Or.inr hb)
-      exact ⟨.ptr b o, bl, g248.fld hc0 (ptrPack_lt2 h2 h3), g256.fld32 hc0 hbll, Or.inr ⟨b, o, blk, rfl, h1, h2, h3, h4, h5⟩⟩
+      obtain ⟨blk, h1, h2, h3, h4, h5, h6⟩ := ro (Or.inr hb)
+      have hd : dir = (blk.drop o).take bl := by
+        rcases hdir with ⟨h, _⟩ | ⟨_, _, _, h, h7, h8⟩
+        · cases h
+        · cases h; rw [h6] at h7; cases h7; exact h8
+      exact ⟨.ptr b o, bl, g248.fld hc0 (ptrPack_lt2 h2 h3), g256.fld32 hc0 hbll, Or.inr ⟨b, o, blk, rfl, h1, h2, h3, h4, h5, hd⟩⟩
   have hstrJ : w.StreamOk := by
     rcases hstr with h | ⟨b, o, h, h'⟩
     · exact Or.inl (h ▸ f8 hB.stream)
-    · obtain ⟨blk, h1, h2, h3, h4, h5⟩ := ro h'
+    · obtain ⟨blk, h1, h2, h3, h4, h5, _⟩ := ro h'
       exact Or.inr ⟨b, o, blk, h ▸ f8 hB.stream, h1, h2, h3, h4, h5⟩
   have H : w.DocOpts bin P.reqAsset P.vo := {
     base := ⟨by obtain ⟨v, h⟩ := hB.skip; exact ⟨v, f4 h⟩, f4 hB.noOrig⟩
@@ -623,12 +641,12 @@ theorem text_ok {cb db wb ib jo jl isb bsz bl i : Nat} {inp sc : Bytes} {opv ev 
     (EvArgs.cons (EvE.var b0) (EvArgs.cons (EvE.var b1) (EvArgs.cons (EvE.var b3) EvArgs.nil)))
   refine World.Goal.seq x11 ?_
   have hR' : ∃ mk, s'.mem = mk ∧ v < 4294967296 ∧ ∃ A' c', w.To mj A c0 mk A' c' (Reg q qo 536) ∧
-      (v = 0 → ∃ mo, ParsesP P sc bin doc mo ∧ Validate.validate P.vo mo = .ok ∧
+      (v = 0 → ∃ mo, ParsesP P dir sc bin doc mo ∧ Validate.validate P.vo mo = .ok ∧
         Holds w.ap w.cb mk A' (World.Rest mj A q qo 536) (fun m => At m q (qo + 0) (encodeLE 8 (ptrPack (.ptr ap 0))) ∧ World.ModelC q qo mo m)) := by
     rcases hR with ⟨v', A', c', h1, h2, h3, h4, _⟩ | ⟨mo, A', c', h1, h2, h3, _, h4⟩
     · cases h3; exact ⟨_, rfl, h1, A', c', h4, fun h => absurd h h2⟩
     · cases h1
-      refine ⟨_, rfl, Nat.lt_trans World.code_ok (by omega), A', c', h3, fun h => ⟨mo, (by obtain ⟨files, g1, g3, g2⟩ := h2; exact ⟨files, fun h => g1 (h ▸ f8 hB.read), fun i d hd => g3 i d hd sc ⟨os, 0, extJ.trans hx0, hos⟩, g2⟩), ?_, h4⟩⟩
+      refine ⟨_, rfl, Nat.lt_trans World.code_ok (by omega), A', c', h3, fun h => ⟨mo, (by obtain ⟨files, g1, g3, g2⟩ := h2; exact ⟨files, fun h => g1 (h ▸ f8 hB.read), fun i u d hd => g3 i u d hd sc ⟨os, 0, extJ.trans hx0, hos⟩, g2⟩), ?_, h4⟩⟩
       revert h
       cases Validate.validate P.vo mo <;> simp [Code.toC]
   obtain ⟨mk, e, hv32, A', c', T, hok⟩ := hR'

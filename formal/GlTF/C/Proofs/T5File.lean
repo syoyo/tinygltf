@@ -18,9 +18,9 @@ variable {w : World} {m m' m0 m1 m2 : Mem} {A A' A0 A1 : Arena} {c c' c0 c1 : Bl
 theorem copy_ctx (S : w.St m A c) {de se ne : Expr} {d k b o : Nat} {blk : Block} {t : IntTy} (hd : EvE Gen.prog ⟨lc, m, false⟩ de (.ptr w.cb d))
     (hs : EvE Gen.prog ⟨lc, m, false⟩ se (.ptr b o)) (hn : EvE Gen.prog ⟨lc, m, false⟩ ne (.int t k)) (hb : m b = some blk)
     (hbo : o + k ≤ blk.length) (hne : b ≠ w.cb) (h2 : d + k ≤ c.length) :
-    ∃ bs : Bytes, bs.length = k ∧ ExS Gen.prog ⟨lc, m, false⟩ (.memcpy de se ne) .normal ⟨lc, m.upd w.cb (splice c d bs), false⟩ := by
+    ∃ bs : Bytes, bs.length = k ∧ ExS Gen.prog ⟨lc, m, false⟩ (.memcpy de se ne) .normal ⟨lc, m.upd w.cb (splice c d bs), false⟩ ∧ (blk.drop o).take k = bs := by
   have hl : ((blk.drop o).take k).length = k := by rw [List.length_take, List.length_drop]; omega
-  refine ⟨_, hl, ExS.memcpy hd hs hn rfl ?_⟩
+  refine ⟨_, hl, ExS.memcpy hd hs hn rfl ?_, rfl⟩
   simp only [memcpyMem, hne.symm, false_and, if_false, readBytes, hb, hbo, if_true]
   exact writeBytes_eq m w.cb d c S.env.ctx _ (by omega)
 
@@ -31,28 +31,32 @@ theorem ev_path (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) {n : Nat} (h5 
   simp only [IntTy.u32, ptrAddN, S.env.ctx, Bool.false_eq_true, if_false, Nat.mul_one]
   rw [if_pos (by omega)]
 
-theorem path_bytes {c : Block} {n : Nat} (h : 320 + n + 1 ≤ c.length) :
-    ∃ p : Bytes, p.length = n ∧ ((splice c (320 + n) [0]).drop 320).take (n + 1) = p ++ [0] := by
-  refine ⟨(c.drop 320).take n, by rw [List.length_take, List.length_drop]; omega, ?_⟩
+/-- `ctx->path` starts with the bytes `p`. -/
+def PathAt (c : Block) (p : Bytes) : Prop := (c.drop 320).take p.length = p
+
+theorem PathAt.append {c : Block} {p bs : Bytes} (h : PathAt c p) (hl : 320 + p.length + bs.length ≤ c.length) :
+    PathAt (splice c (320 + p.length) bs) (p ++ bs) := by
+  unfold PathAt at h ⊢
   apply List.ext_getElem?
   intro i
-  rw [List.getElem?_take, List.getElem?_drop, splice_getElem? _ _ _ (by simpa using h)]
-  have hl : ((c.drop 320).take n).length = n := by rw [List.length_take, List.length_drop]; omega
-  by_cases h1 : i < n
-  · rw [List.getElem?_append_left (by omega), if_pos (by omega), if_pos (by omega), List.getElem?_take, if_pos h1, List.getElem?_drop]
-  · rw [List.getElem?_append_right (by omega), hl]
-    by_cases h2 : i = n
-    · subst h2; simp
-    · rw [if_neg (by omega), List.getElem?_eq_none (by simp; omega)]
+  rw [List.getElem?_take, List.getElem?_drop, splice_getElem? _ _ _ (by omega), List.length_append]
+  by_cases h1 : i < p.length
+  · have e := congrArg (·[i]?) h
+    simp only [List.getElem?_take, List.getElem?_drop, if_pos h1] at e
+    rw [List.getElem?_append_left h1, if_pos (by omega), if_pos (by omega), e]
+  · rw [List.getElem?_append_right (by omega)]
+    by_cases h2 : i < p.length + bs.length
+    · rw [if_pos h2, if_neg (by omega), if_pos (by omega)]; congr 1; omega
+    · rw [if_neg h2, List.getElem?_eq_none (by omega)]
 
-/-- `tg3__external_path(ctx, uri, len)`: 0, or the length of a NUL-terminated path in `ctx->path`. -/
+/-- `tg3__external_path(ctx, uri, len)`: 0, or the length of `joinPath dir uri`, which is in `ctx->path` with a NUL. -/
 theorem path_call (hbase : w.BaseOk) (S : w.St m A c) {args : List Expr} {ub uo : Nat} {u : Bytes} (hu : At m ub uo u) (hub : ub ≠ w.cb)
     (hul : u.length < 4294967296) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr ub uo, .int IntTy.u32 u.length]) :
     ∃ m' c' n, ExS Gen.prog ⟨lc, m, false⟩ (.call (some 3) 227 args) .normal ⟨lc.upd 3 (.int IntTy.u32 n), m', false⟩ ∧ w.To m A c m' A c' Nil ∧
-      n < 4096 ∧ (n = 0 ∨ ∃ p : Bytes, p.length = n ∧ (c'.drop 320).take (n + 1) = p ++ [0]) := by
+      n < 4096 ∧ (n = 0 ∨ (joinPath w.dir u).length = n ∧ PathAt c' (joinPath w.dir u ++ [0])) := by
   have hcl := S.env.ctxRoom
   let Post : Outcome → State → Prop := fun o s => ∃ c' n, o = .ret (some (.int IntTy.u32 n)) ∧ w.To m A c s.mem A c' Nil ∧ n < 4096 ∧
-    (n = 0 ∨ ∃ p : Bytes, p.length = n ∧ (c'.drop 320).take (n + 1) = p ++ [0])
+    (n = 0 ∨ (joinPath w.dir u).length = n ∧ PathAt c' (joinPath w.dir u ++ [0]))
   suffices X : Wp Post (frameLocals [0, 1, 2] [.ptr w.cb 0, .ptr ub uo, .int IntTy.u32 u.length]) m Gen.tg3__external_path.body by
     obtain ⟨o, s', hx, c', n, rfl, h⟩ := X
     exact ⟨s'.mem, c', n, ExS.call_dst (fn := Gen.tg3__external_path) ha rfl rfl hx, h⟩
@@ -63,7 +67,7 @@ theorem path_call (hbase : w.BaseOk) (S : w.St m A c) {args : List Expr} {ub uo 
   unfold Gen.tg3__external_path
   obtain ⟨bv, bl, f1, f2, hbv⟩ := hbase
   have e1 : EvE Gen.prog ⟨l0, m, false⟩ (.load .ptr (.field (.var 0) 248)) bv := by
-    rcases hbv with rfl | ⟨b, o, blk, rfl, _, h1, h2, _⟩
+    rcases hbv with ⟨rfl, _⟩ | ⟨b, o, blk, rfl, _, h1, h2, _⟩
     · exact ctx_field_ptr (x := none) S (evFieldVar (j := 0) (o := 248) b0 S.env.ctx (by omega)) (by rw [Nat.zero_add]; exact f1) (by simp) (by omega)
     · exact ctx_ptr_at S b0 f1 h1 h2 (by omega)
   refine Goal.seq (ExS.set (i := 3) e1) ?_
@@ -92,16 +96,19 @@ theorem path_call (hbase : w.BaseOk) (S : w.St m A c) {args : List Expr} {ub uo 
     exact ⟨_, _, hx, ⟨_, rfl⟩, h⟩
   refine guard (te_u32ge (EvE.var c2) (EvE.const _) hul (by omega)) fun hu4 => ?_
   -- from here on: append the URI and the NUL
-  have tail : ∀ {l' : Locals} {m1 : Mem} {cc : Block} {n : Nat}, l' 0 = some (.ptr w.cb 0) → l' 1 = some (.ptr ub uo) → l' 2 = some (.int IntTy.u32 u.length) →
+  have tail : ∀ {l' : Locals} {m1 : Mem} {cc : Block} {n : Nat} {pre : Bytes}, pre.length = n → PathAt cc pre → joinPath w.dir u = pre ++ u → l' 0 = some (.ptr w.cb 0) → l' 1 = some (.ptr ub uo) → l' 2 = some (.int IntTy.u32 u.length) →
       l' 5 = some (.int IntTy.u32 n) → w.To m A c m1 A cc Nil → m1 ub = m ub → n + u.length + 1 ≤ 4096 →
       Wp Post l' m1 (.seq (.memcpy (.index (.field (.var 0) 320) (.var 5) 1) (.var 1) (.cast IntTy.u64 (.var 2)))
         (.seq (.set 5 (.bin .add (some IntTy.u32) (.var 5) (.var 2))) (.seq (.store (.int IntTy.i8) (.index (.field (.var 0) 320) (.var 5) 1)
-          (.cast IntTy.i8 (.const (.int IntTy.i32 0)))) (.ret (some (.var 5)))))) := fun {l' m1 cc n} d0 d1 d2 d5 T hk hn => by
-    obtain ⟨ublk, hum, hul1, _⟩ := hu
+          (.cast IntTy.i8 (.const (.int IntTy.i32 0)))) (.ret (some (.var 5)))))) := fun {l' m1 cc n pre} hpn hpa hjp d0 d1 d2 d5 T hk hn => by
+    obtain ⟨ublk, hum, hul1, hub1⟩ := hu
     have hl := T.st.env.ctxRoom
-    obtain ⟨bs, hbs, x1⟩ := copy_ctx T.st (ev_path T.st d0 d5 (by omega)) (EvE.var d1) (EvE.cast (EvE.var d2) (evalCast_u64_u32 _ hul))
+    obtain ⟨bs, hbs, x1, hbe⟩ := copy_ctx T.st (ev_path T.st d0 d5 (by omega)) (EvE.var d1) (EvE.cast (EvE.var d2) (evalCast_u64_u32 _ hul))
       (hk.trans hum) hul1 hub (by omega)
-    have T1 := T.trans (scratch_step T.st (bs := bs) (d := 320 + n) (by omega) (by omega)) fun _ _ _ _ h => h
+    rw [hub1] at hbe; subst hbe
+    have P1 := hpa.append (bs := u) (by omega)
+    rw [hpn] at P1
+    have T1 := T.trans (scratch_step T.st (bs := u) (d := 320 + n) (by omega) (by omega)) fun _ _ _ _ h => h
     refine Goal.seq x1 (Goal.seq (ExS.set (i := 5) (EvE.bin (EvE.var d5) (EvE.var d2) (add_u32 (by omega)))) ?_)
     have e5 : (l'.upd 5 (.int IntTy.u32 (n + u.length))) 5 = some (.int IntTy.u32 (n + u.length)) := by simp [Locals.upd]
     have hl1 := T1.st.env.ctxRoom
@@ -111,27 +118,36 @@ theorem path_call (hbase : w.BaseOk) (S : w.St m A c) {args : List Expr} {ub uo 
         (store_int _ w.cb (320 + (n + u.length)) _ T1.st.env.ctx IntTy.i8 0 (show 320 + (n + u.length) + 1 ≤ _ by omega))
     have T2 := T1.trans (scratch_step T1.st (bs := encodeLE IntTy.i8.bytes 0) (d := 320 + (n + u.length)) (by omega)
       (show 320 + (n + u.length) + 1 ≤ _ by omega)) fun _ _ _ _ h => h
-    exact Goal.seq x2 ⟨_, _, ExS.ret (EvE.var e5), _, _, rfl, T2, by omega, Or.inr (path_bytes (by omega))⟩
+    exact Goal.seq x2 ⟨_, _, ExS.ret (EvE.var e5), _, _, rfl, T2, by omega, Or.inr ⟨by rw [hjp, List.length_append, hpn], by
+      rw [hjp]
+      have := P1.append (bs := [0]) (by simp only [List.length_append, List.length_singleton]; omega)
+      rwa [List.length_append, hpn] at this⟩⟩
   have t := TE.land (b := (.bin .gt (some IntTy.u32) (.var 4) (.cast IntTy.u32 (.const (.int IntTy.i32 0))))) (Q := 0 < bl)
     (show TE ⟨l1, m, false⟩ (.var 3) (bv ≠ .null) by
-      rcases hbv with rfl | ⟨b, o, _, rfl, _⟩
+      rcases hbv with ⟨rfl, _⟩ | ⟨b, o, _, rfl, _⟩
       · exact (TE.null (EvE.var c3)).congr (by simp)
       · exact (TE.ptr (EvE.var c3)).congr (by simp)) fun _ => te_u32gt (EvE.var c4) ev0u32 hbl (by omega)
   by_cases hc : bv ≠ .null ∧ 0 < bl
   rotate_left
-  · exact Goal.seq (t.ite (st := .seq _ _) (fun h => absurd h hc) fun _ => ExS.skip) (tail c0 c1 c2 c5 (S.refl _) rfl (by omega))
+  · exact Goal.seq (t.ite (st := .seq _ _) (fun h => absurd h hc) fun _ => ExS.skip) (tail (n := 0) (pre := []) rfl rfl (by
+      have : w.dir = [] := by
+        rcases hbv with ⟨_, h⟩ | ⟨b, o, blk, rfl, _, _, _, _, _, h⟩
+        · exact h
+        · have : bl = 0 := Nat.eq_zero_of_not_pos fun h => hc ⟨by simp, h⟩
+          rw [h, this]; rfl
+      simp [joinPath, this]) c0 c1 c2 c5 (S.refl _) rfl (by omega))
   obtain ⟨v, x, t1, t2, t3⟩ := t
   obtain rfl : x = true := t3.2 hc
-  obtain ⟨b, o, blk, rfl, hJ, hb1, hb2, hbm, hbo⟩ := hbv.resolve_left hc.1
+  obtain ⟨b, o, blk, rfl, hJ, hb1, hb2, hbm, hbo, hdir⟩ := hbv.resolve_left fun h => hc.1 h.1
   have hmb := (S.ro b hJ).1.trans hbm
   have hbcb : b ≠ w.cb := fun e => (S.ro b hJ).2.2.1 (Or.inr (Or.inr (Or.inl e)))
   -- the block either returns 0 or ends normally
   refine Goal.either (fun l' m1 => ∃ cc n, l' 0 = some (.ptr w.cb 0) ∧ l' 1 = some (.ptr ub uo) ∧ l' 2 = some (.int IntTy.u32 u.length) ∧
-      l' 5 = some (.int IntTy.u32 n) ∧ w.To m A c m1 A cc Nil ∧ m1 ub = m ub ∧ n + u.length + 1 ≤ 4096) ?_
-    (fun l' m1 ⟨cc, n, h0, h1, h2, h3, h4, h5, h6⟩ => tail h0 h1 h2 h3 h4 h5 h6)
+      l' 5 = some (.int IntTy.u32 n) ∧ w.To m A c m1 A cc Nil ∧ m1 ub = m ub ∧ n + u.length + 1 ≤ 4096 ∧ ∃ pre : Bytes, pre.length = n ∧ PathAt cc pre ∧ joinPath w.dir u = pre ++ u) ?_
+    (fun l' m1 ⟨cc, n, h0, h1, h2, h3, h4, h5, h6, _, k1, k2, k3⟩ => tail k1 k2 k3 h0 h1 h2 h3 h4 h5 h6)
   suffices Y : ∃ o s', ExS Gen.prog ⟨l1, m, false⟩ (.seq (.ite (.bin .ge (some IntTy.u32) (.var 4) (.bin .sub (some IntTy.u32) (.bin .sub (some IntTy.u32) (.const (.int IntTy.u32 4096)) (.var 2)) (.const (.int IntTy.u32 1)))) (.ret (some (.cast IntTy.u32 (.const (.int IntTy.i32 0))))) .skip) (.seq (.memcpy (.field (.var 0) 320) (.var 3) (.cast IntTy.u64 (.var 4))) (.seq (.set 5 (.var 4)) (.ite (.land (.bin .ne (some IntTy.i32) (.cast IntTy.i32 (.load (.int IntTy.i8) (.index (.var 3) (.bin .sub (some IntTy.u32) (.var 4) (.const (.int IntTy.u32 1))) 1))) (.const (.int IntTy.i32 47))) (.bin .ne (some IntTy.i32) (.cast IntTy.i32 (.load (.int IntTy.i8) (.index (.var 3) (.bin .sub (some IntTy.u32) (.var 4) (.const (.int IntTy.u32 1))) 1))) (.const (.int IntTy.i32 92)))) (.seq (.store (.int IntTy.i8) (.index (.field (.var 0) 320) (.var 5) 1) (.cast IntTy.i8 (.const (.int IntTy.i32 47)))) (.set 5 (.bin .add (some IntTy.u32) (.var 5) (.const (.int IntTy.u32 1))))) .skip)))) o s' ∧
       ((o = .normal ∧ s'.ro = false ∧ ∃ cc n, s'.locals 0 = some (.ptr w.cb 0) ∧ s'.locals 1 = some (.ptr ub uo) ∧ s'.locals 2 = some (.int IntTy.u32 u.length) ∧
-        s'.locals 5 = some (.int IntTy.u32 n) ∧ w.To m A c s'.mem A cc Nil ∧ s'.mem ub = m ub ∧ n + u.length + 1 ≤ 4096) ∨ ((∃ r, o = .ret r) ∧ Post o s')) by
+        s'.locals 5 = some (.int IntTy.u32 n) ∧ w.To m A c s'.mem A cc Nil ∧ s'.mem ub = m ub ∧ n + u.length + 1 ≤ 4096 ∧ ∃ pre : Bytes, pre.length = n ∧ PathAt cc pre ∧ joinPath w.dir u = pre ++ u) ∨ ((∃ r, o = .ret r) ∧ Post o s')) by
     obtain ⟨o, s', hx, h⟩ := Y
     exact ⟨o, s', ExS.ite (bc := true) t1 t2 hx, h⟩
   have tg := te_u32ge (EvE.var (p := Gen.prog) (s := ⟨l1, m, false⟩) c4)
@@ -142,21 +158,24 @@ theorem path_call (hbase : w.BaseOk) (S : w.St m A c) {args : List Expr} {ub uo 
     obtain ⟨_, n, rfl, _⟩ := id h
     exact ⟨_, _, ExS.seq_ret (tg.ite (fun _ => hx) fun h => absurd hg h), Or.inr ⟨⟨_, rfl⟩, h⟩⟩
   have x0 := tg.ite (st := .ret (some (.cast IntTy.u32 (.const (.int IntTy.i32 0))))) (st' := .skip) (fun h => absurd h hg) fun _ => ExS.skip
-  obtain ⟨bs, hbs, x1⟩ := copy_ctx S (by simpa using evFieldVar (o := 320) c0 S.env.ctx (by omega)) (EvE.var c3) (EvE.cast (EvE.var c4) (evalCast_u64_u32 _ hbl)) hmb hbo hbcb
+  obtain ⟨bs, hbs, x1, hbe⟩ := copy_ctx S (by simpa using evFieldVar (o := 320) c0 S.env.ctx (by omega)) (EvE.var c3) (EvE.cast (EvE.var c4) (evalCast_u64_u32 _ hbl)) hmb hbo hbcb
     (show 320 + bl ≤ c.length by omega)
   have T1 := scratch_step S (bs := bs) (d := 320) (by omega) (by omega)
-  have x2 : ExS Gen.prog ⟨l1, m.upd w.cb (splice c 320 bs), false⟩ (.set 5 (.var 4)) .normal ⟨l1.upd 5 (.int IntTy.u32 bl), _, false⟩ := ExS.set (EvE.var c4)
+  rw [← hdir] at hbe
+  subst hbe
+  have P1 : PathAt (splice c 320 w.dir) w.dir := (show PathAt c [] from rfl).append (by simp; omega)
+  have x2 : ExS Gen.prog ⟨l1, m.upd w.cb (splice c 320 w.dir), false⟩ (.set 5 (.var 4)) .normal ⟨l1.upd 5 (.int IntTy.u32 bl), _, false⟩ := ExS.set (EvE.var c4)
   have e5 : (l1.upd 5 (.int IntTy.u32 bl)) 5 = some (.int IntTy.u32 bl) := by simp [Locals.upd]
-  have hlen : ((blk.drop o).take bl).length = bl := by rw [List.length_take, List.length_drop]; omega
-  have ec : EvE Gen.prog ⟨l1.upd 5 (.int IntTy.u32 bl), m.upd w.cb (splice c 320 bs), false⟩
+  have hlen : w.dir.length = bl := hbs
+  have ec : EvE Gen.prog ⟨l1.upd 5 (.int IntTy.u32 bl), m.upd w.cb (splice c 320 w.dir), false⟩
       (.cast IntTy.i32 (.load (.int IntTy.i8) (.index (.var 3) (.bin .sub (some IntTy.u32) (.var 4) (.const (.int IntTy.u32 1))) 1))) (.int IntTy.i32 (chr _)) :=
-    ev_chr (o := o) (u := (blk.drop o).take bl) (i := bl - 1) (blk := blk) (EvE.var (i := 3) c3)
+    ev_chr (o := o) (u := w.dir) (i := bl - 1) (blk := blk) (EvE.var (i := 3) c3)
     (EvE.bin (EvE.var (i := 4) c4) (EvE.const (.int IntTy.u32 1)) (sub_u32 hbl (by omega))) (by simp [IntTy.toInt, IntTy.u32]) (by simp [Mem.upd, hbcb, hmb])
-    (by rw [hlen]; exact ⟨hbo, rfl⟩) (by rw [hlen]; omega)
+    (by rw [hlen]; exact ⟨hbo, hdir.symm⟩) (by rw [hlen]; omega)
   have ts := TE.land (te_ne 47 (by decide) ec) fun _ => te_ne 92 (by decide) ec
-  have hk1 : (m.upd w.cb (splice c 320 bs)) ub = m ub := by simp [Mem.upd, hub]
+  have hk1 : (m.upd w.cb (splice c 320 w.dir)) ub = m ub := by simp [Mem.upd, hub]
   have hl1 := T1.st.env.ctxRoom
-  by_cases hs : ((blk.drop o).take bl).getD (bl - 1) 0 ≠ 47 ∧ ((blk.drop o).take bl).getD (bl - 1) 0 ≠ 92
+  by_cases hs : w.dir.getD (bl - 1) 0 ≠ 47 ∧ w.dir.getD (bl - 1) 0 ≠ 92
   · have x3 : ExS Gen.prog ⟨l1.upd 5 (.int IntTy.u32 bl), _, false⟩ (.store (.int IntTy.i8) (.index (.field (.var 0) 320) (.var 5) 1)
         (.cast IntTy.i8 (.const (.int IntTy.i32 47)))) .normal _ :=
       ExS.store (ev_path T1.st (lc := l1.upd 5 (.int IntTy.u32 bl)) c0 e5 (by omega)) (EvE.cast (v := .int IntTy.i8 47) (EvE.const _) rfl) rfl
@@ -164,9 +183,16 @@ theorem path_call (hbase : w.BaseOk) (S : w.St m A c) {args : List Expr} {ub uo 
     have T2 := T1.trans (scratch_step T1.st (bs := encodeLE IntTy.i8.bytes 47) (d := 320 + bl) (by omega) (show 320 + bl + 1 ≤ _ by omega)) fun _ _ _ _ h => h
     have x4 := fun mm : Mem => ExS.set (i := 5) (EvE.bin (EvE.var (p := Gen.prog) (s := ⟨l1.upd 5 (.int IntTy.u32 bl), mm, false⟩) (i := 5) e5) (EvE.const (.int IntTy.u32 1)) (add_u32 (show bl + 1 < 4294967296 by omega)))
     exact ⟨_, _, ExS.seq x0 (ExS.seq x1 (ExS.seq x2 (ts.ite (fun _ => ExS.seq x3 (x4 _)) fun h => absurd hs h))),
-      Or.inl ⟨rfl, rfl, _, bl + 1, c0, c1, c2, by simp [Locals.upd], T2, by simp [Mem.upd, hub], by omega⟩⟩
+      Or.inl ⟨rfl, rfl, _, bl + 1, c0, c1, c2, by simp [Locals.upd], T2, by simp [Mem.upd, hub], by omega, w.dir ++ [47], by simp [hlen],
+        by have := P1.append (bs := [47]) (by rw [hlen]; simp; omega); rwa [hlen] at this, by
+          rw [joinPath, if_neg]; rw [hlen]; rintro (h | h | h)
+          · rw [h] at hlen; simp at hlen; omega
+          · exact hs.1 h
+          · exact hs.2 h⟩⟩
   · exact ⟨_, _, ExS.seq x0 (ExS.seq x1 (ExS.seq x2 (ts.ite (fun h => absurd h hs) fun _ => ExS.skip))),
-      Or.inl ⟨rfl, rfl, _, bl, c0, c1, c2, e5, T1, hk1, by omega⟩⟩
+      Or.inl ⟨rfl, rfl, _, bl, c0, c1, c2, e5, T1, hk1, by omega, w.dir, hlen, P1, by
+        rw [joinPath, if_pos]; rw [hlen]
+        refine Or.inr (Classical.byContradiction fun h => hs ⟨fun h' => h (Or.inl h'), fun h' => h (Or.inr h')⟩)⟩⟩
 
 /-! ### Reading a file -/
 
@@ -196,13 +222,13 @@ theorem outs_n {c pv nv : Bytes} (hl : 4416 ≤ c.length) (h1 : pv.length = 8) (
 theorem outs_p {c nv : Bytes} {v : Nat} (hl : 4416 ≤ c.length) (hv : v < 18446744073709551616) (h2 : nv.length = 8) : Fld (outs c 304 (encodeLE 8 v) nv) 304 v :=
   fld_scratch (Fld.splice_same (by omega) hv) (by rw [splice_length _ _ _ (by simp; omega)]; omega) (Or.inl (by omega))
 
-theorem Held.close {n : Nat} (H : w.Held m0 A0 c0 os .null n m A c) : w.To m0 A0 c0 m A c Nil := by
+theorem Held.close {path : Bytes} {n : Nat} (H : w.Held m0 A0 c0 os path .null n m A c) : w.To m0 A0 c0 m A c Nil := by
   obtain ⟨⟨s0, hs0⟩, hos⟩ := H.base
   obtain ⟨s, ⟨_, h⟩ | ⟨_, _, h, _⟩⟩ := H.opn
   · exact H.qt.to (ExtTo.mk (l := []) hs0 hos h hos (fun _ => rfl) (H.scr.at hs0 hos h hos))
   · cases h
 
-theorem Held.size {p : Val} {n : Nat} (H : w.Held m0 A0 c0 os p n m A c) (h0 : lc 0 = some (.ptr w.cb 0)) :
+theorem Held.size {path : Bytes} {p : Val} {n : Nat} (H : w.Held m0 A0 c0 os path p n m A c) (h0 : lc 0 = some (.ptr w.cb 0)) :
     EvE Gen.prog ⟨lc, m, false⟩ (.load (.int IntTy.u64) (.field (.var 0) 312)) (.int IntTy.u64 n) := by
   have hl := H.qt.st.env.ctxRoom
   exact evLoadFld (rr := false) (evFieldVar (o := 312) h0 H.qt.st.env.ctx (by omega)) H.qt.st.env.ctx (by rw [Nat.zero_add]; exact H.f1)
@@ -218,7 +244,7 @@ theorem ctx_u64_any (S : w.St m A c) (h0 : lc 0 = some (.ptr w.cb 0)) {a b : Nat
 def LoadR (w : World) (m : Mem) (A : Arena) (c : Block) (u : Bytes) (o : Outcome) (m' : Mem) : Prop :=
   ∃ b A' c', o = .ret (some (boolVal b)) ∧
     ((b = false ∧ w.To m A c m' A' c' Nil ∧ hasErr c') ∨
-     (b = true ∧ uriSafe u ∧ ∃ m1 A1 c1 os p n, w.To m A c m1 A1 c1 Nil ∧ w.Held m1 A1 c1 os p n m' A' c' ∧ (p = .null → n = 0)))
+     (b = true ∧ uriSafe u ∧ ∃ m1 A1 c1 os p n, w.To m A c m1 A1 c1 Nil ∧ w.Held m1 A1 c1 os (joinPath w.dir u) p n m' A' c' ∧ (p = .null → n = 0)))
 
 theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c) {ub uo : Nat} {u : Bytes} (hu : At m ub uo u) (hub : ub ≠ w.cb)
     (hul : u.length < 4294967296) :
@@ -245,7 +271,10 @@ theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c)
   have d0 : l1 0 = some (.ptr w.cb 0) := by rw [← hl1]; exact b0
   have d3 : l1 3 = some (.int IntTy.u32 n) := by rw [← hl1]; rfl
   refine Goal.guardT (te_u32eq (EvE.var d3) ev0u32 (by omega) (by omega)) (fun _ => fail d0 T1 (by omega)) fun hn0 => ?_
-  obtain ⟨p, hpl, hp⟩ := hpath.resolve_left hn0
+  obtain ⟨hpl, hp⟩ := hpath.resolve_left hn0
+  generalize hpj : joinPath w.dir u = p at hpl hp
+  unfold PathAt at hp
+  rw [List.length_append, List.length_singleton, hpl] at hp
   have hcl1 := T1.st.env.ctxRoom
   have T2 := T1.trans (scratch_step T1.st (bs := encodeLE 8 0) (d := 304) (by omega) (by simp; omega)) fun _ _ _ _ h => h
   refine Goal.seq (exs_store_ptr (p := .null) d0 T1.st.env.ctx (by omega) (EvE.const _)) ?_
@@ -283,19 +312,21 @@ theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c)
   have g4 : l4 4 = some (.int IntTy.i32 r) := by rw [← hl4]; rfl
   have t4 : TE ⟨l4, m4, false⟩ (.var 4) (r ≠ 0) := ⟨_, _, EvE.var g4, truthy_i32 _, by simp⟩
   -- an open file, or none
-  have key : (r = 0 ∧ ∃ c4, w.To m3 A c3 m4 A c4 Nil) ∨ (r ≠ 0 ∧ ∃ A4 c4 pp k, w.Held m3 A c3 os pp k m4 A4 c4) := by
-    have scr : ∀ {mm : Mem} {s'}, mm extBlockId = m3 extBlockId → (∃ k, s' = s.drop k) → ∀ o1 s1, mm extBlockId = some (extMk o1 s1) → o1.length < 4294967296 → ∃ k, s' = s1.drop k :=
+  have key : (r = 0 ∧ ∃ c4, w.To m3 A c3 m4 A c4 Nil) ∨ (r ≠ 0 ∧ ∃ A4 c4 pp k, w.Held m3 A c3 os p pp k m4 A4 c4) := by
+    have scr : ∀ {mm : Mem} {s'}, mm extBlockId = m3 extBlockId → (∃ k, s' = scriptAt s k) → ∀ o1 s1, mm extBlockId = some (extMk o1 s1) → o1.length < 4294967296 → ∃ k, s' = scriptAt s1 k :=
       fun h hk o1 s1 e l => by rw [h, hx] at e; rw [← extMk_inj (Option.some.inj e) hos l]; exact hk
-    rcases hres with ⟨pv, nv, s', h1, h2, h3, rfl, hsk⟩ | ⟨hr0, id, ma, data, s', hal, hsd, hdl, hol, rfl, hsk⟩
+    have hsk : ∃ k, scriptNext s = scriptAt s k := ⟨1, rfl⟩
+    generalize hs' : scriptNext s = s' at hsk hres
+    rcases hres with ⟨pv, nv, h1, h2, h3, rfl⟩ | ⟨hr0, id, ma, data, hal, hsd, hdl, hol, rfl⟩
     · obtain ⟨T, hlen⟩ := outs_step S3 h1 h2
       have Q := T.qt.trans (ext_step T.st (s1 := s') hos (scr (by simp [Mem.upd, S3.env.cbExt]) hsk))
       have hxe : (((m3.upd w.cb (outs c3 304 pv nv)).upd extBlockId (extMk os s')) extBlockId) = some (extMk os s') := by simp [Mem.upd]
       by_cases hr0 : r = 0
       · exact Or.inl ⟨hr0, _, Q.to (ExtTo.mk (l := []) hx hos hxe hos (fun _ => rfl) hsk)⟩
-      · have h3 := h3.resolve_left hr0
+      · obtain ⟨h3, h3n⟩ := h3.resolve_left hr0
         subst h3
-        obtain ⟨k, _, hk⟩ := outs_n (c := c3) (pv := encodeLE 8 0) hcl h1 h2
-        exact Or.inr ⟨hr0, A, _, .null, k, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by omega) h2, hk, ⟨s', Or.inl ⟨rfl, hxe⟩⟩, .mk hx hos hxe hos hsk, fun _ _ e => by cases e⟩
+        obtain ⟨k, hkn, hk⟩ := outs_n (c := c3) (pv := encodeLE 8 0) hcl h1 h2
+        exact Or.inr ⟨hr0, A, _, .null, k, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by omega) h2, hk, ⟨s', Or.inl ⟨rfl, hxe⟩⟩, .mk hx hos hxe hos hsk, (fun _ _ e => by cases e), fun _ h0 => .mk hx hos (h3n (by rw [hkn, h0]))⟩
     · obtain ⟨A4, Q1, hn1, hin1, hno, hJ, hlt, hka⟩ := appear_step S3 (data := data) hal
       have hcb : id ≠ w.cb := fun e => hno (Or.inr (Or.inr (Or.inl e)))
       have hext : id ≠ extBlockId := fun e => hno (Or.inr (Or.inr (Or.inr e)))
@@ -308,8 +339,8 @@ theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c)
         Fld.splice_same (by rw [splice_length _ _ _ (by omega)]; omega) (by omega)
       exact Or.inr ⟨hr0, A4, _, .ptr id 0, data.length, ⟨⟨s, hx⟩, hos⟩, Q, outs_p hcl (by simp only [ptrPack]; omega) h2, hf1, ⟨s',
         Or.inr ⟨id, data, rfl, by simp [Mem.upd], by simpa using hol, by simp [Mem.upd, hcb, hext], rfl, hn1, hin1, hno, hJ, hlt⟩⟩,
-        .mk hx hos (by simp [Mem.upd]; rfl) (by simpa using hol) hsk, fun x f e hf => by
-          cases e; simp [Mem.upd, hcb, hext] at hf; rw [← hf, hsd]; exact .mk hx hos⟩
+        .mk hx hos (by simp [Mem.upd]; rfl) (by simpa using hol) hsk, (fun x f e hf => by
+          cases e; simp [Mem.upd, hcb, hext] at hf; rw [← hf]; exact .mk hx hos hsd), fun e => by cases e⟩
   clear hres hstep
   rcases key with ⟨hr0, c4, T4⟩ | ⟨hr0, A4, c4, pp, k, H⟩
   · have T := T3.trans T4 fun _ _ _ _ h => h
@@ -355,18 +386,22 @@ theorem load_body (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c)
           ⟨_, evFieldVar g0 S'.env.ctx (by omega)⟩, ⟨_, EvE.cast (H'.size g0) (evalCast_u64_u64 _)⟩, ⟨_, EvE.cast hy (evalCast_u64_u64 _)⟩⟩)
     obtain ⟨m6, c6, x6, T6, e6, _⟩ := H5.free (lc := l4) (EvArgs.cons (EvE.var g0) EvArgs.nil)
     exact Goal.seq x5 (Goal.seq x6 (ret0 (T3.trans T6 fun _ _ _ _ h => h) (e6.2 he)))
-  · exact ⟨_, _, ExS.ret (EvE.const _), true, A4, c4, rfl, Or.inr ⟨rfl, hsafe, m3, A, c3, os, pp, k, T3, H, hnull⟩⟩
+  · exact ⟨_, _, ExS.ret (EvE.const _), true, A4, c4, rfl, Or.inr ⟨rfl, hsafe, m3, A, c3, os, pp, k, T3, hpj ▸ H, hnull⟩⟩
 
-theorem served_nil (m : Mem) : Served m [] := fun sc _ => ⟨sc.length, by simp [scriptData]⟩
+/-- A file without bytes. -/
+theorem Held.nil {path : Bytes} {p : Val} (H : w.Held m0 A0 c0 os path p 0 m A c) : Served m0 path [] := by
+  obtain ⟨_, ⟨e, _⟩ | ⟨id, f, e, _, _, h, h0, _⟩⟩ := H.opn
+  · exact H.nul e rfl
+  · have := H.dat id f e h; rwa [List.length_eq_zero_iff.1 h0] at this
 
 /-- The payload `x` is the contents of a file that `read_file` delivered. -/
-def FileP (m : Mem) (u : Bytes) (x : Pay) : Prop := uriSafe u ∧ ∃ f, Served m f ∧ x = ⟨f.length.toUInt64, .bytes f⟩
+def FileP (w : World) (m : Mem) (u : Bytes) (x : Pay) : Prop := uriSafe u ∧ ∃ f, Served m (joinPath w.dir u) f ∧ x = ⟨f.length.toUInt64, .bytes f⟩
 
 /-- `tg3__parse_buffer_file(ctx, buf)`: the payload is a copy of the file, which is closed again. -/
 theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m A c) (O : w.Out m A q qo 128) {args : List Expr} {ub uo : Nat} {u : Bytes}
     (hz : U64 q (qo + 32) 0 m) (hub : ub < 4294967295) (huo : uo < 4294967296) (hul : u.length < 4294967296)
     (hp : At m q (qo + 40) (encodeLE 8 (ptrPack (.ptr ub uo)))) (hlen : At m q (qo + 48) (encodeLE 4 u.length)) (hu : At m ub uo u) (hne : ub ≠ w.cb)
-    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr q qo]) : w.PayOk m A c lc q qo (.call (some 4) 230 args) (FileP m u) := by
+    (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0, .ptr q qo]) : w.PayOk m A c lc q qo (.call (some 4) 230 args) (w.FileP m u) := by
   refine PayOk.of (fn := Gen.tg3__parse_buffer_file) ha rfl rfl ?_
   show Wp _ (frameLocals [0, 1] [.ptr w.cb 0, .ptr q qo]) m _
   generalize hl0 : frameLocals [0, 1] [.ptr w.cb 0, .ptr q qo] = l0
@@ -392,8 +427,8 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
   refine Goal.guardT t3 (fun h => absurd rfl h) fun _ => ?_
   clear t3 hx
   -- leaving after an error closes the file
-  have bail : ∀ {l' : Locals} {m' A' c'} {code msg : Nat}, l' 0 = some (.ptr w.cb 0) → w.Held m3 A3 c3 os p n m' A' c' → code < 2147483648 →
-      Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (FileP m u) o s) l' m'
+  have bail : ∀ {l' : Locals} {m' A' c'} {code msg : Nat}, l' 0 = some (.ptr w.cb 0) → w.Held m3 A3 c3 os (joinPath w.dir u) p n m' A' c' → code < 2147483648 →
+      Wp (fun o s => (∃ r, o = .ret r) ∧ w.PayR m A c q qo (w.FileP m u) o s) l' m'
         (.seq (bufErr code msg) (.seq (.call none 228 [(.var 0)]) (.ret (some (.const (.int IntTy.i32 0)))))) := fun {l' m' A' c' code msg} h0 H hc => by
     obtain ⟨m5, c5, x5, H5, he⟩ := H.err (lc := l') h0 (args := [(.load .ptr (.field (.var 0) 8)), (.cast IntTy.u32 (.const (.int IntTy.i32 2))),
       (.cast IntTy.u32 (.const (.int IntTy.i32 code))), (.const (.ptr 4096 msg)), (.const .null), (.cast ⟨64, true⟩ (.un .neg IntTy.i32 (.const (.int IntTy.i32 1))))])
@@ -420,9 +455,9 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     | some x => rw [h] at g2; exact (TE.ptr (EvE.var g2)).congr (by simp)
   refine Goal.guardT (TE.land t2.lnot fun _ => te_u64gt (H5.size g0) ev0u64) (fun _ => bail g0 H5 (by omega)) fun hg => ?_
   -- copy, close, store
-  have fin : ∀ {m6 : Mem} {f : Bytes}, Served m3 f → f.length = n →
+  have fin : ∀ {m6 : Mem} {f : Bytes}, Served m3 (joinPath w.dir u) f → f.length = n →
       (∀ m7 c7, w.St m7 (A2.alloc n).2 c7 → (∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → m7 x = m6 x) →
-        Holds w.ap w.cb m7 (A2.alloc n).2 (Old m A) (Points (resVal (A2.alloc n).1) (.bytes f))) → w.Held m3 A3 c3 os p n m6 (A2.alloc n).2 c2 → Wp (w.PayR m A c q qo (FileP m u)) l2 m6
+        Holds w.ap w.cb m7 (A2.alloc n).2 (Old m A) (Points (resVal (A2.alloc n).1) (.bytes f))) → w.Held m3 A3 c3 os (joinPath w.dir u) p n m6 (A2.alloc n).2 c2 → Wp (w.PayR m A c q qo (w.FileP m u)) l2 m6
       (.seq (.call none 228 [(.var 0)]) (.seq (.store .ptr (.field (.field (.var 1) 24) 0) (.var 2)) (.seq (.store (.int IntTy.u64) (.field (.field (.var 1) 24) 8) (.load (.int IntTy.u64) (.field (.var 0) 312)))
         (.ret (some (.const (.int IntTy.i32 1))))))) := fun {m6 f} hS hfl hH H6 => by
     obtain ⟨m7, c7, x7, T7, _, f7, k7⟩ := H6.free (lc := l2) (EvArgs.cons (EvE.var g0) EvArgs.nil)
@@ -431,9 +466,10 @@ theorem buffer_file_ok (hbase : w.BaseOk) (hread : ¬ Fld w.c0 88 0) (S : w.St m
     have hl := Sm.env.ctxRoom
     rw [show n.toUInt64.toNat = n by simp; omega]
     exact evLoadFld (rr := false) (evFieldVar (o := 312) g0 Sm.env.ctx (by omega)) Sm.env.ctx (by rw [Nat.zero_add]; exact f7)
+  have served0 : n = 0 → Served m3 (joinPath w.dir u) [] := fun e => by subst e; exact H.nil
   by_cases h0 : 0 < n
   rotate_left
-  · exact Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st := .memcpy _ _ _) (fun h => absurd h h0) fun _ => ExS.skip) (fin (served_nil _) (by simp; omega) (fun _ _ _ _ => points_nil) H5)
+  · exact Goal.seq ((te_u64gt (H5.size g0) ev0u64).ite (st := .memcpy _ _ _) (fun h => absurd h h0) fun _ => ExS.skip) (fin (served0 (by omega)) (by simp; omega) (fun _ _ _ _ => points_nil) H5)
   have hsome : (A2.alloc n).1 ≠ none := fun h => hg ⟨fun h' => h' h, h0⟩
   obtain ⟨⟨b, o⟩, hbo⟩ := Option.ne_none_iff_exists'.1 hsome
   obtain ⟨OB, hb', ho', hnew⟩ := hr b o hbo

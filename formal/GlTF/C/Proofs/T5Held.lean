@@ -94,27 +94,28 @@ namespace World
 variable {w : World} {m m' m0 m1 m2 : Mem} {A A' A0 A1 : Arena} {c c' c0 c1 : Block} {q qo : Nat} {lc : Locals} {os : List Nat}
 
 theorem Keeps.mk {o1 o2 : List Nat} {s s' : List UInt8} (h : m extBlockId = some (extMk o1 s)) (hl : o1.length < 4294967296)
-    (h' : m' extBlockId = some (extMk o2 s')) (hl' : o2.length < 4294967296) (hk : ∃ k, s' = s.drop k) : Keeps m m' := by
+    (h' : m' extBlockId = some (extMk o2 s')) (hl' : o2.length < 4294967296) (hk : ∃ k, s' = scriptAt s k) : Keeps m m' := by
   rintro sc ⟨o3, k, e, l⟩
   obtain ⟨j, rfl⟩ := hk
   rw [h] at e
   obtain rfl := extMk_inj (Option.some.inj e) hl l
-  exact ⟨o2, k + j, by rw [h', List.drop_drop], hl'⟩
+  exact ⟨o2, k + j, by rw [h', scriptAt_add], hl'⟩
 
 /-- Where the callbacks are after some steps. -/
 theorem Keeps.at {o1 o2 : List Nat} {s s' : List UInt8} (h : Keeps m m') (h1 : m extBlockId = some (extMk o1 s)) (hl : o1.length < 4294967296)
-    (h2 : m' extBlockId = some (extMk o2 s')) (hl' : o2.length < 4294967296) : ∃ k, s' = s.drop k := by
-  obtain ⟨o3, k, e, l⟩ := h s ⟨o1, 0, by simpa using h1, hl⟩
+    (h2 : m' extBlockId = some (extMk o2 s')) (hl' : o2.length < 4294967296) : ∃ k, s' = scriptAt s k := by
+  obtain ⟨o3, k, e, l⟩ := h s ⟨o1, 0, h1, hl⟩
   rw [h2] at e
   exact ⟨k, extMk_inj (Option.some.inj e) hl' l⟩
 
-theorem Served.mk {s : List UInt8} (h : m extBlockId = some (extMk os s)) (hl : os.length < 4294967296) : Served m (scriptData s) := by
+theorem Served.mk {s : List UInt8} {p d : Bytes} (h : m extBlockId = some (extMk os s)) (hl : os.length < 4294967296) (hd : fileOf s p = some d) :
+    Served m p d := by
   rintro sc ⟨o3, k, e, l⟩
   rw [h] at e
-  exact ⟨k, by rw [extMk_inj (Option.some.inj e) hl l]⟩
+  exact ⟨k, by rw [← extMk_inj (Option.some.inj e) hl l]; exact hd⟩
 
 theorem ExtTo.mk {fre : Prop} {l : List Nat} {s s' : List UInt8} (h : m extBlockId = some (extMk os s)) (hl : os.length < 4294967296)
-    (h' : m' extBlockId = some (extMk (l ++ os) s')) (hl' : (l ++ os).length < 4294967296) (hf : fre → l = []) (hk : ∃ k, s' = s.drop k) : ExtTo fre m m' := by
+    (h' : m' extBlockId = some (extMk (l ++ os) s')) (hl' : (l ++ os).length < 4294967296) (hf : fre → l = []) (hk : ∃ k, s' = scriptAt s k) : ExtTo fre m m' := by
   refine ⟨Keeps.mk h hl h' hl' hk, fun o1 s1 e1 l1 => ?_⟩
   rw [h] at e1
   obtain ⟨g1, g2⟩ := extMk_rep (Option.some.inj e1) hl l1
@@ -148,7 +149,7 @@ theorem scratch_step (S : w.St m A c) {bs : Bytes} {d : Nat} (hd : 296 ≤ d) (h
   exact S.next E h.1 (fun ho => h.2.1.2 (S.inv (h.2.2.1 ho))) T fun _ _ _ h => h
 
 theorem ext_step (S : w.St m A c) {o1 : List Nat} {s1 : List UInt8} (hl : o1.length < 4294967296)
-    (hk : ∀ os s, m extBlockId = some (extMk os s) → os.length < 4294967296 → ∃ k, s1 = s.drop k) :
+    (hk : ∀ os s, m extBlockId = some (extMk os s) → os.length < 4294967296 → ∃ k, s1 = scriptAt s k) :
     w.Qt m A c (m.upd extBlockId (extMk o1 s1)) A c := by
   have E := S.env
   obtain ⟨xb, hxb⟩ := E.extMem
@@ -229,9 +230,9 @@ theorem vanish_step (S : w.St m A c) {id : Nat} (h0 : m0 id = none) (hs : StepW 
 
 /-! ### An open file -/
 
-/-- `ctx->file_data` is null, or the last file that `read_file` returned; since
+/-- `ctx->file_data` is null, or the last file that `read_file` returned, for `path`; since
     `(m0, A0, c0)` nothing else happened to the open files. -/
-structure Held (w : World) (m0 : Mem) (A0 : Arena) (c0 : Block) (os : List Nat) (p : Val) (n : Nat) (m : Mem) (A : Arena) (c : Block) : Prop where
+structure Held (w : World) (m0 : Mem) (A0 : Arena) (c0 : Block) (os : List Nat) (path : Bytes) (p : Val) (n : Nat) (m : Mem) (A : Arena) (c : Block) : Prop where
   base : (∃ s, m0 extBlockId = some (extMk os s)) ∧ os.length < 4294967296
   qt : w.Qt m0 A0 c0 m A c
   f0 : Fld c 304 (ptrPack p)
@@ -240,11 +241,12 @@ structure Held (w : World) (m0 : Mem) (A0 : Arena) (c0 : Block) (os : List Nat) 
     ∃ id f, p = .ptr id 0 ∧ m extBlockId = some (extMk (id :: os) s) ∧ (id :: os).length < 4294967296 ∧ m id = some f ∧ f.length = n ∧
       m0 id = none ∧ id ∉ ids A ∧ ¬ Own w.ap w.cb id ∧ ¬ w.J id ∧ id < 4294967295
   scr : Keeps m0 m
-  dat : ∀ id f, p = .ptr id 0 → m id = some f → Served m0 f
+  dat : ∀ id f, p = .ptr id 0 → m id = some f → Served m0 path f
+  nul : p = .null → n = 0 → Served m0 path []
 
-theorem Held.next {p : Val} {n : Nat} (H : w.Held m0 A0 c0 os p n m A c) (T : w.To m A c m' A' c' Nil) (hx : m' extBlockId = m extBlockId)
-    (h0 : Fld c' 304 (ptrPack p)) (h1 : Fld c' 312 n) : w.Held m0 A0 c0 os p n m' A' c' := by
-  refine ⟨H.base, H.qt.trans T.qt, h0, h1, ?_, H.scr.trans (.same hx), fun x g e hg => ?_⟩
+theorem Held.next {path : Bytes} {p : Val} {n : Nat} (H : w.Held m0 A0 c0 os path p n m A c) (T : w.To m A c m' A' c' Nil) (hx : m' extBlockId = m extBlockId)
+    (h0 : Fld c' 304 (ptrPack p)) (h1 : Fld c' 312 n) : w.Held m0 A0 c0 os path p n m' A' c' := by
+  refine ⟨H.base, H.qt.trans T.qt, h0, h1, ?_, H.scr.trans (.same hx), fun x g e hg => ?_, H.nul⟩
   rotate_left
   · obtain ⟨_, ⟨e', _⟩ | ⟨id, f, e', _, _, hm, _, _, hin, hno, _⟩⟩ := H.opn
     · rw [e'] at e; cases e
@@ -275,20 +277,20 @@ theorem err_stepX {args : List Expr} (S : w.St m A c) (h0 : lc 0 = some (.ptr w.
       simpa [show IntTy.i32.bytes = 4 from rfl] using h))
     (ExS.sink hv rfl (hv.sinkOk hhd e1 e2)), T, hE.2⟩
 
-theorem Held.err {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os p n m A c) (h0 : lc 0 = some (.ptr w.cb 0))
-    (ha : ∀ m' c', w.Held m0 A0 c0 os p n m' A c' → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v)
+theorem Held.err {path : Bytes} {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os path p n m A c) (h0 : lc 0 = some (.ptr w.cb 0))
+    (ha : ∀ m' c', w.Held m0 A0 c0 os path p n m' A c' → ∀ e ∈ args, ∃ v, EvE Gen.prog ⟨lc, m', false⟩ e v)
     (hhd : args.head? = some (.load .ptr (.field (.var 0) 8)) ∧ sinkShape args = true := by exact ⟨rfl, rfl⟩) :
-    ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (errJ args) .normal ⟨lc, m', false⟩ ∧ w.Held m0 A0 c0 os p n m' A c' ∧ hasErr c' := by
+    ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (errJ args) .normal ⟨lc, m', false⟩ ∧ w.Held m0 A0 c0 os path p n m' A c' ∧ hasErr c' := by
   have S := H.qt.st
   have hl := S.env.ctxLen
-  have hn : ∀ c', c' = splice c 284 (encodeLE 4 1) → w.To m A c (m.upd w.cb c') A c' Nil → w.Held m0 A0 c0 os p n (m.upd w.cb c') A c' := by
+  have hn : ∀ c', c' = splice c 284 (encodeLE 4 1) → w.To m A c (m.upd w.cb c') A c' Nil → w.Held m0 A0 c0 os path p n (m.upd w.cb c') A c' := by
     rintro c' rfl T
     exact H.next T (by simp [Mem.upd, S.env.cbExt]) (fld_scratch H.f0 (by simp; omega) (Or.inr (by simp))) (fld_scratch H.f1 (by simp; omega) (Or.inr (by simp)))
   obtain ⟨c', e, hx, T, he⟩ := err_stepX S h0 (fun c' e T => ha _ _ (hn c' e T)) hhd
   exact ⟨_, c', hx, hn c' e T, he⟩
 
 /-- `tg3__free_external_file(ctx)`: the file is given back, exactly once. -/
-theorem Held.free {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os p n m A c) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0]) :
+theorem Held.free {path : Bytes} {p : Val} {n : Nat} {args : List Expr} (H : w.Held m0 A0 c0 os path p n m A c) (ha : EvArgs Gen.prog ⟨lc, m, false⟩ args [.ptr w.cb 0]) :
     ∃ m' c', ExS Gen.prog ⟨lc, m, false⟩ (.call none 228 args) .normal ⟨lc, m', false⟩ ∧ w.To m0 A0 c0 m' A c' Nil ∧ (hasErr c' ↔ hasErr c) ∧ Fld c' 312 n ∧
       ∀ x, x ≠ w.cb → x ≠ extBlockId → p ≠ .ptr x 0 → m' x = m x := by
   have S := H.qt.st

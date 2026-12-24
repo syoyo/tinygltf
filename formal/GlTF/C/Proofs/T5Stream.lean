@@ -50,9 +50,9 @@ theorem Strm.stream {ma : Mem} (Q : w.Strm m A c ma) {fE pE : Expr} {d fb fo b o
     (hp : EvE Gen.prog ⟨lc, ma, false⟩ pE (.ptr b o)) (hb : ma b = some blk) (hn : o + n ≤ blk.length) :
     ∃ v m', v < 4294967296 ∧ ExS Gen.prog ⟨lc, ma, false⟩ (.ext (.stream n) (some d) [fE, pE]) .normal ⟨lc.upd d (.int IntTy.u32 v), m', false⟩ ∧ w.Strm m A c m' := by
   obtain ⟨os, s, hx, hl⟩ := Q.to.st.ext
-  obtain ⟨v, s', hv, h, hk⟩ := extStep_stream (fb := fb) (fo := fo) (n := n) hx hl hb hn
-  have Q1 := ext_step Q.to.st (o1 := os) (s1 := s') hl fun o1 s1 e l => by rw [hx] at e; rw [← extMk_inj (Option.some.inj e) hl l]; exact hk
-  have T := Q1.to (ExtTo.mk (l := []) hx hl (by simp [Mem.upd]) hl (fun _ => rfl) hk)
+  obtain ⟨v, hv, h⟩ := extStep_stream (fb := fb) (fo := fo) (n := n) hx hl hb hn
+  have Q1 := ext_step Q.to.st (o1 := os) (s1 := scriptNext s) hl fun o1 s1 e l => by rw [hx] at e; rw [← extMk_inj (Option.some.inj e) hl l]; exact ⟨1, rfl⟩
+  have T := Q1.to (ExtTo.mk (l := []) hx hl (by simp [Mem.upd]) hl (fun _ => rfl) (s' := scriptNext s) ⟨1, rfl⟩)
   exact ⟨v, _, hv, ExS.ext (dst := some d) (EvArgs.cons hf (EvArgs.cons hp EvArgs.nil)) rfl h,
     Q.to.trans T fun _ _ _ _ h => h, fun x hx => by simp [Mem.upd, hx, Q.same x hx]⟩
 

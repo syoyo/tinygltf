@@ -159,13 +159,27 @@ def uriSafe (u : Bytes) : Prop :=
     (i = 0 ∨ isSep (u.getD (i - 1) 0)) ∧ (i + 2 = u.length ∨ isSep (u.getD (i + 2) 0)))
 instance (u : Bytes) : Decidable (uriSafe u) := by unfold uriSafe; infer_instance
 
-/-- The files outside the document: contents of the file that was read for each
-    entry of `buffers`, `none` if there is no such file. -/
-abbrev Files := Nat → Option Bytes
+/-- The path of the external file `uri`: the base directory, a separator unless
+    the directory is empty or ends with one, and the URI as it is. -/
+def joinPath (dir uri : Bytes) : Bytes :=
+  (if dir = [] ∨ isSep (dir.getD (dir.length - 1) 0) then dir else dir ++ [47]) ++ uri
 
-/-- `idx` is the position in the `buffers` array, `file` the contents of the
+/-- The length of the directory part of a path: up to the last separator, or 1
+    if that is the first byte (the root), or 0 if there is none. -/
+def dirLen (path : Bytes) : Nat :=
+  (List.range path.length).foldl (fun n i => if isSep (path.getD i 0) then (if 0 < i then i else 1) else n) 0
+
+/-- The directory part of a path. -/
+def dirOf (path : Bytes) : Bytes := path.take (dirLen path)
+
+/-- The files outside the document: `files i uri` is the contents of the file
+    that was read for entry `i` of `buffers`, which has the URI `uri`, and
+    `none` if there is no such file. -/
+abbrev Files := Nat → Bytes → Option Bytes
+
+/-- `idx` is the position in the `buffers` array, `file uri` the contents of the
     file for this buffer. As in the C code, its size need not match `byteLength`. -/
-def buffer (bin : Bin) (file : Option Bytes) (idx : Nat) (o : Value) : Option Buffer := do
+def buffer (bin : Bin) (file : Bytes → Option Bytes) (idx : Nat) (o : Value) : Option Buffer := do
   let _ ← string o "name"
   let uri ← string o "uri"
   let byteLength ← uint64 o "byteLength" true
@@ -182,7 +196,7 @@ def buffer (bin : Bin) (file : Option Bytes) (idx : Nat) (o : Value) : Option Bu
     | some bs => return { byteLength, dataCount := bs.length.toUInt64, data := .bytes bs }
     | none => if 0 < byteLength.toNat then none else return { byteLength }
   else if uriSafe uri then
-    match file with
+    match file uri with
     | some bs => return { byteLength, dataCount := bs.length.toUInt64, data := .bytes bs }
     | none => none
   else none

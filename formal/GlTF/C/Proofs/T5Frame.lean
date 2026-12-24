@@ -187,13 +187,16 @@ theorem Holds.at {m : Mem} {A : Arena} {W : Nat → Nat → Prop} {q qo : Nat} {
 
 /-- What stays fixed while a model is built: the arena struct `ap`, the parse
     context `cb` with initial contents `c0`, and the blocks `J` that nobody
-    writes (JSON tree, literals, BIN chunk), whose contents are those in `mj`. -/
+    writes (JSON tree, literals, BIN chunk), whose contents are those in `mj`.
+    External files are relative to `dir`. -/
 structure World where
   ap : Nat
   cb : Nat
   J : Nat → Prop
   mj : Mem
   c0 : Block
+  /-- `ctx->base_dir`, empty if it is null -/
+  dir : Bytes
 
 /-- Strings and keys whose length fits `uint32_t`, at any depth. -/
 inductive Small : Value → Prop
@@ -231,19 +234,19 @@ namespace World
 variable (w : World)
 
 /-- The callbacks follow the script `sc` and are somewhere in it. -/
-def Script (sc : Bytes) (m : Mem) : Prop := ∃ os k, m extBlockId = some (extMk os (sc.drop k)) ∧ os.length < 4294967296
+def Script (sc : Bytes) (m : Mem) : Prop := ∃ os k, m extBlockId = some (extMk os (scriptAt sc k)) ∧ os.length < 4294967296
 
 /-- The callbacks only go forward in their script. -/
 def Keeps (m m' : Mem) : Prop := ∀ sc, Script sc m → Script sc m'
 
-/-- The bytes `d` are the contents of a file that `read_file` delivers at `m`
-    or later. -/
-def Served (m : Mem) (d : Bytes) : Prop := ∀ sc, Script sc m → ∃ k, d = scriptData (sc.drop k)
+/-- The bytes `d` are the answer to a call of `read_file` for `path`, at `m` or
+    later: for some `k`, the script gives them for `path` in call `k`. -/
+def Served (m : Mem) (path d : Bytes) : Prop := ∀ sc, Script sc m → ∃ k, fileOf (scriptAt sc k) path = some d
 
 theorem Keeps.refl (m : Mem) : Keeps m m := fun _ h => h
 theorem Keeps.trans {m m1 m2 : Mem} (h1 : Keeps m m1) (h2 : Keeps m1 m2) : Keeps m m2 := fun s h => h2 s (h1 s h)
 theorem Keeps.same {m m' : Mem} (h : m' extBlockId = m extBlockId) : Keeps m m' := fun _ ⟨os, k, h1, h2⟩ => ⟨os, k, h.trans h1, h2⟩
-theorem Served.back {m m' : Mem} {d : Bytes} (h : Served m' d) (k : Keeps m m') : Served m d := fun s hs => h s (k s hs)
+theorem Served.back {m m' : Mem} {p d : Bytes} (h : Served m' p d) (k : Keeps m m') : Served m p d := fun s hs => h s (k s hs)
 
 structure St (m : Mem) (A : Arena) (c : Block) : Prop where
   env : Env w.ap w.cb m A c

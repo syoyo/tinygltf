@@ -343,9 +343,26 @@ theorem uri_safe_ev {s : State} {args : List Expr} {u : Bytes} {p : Val} (hp : S
 
 /-! ### `tg3__dir_len` -/
 
+theorem dirLen_step (u : Bytes) (i : Nat) : (List.range (i + 1)).foldl (fun n i => if isSep (u.getD i 0) then (if 0 < i then i else 1) else n) 0 =
+    if isSep (u.getD i 0) then (if 0 < i then i else 1) else
+      (List.range i).foldl (fun n i => if isSep (u.getD i 0) then (if 0 < i then i else 1) else n) 0 := by
+  rw [List.range_succ, List.foldl_append]; rfl
+
+theorem dirLen_le (u : Bytes) : dirLen u ≤ u.length := by
+  have : ∀ i, (List.range i).foldl (fun n i => if isSep (u.getD i 0) then (if 0 < i then i else 1) else n) 0 ≤ i := by
+    intro i
+    induction i with
+    | zero => simp
+    | succ i ih =>
+      rw [dirLen_step]
+      split
+      · split <;> omega
+      · omega
+  exact this _
+
 theorem dir_len_body {u : Bytes} {p : Val} (hp : StrIn m p u) (hu : u.length < 4294967296) :
-    ∃ s' n, ExS Gen.prog ⟨frameLocals [0, 1] [p, .int IntTy.u32 u.length], m, ro⟩ Gen.tg3__dir_len.body
-      (.ret (some (.int IntTy.u32 n))) s' ∧ s'.mem = m ∧ n ≤ u.length := by
+    ∃ s', ExS Gen.prog ⟨frameLocals [0, 1] [p, .int IntTy.u32 u.length], m, ro⟩ Gen.tg3__dir_len.body
+      (.ret (some (.int IntTy.u32 (dirLen u)))) s' ∧ s'.mem = m := by
   generalize hl0 : frameLocals [0, 1] [p, .int IntTy.u32 u.length] = l0
   have a0 : l0 0 = some p := by rw [← hl0]; rfl
   have a1 : l0 1 = some (.int IntTy.u32 u.length) := by rw [← hl0]; rfl
@@ -355,7 +372,8 @@ theorem dir_len_body {u : Bytes} {p : Val} (hp : StrIn m p u) (hu : u.length < 4
       (.bin .eq (some IntTy.i32) (.cast IntTy.i32 (.load (.int IntTy.i8) (.index (.var 0) (.var 2) 1))) (.const (.int IntTy.i32 92))))
       (.set 3 (.cond (.bin .gt (some IntTy.u32) (.var 2) (.cast IntTy.u32 (.const (.int IntTy.i32 0)))) (.var 2) (.const (.int IntTy.u32 1)))) .skip)
     (I := fun i s => ∃ lc n, s = ⟨lc, m, ro⟩ ∧ lc 0 = some p ∧ lc 1 = some (.int IntTy.u32 u.length) ∧ lc 2 = some (.int IntTy.u32 i) ∧
-      lc 3 = some (.int IntTy.u32 n) ∧ n ≤ u.length) (R := fun _ _ => False) hu
+      lc 3 = some (.int IntTy.u32 n) ∧
+        n = (List.range i).foldl (fun n i => if isSep (u.getD i 0) then (if 0 < i then i else 1) else n) 0) (R := fun _ _ => False) hu
     (by rintro i s ⟨lc, n, rfl, h0, h1, h2, h3, hn⟩; exact ⟨h2, EvE.var h1⟩)
     (by
       rintro i s hi ⟨lc, n, rfl, h0, h1, h2, h3, hn⟩
@@ -368,15 +386,15 @@ theorem dir_len_body {u : Bytes} {p : Val} (hp : StrIn m p u) (hu : u.length < 4
       · obtain ⟨v, bb, g1, g2, g3⟩ := te_u32gt (lc := lc) (m := m) (ro := ro) (EvE.var h2) ev0u32 (by omega) (by decide)
         cases bb with
         | true => exact ⟨_, t.ite (fun _ => ExS.set (EvE.cond g1 g2 (EvE.var h2))) (fun h' => absurd h h'), by simp [Locals.upd, h2],
-            _, i, rfl, by simp [Locals.upd, h0], by simp [Locals.upd, h1], by simp [Locals.upd], by simp [Locals.upd], by omega⟩
+            _, i, rfl, by simp [Locals.upd, h0], by simp [Locals.upd, h1], by simp [Locals.upd], by simp [Locals.upd], by rw [dirLen_step, if_pos (show isSep _ from h), if_pos (g3.1 rfl)]⟩
         | false => exact ⟨_, t.ite (fun _ => ExS.set (EvE.cond g1 g2 (EvE.const _))) (fun h' => absurd h h'), by simp [Locals.upd, h2],
-            _, 1, rfl, by simp [Locals.upd, h0], by simp [Locals.upd, h1], by simp [Locals.upd], by simp [Locals.upd], by omega⟩
+            _, 1, rfl, by simp [Locals.upd, h0], by simp [Locals.upd, h1], by simp [Locals.upd], by simp [Locals.upd], by rw [dirLen_step, if_pos (show isSep _ from h), if_neg fun h0 => by simpa using g3.2 h0]⟩
       · exact ⟨_, t.ite (fun h' => absurd h' h) (fun _ => ExS.skip), h2, _, n, rfl, by simp [Locals.upd, h0], by simp [Locals.upd, h1],
-          by simp [Locals.upd], by simp [Locals.upd, h3], hn⟩)
+          by simp [Locals.upd], by simp [Locals.upd, h3], by rw [dirLen_step, if_neg (show ¬ isSep _ from h)]; exact hn⟩)
     u.length 0 ⟨(l0.upd 3 (.int IntTy.u32 0)).upd 2 (.int IntTy.u32 0), m, ro⟩ (by omega)
-    ⟨_, 0, rfl, by simp [Locals.upd, a0], by simp [Locals.upd, a1], by simp [Locals.upd], by simp [Locals.upd], by omega⟩
+    ⟨_, 0, rfl, by simp [Locals.upd, a0], by simp [Locals.upd, a1], by simp [Locals.upd], by simp [Locals.upd], rfl⟩
   rcases L with ⟨s', y, lc, n, rfl, _, _, _, h3, hn⟩ | ⟨_, _, _, h⟩
-  · exact ⟨_, n, ExS.seq (ExS.set ev0u32) (ExS.seq (ExS.seq (ExS.set ev0u32) y) (ExS.ret (EvE.var h3))), rfl, hn⟩
+  · subst hn; exact ⟨_, ExS.seq (ExS.set ev0u32) (ExS.seq (ExS.seq (ExS.set ev0u32) y) (ExS.ret (EvE.var h3))), rfl⟩
   · exact h.elim
 
 end GlTF.C.Proofs

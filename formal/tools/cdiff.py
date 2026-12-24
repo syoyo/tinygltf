@@ -609,6 +609,22 @@ def entry_cases(rng, n):
     return out
 
 
+def join_path(d, uri):
+    """The path of an external file (`joinPath` in the specification)."""
+    d = d or b""
+    return d + (b"" if d == b"" or d[-1:] in (b"/", b"\\") else b"/") + uri
+
+
+def dir_of(path):
+    i = max(path.rfind(b"/"), path.rfind(b"\\"))
+    return b"" if i < 0 else path[:max(i, 1)]
+
+
+def file_answer(tag, key, data):
+    """An answer of `read_file`. With tag 2 only the path `key` gets the file."""
+    return bytes([tag]) + struct.pack("<I", len(key)) + key + struct.pack("<I", len(data)) + data
+
+
 def cb_cases(rng, n):
     """`cbf` / `cbferr` lines: parses with `read_file`, `free_file` and stream
     callbacks that follow a script, through all four entry points."""
@@ -639,9 +655,9 @@ def cb_cases(rng, n):
                 o[k] = [v] * rng.choice([1, 2])
         if rng.random() < 0.2:
             o["extensions"] = {"KHR_lights_punctual": {"lights": [{"type": "point"}]}}
-        return json.dumps(o).encode()
+        return json.dumps(o).encode(), [b["uri"].encode() for b in bufs if b.get("uri") and not b["uri"].startswith("data:")]
 
-    def answer(data=None):
+    def answer(path, data=None):
         r = rng.random()
         if r < 0.08:
             return b"\0" + rng.randbytes(16)
@@ -649,29 +665,36 @@ def cb_cases(rng, n):
             return b"\1" + struct.pack("<Q", rng.choice([0, 1, 2**40]))
         if data is None:
             data = rng.randbytes(rng.choice([0, 1, 4, 16, 17]))
-        return bytes([rng.choice([2, 2, 3, 255])]) + struct.pack("<I", len(data)) + data
+        tag = rng.choice([2, 2, 2, 3, 255])
+        key = rng.randbytes(rng.choice([0, 0, 2, 9])) if tag != 2 or rng.random() < 0.05 else path
+        return file_answer(tag, key, data)
 
     def action():
-        return struct.pack("<I", rng.choice([0] * 30 + [1, 2, 3, 2**32 - 1]))
+        return b"\0" + struct.pack("<I", rng.choice([0] * 30 + [1, 2, 3, 2**32 - 1])) + rng.randbytes(12)
 
     for _ in range(n):
         kind = rng.choice("jgaffff")
         flags = rng.choice([1, 3, 3, 3, 4, 7, 7, 7, 0, 5, 2])
-        d = doc()
+        d, uris = doc()
         if kind == "g" or (kind != "j" and rng.random() < 0.3):
             d = glb_file(rng, d, rng.choice([None, 0, 4, 100]), rng.random() < 0.3)
-        script = b""
-        if kind == "f":
-            script, d = answer(d), b""
-        # answers to files and to elements come in one sequence; a zero word
-        # is "continue" as well as the start of a failed read
-        for _ in range(rng.randrange(12)):
-            script += answer() if flags & 1 and rng.random() < (0.35 if flags & 4 else 1) else action()
         if kind == "f":
             name = rng.choice([b"m.gltf", b"/m.gltf", b"d/m.gltf", b"\\m", b"", b"d/", b"d/" + b"e" * 100,
                                b"p" * rng.choice([4080, 4094, 4095, 4096, 5000]) + b"/m.gltf"])
         else:
             name = rng.choice([None, b"", b"d", b"d/", b"/", b"p" * rng.choice([4080, 4094, 4096])])
+        # answers to files and to elements come in one sequence; either kind
+        # of call can meet an answer that was meant for the other
+        script = b""
+        if kind == "f":
+            script, d = answer(name, d), b""
+        base = dir_of(name) if kind == "f" else name
+        for u in uris:
+            while flags & 4 and rng.random() < 0.6:
+                script += action()
+            script += answer(join_path(base, u))
+        for _ in range(rng.randrange(12)):
+            script += answer(b"x") if rng.random() < 0.1 else action()
         dr = "-" if name is None else name.hex() or "."
         bud = rng.choice([10**7, 10**7, 10**7, rng.randint(1, 4000)])
         opt = f"{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{rng.randint(0, 1)},{bud},{rng.choice([0, 0, 0, 4, 16])},{rng.choice([0, 0, 1])}"
@@ -689,10 +712,34 @@ def cb_cases(rng, n):
         if rng.random() < 0.2:
             bufs.insert(0, {"byteLength": 3, "uri": "data:application/octet-stream;base64,AQID"})
         d = glb_file(rng, json.dumps({"asset": {"version": "2.0"}, "buffers": bufs}).encode(), bn, rng.random() < 0.3)
-        script = b"\2" + struct.pack("<I", 4) + rng.randbytes(4)
+        script = file_answer(2, b"a.bin" if kind == "f" else b"m.glb/a.bin", rng.randbytes(4))
         if kind == "f":
-            script, d = b"\2" + struct.pack("<I", len(d)) + d + script, b""
+            script, d = file_answer(2, b"m.glb", d) + script, b""
         tail = f"{kind} {rng.choice([1, 3, 3])} 1,1,1,1,0,10000000,0,{borrow} {b'm.glb'.hex()} {script.hex()} {d.hex() or '.'}"
+        out.append("cbf " + tail)
+        out.append("cbferr " + tail)
+    # several files, each given only for its own path; sometimes two answers
+    # are swapped or a path is slightly wrong, so that the parse has to fail
+    for i in range(max(60, n // 5)):
+        kind = "jaf"[i % 3]
+        base = rng.choice([b"", b"d", b"d/", b"/", b"\\", b"a\\", b"/a/b", b"a/b\\c", b"..", None])
+        name = base
+        if kind == "f":
+            name = rng.choice([b"m.gltf", b"/m.gltf", b"\\m.gltf", b"d/m.gltf", b"d\\m.gltf", b"a/b\\m", b"a\\b/m", b"//m", b"a//m", b"d/"])
+            base = dir_of(name)
+        us = [rng.choice(["a.bin", "b.bin", "d/a.bin", "d\\a.bin", "a", "a.bin/", "%20", "a b", "\u00e9"]) for _ in range(rng.randint(1, 4))]
+        d = json.dumps({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 1, "uri": u} for u in us]}).encode()
+        keys = [join_path(base, u.encode()) for u in us]
+        r = rng.random()
+        if r < 0.1:
+            rng.shuffle(keys)
+        elif r < 0.3:
+            j = rng.randrange(len(us))
+            keys[j] = rng.choice([us[j].encode(), (base or b"") + us[j].encode(), (base or b"") + b"/" + us[j].encode(), keys[j][:-1], keys[j] + b"x", keys[j] + b"\0"])
+        script = b"".join(file_answer(2, k, rng.randbytes(rng.randint(0, 5))) for k in keys)
+        if kind == "f":
+            script, d = file_answer(2, name, d) + script, b""
+        tail = f"{kind} {rng.choice([1, 3, 3])} 1,1,1,1,0,10000000,0,0 {'-' if name is None else name.hex() or '.'} {script.hex()} {d.hex() or '.'}"
         out.append("cbf " + tail)
         out.append("cbferr " + tail)
     return out

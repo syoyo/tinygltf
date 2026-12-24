@@ -42,8 +42,8 @@ def paySpec (bin : Bin) (file : Option Bytes) (idx : Nat) (uri : Bytes) (bl : UI
     | _, _ => some ⟨0, .bytes []⟩
   else if B64.isDataUri uri = 1 then uriSpec uri bl else if uriSafe uri then file.map fun f => ⟨f.length.toUInt64, .bytes f⟩ else none
 
-theorem buffer_spec {bin : Bin} {file : Option Bytes} {idx : Nat} {ov : Value} {nm uri : Bytes} {bl : UInt64} {n : Pay} (h0 : FromJson.string ov "name" = some nm)
-    (h1 : FromJson.string ov "uri" = some uri) (h2 : FromJson.uint64 ov "byteLength" true = some bl) (h3 : paySpec bin file idx uri bl = some n) :
+theorem buffer_spec {bin : Bin} {file : Bytes → Option Bytes} {idx : Nat} {ov : Value} {nm uri : Bytes} {bl : UInt64} {n : Pay} (h0 : FromJson.string ov "name" = some nm)
+    (h1 : FromJson.string ov "uri" = some uri) (h2 : FromJson.uint64 ov "byteLength" true = some bl) (h3 : paySpec bin (file uri) idx uri bl = some n) :
     FromJson.buffer bin file idx ov = some ⟨bl, n.n, n.d⟩ := by
   unfold paySpec at h3
   by_cases hu : uri = []
@@ -81,14 +81,14 @@ theorem buffer_spec {bin : Bin} {file : Option Bytes} {idx : Nat} {ov : Value} {
     · rw [if_neg hd] at h3 ⊢
       by_cases hs : uriSafe uri
       · rw [if_pos hs] at h3 ⊢
-        cases file with
-        | none => cases h3
-        | some k => simp only [Option.map_some, Option.some.injEq] at h3; subst h3; rfl
+        cases hf : file uri with
+        | none => rw [hf] at h3; cases h3
+        | some k => rw [hf] at h3; simp only [Option.map_some, Option.some.injEq] at h3; subst h3; rfl
       · rw [if_neg hs] at h3; cases h3
 
 /-- The specification of a buffer, for some answer of the caller's `read_file`. -/
 def BufP (w : World) (bin : Bin) (i : Nat) (ov : Value) (x : Buffer) : Prop :=
-  ∃ f : Option Bytes, (Fld w.c0 88 0 → f = none) ∧ (∀ d, f = some d → Served w.mj d) ∧ FromJson.buffer bin f i ov = some x
+  ∃ f : Bytes → Option Bytes, (Fld w.c0 88 0 → f = fun _ => none) ∧ (∀ u d, f u = some d → Served w.mj (joinPath w.dir u) d) ∧ FromJson.buffer bin f i ov = some x
 
 theorem is_data_uri_ev {uE lE : Expr} {s : Bytes} {b o : Nat} (S : w.St m A c) (hu : EvE Gen.prog ⟨lc, m, false⟩ uE (.ptr b o))
     (hl : EvE Gen.prog ⟨lc, m, false⟩ lE (.int IntTy.u32 s.length)) (hs : s.length < 4294967296) (h : At m b o (s ++ [0])) :
@@ -188,7 +188,7 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
     · simpa [h] using EvE.land_false (b := (.bin .eq (some IntTy.i32) (.var 3) (.const (.int IntTy.i32 0)))) e1 (by rw [truthy_i32]; simp [h])
     · simpa [h] using EvE.land_true e1 (by rw [truthy_i32]; simp [h]) e2 (truthy_boolVal _)
   have e := evLandBool l m2 false _ _ _ _ e12 e4
-  have hQ : ¬ hasErr c2 → ∀ f (n : Pay), (Fld w.c0 88 0 → f = none) → (∀ d, f = some d → Served w.mj d) → paySpec bin f i uri bl = some n → w.BufP bin i ov ⟨bl, n.n, n.d⟩ := fun he f n hf hd h => by
+  have hQ : ¬ hasErr c2 → ∀ f (n : Pay), (Fld w.c0 88 0 → f = fun _ => none) → (∀ u d, f u = some d → Served w.mj (joinPath w.dir u) d) → paySpec bin (f uri) i uri bl = some n → w.BufP bin i ov ⟨bl, n.n, n.d⟩ := fun he f n hf hd h => by
     have hq := r.sp he
     exact ⟨f, hf, hd, buffer_spec hq.1.1.2 hq.1.2 hq.2 h⟩
   refine Goal.either (w.BufMid bin i op ov bl m0 A0 c0 q qo) (?_ : Wp (w.BufR bin i op ov bl m0 A0 c0 q qo) l m2 _) ?_
@@ -202,7 +202,7 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
     obtain ⟨⟨h1, rfl⟩, rfl⟩ := h
     obtain ⟨chunk, rfl⟩ := Option.ne_none_iff_exists'.1 (hbn.1 h1)
     exact pay_step r (by fd_mem) a (bin_ok hb r.T.st r.out hz hbl (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil)))
-      fun he n h => hQ he none n (fun _ => rfl) (fun _ h => by cases h) (by simpa [paySpec] using h)
+      fun he n h => hQ he (fun _ => none) n (fun _ => rfl) (fun _ _ h => by cases h) (by simpa [paySpec] using h)
   -- no payload is read: the count stays zero
   have none_ : ∀ {m' c' F' Q'}, w.Run m0 A0 c0 q qo 128 F' Q' m' A2 c' → ⟨16, 8, U64 q (qo + 16) bl⟩ ∈ F' → ⟨32, 8, U64 q (qo + 32) 0⟩ ∈ F' →
       (¬ hasErr c' → w.BufP bin i ov ⟨bl, 0, .bytes []⟩) → w.BufMid bin i op ov bl m0 A0 c0 q qo l m' := fun {m' c' F' Q'} r' h1 h2 h =>
@@ -229,7 +229,7 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
         · exact string_some h hne
       exact pay_step r (by fd_mem) a (data_uri_ok r.T.st r.out hv hg hne hux hz hbl
         (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.ho) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))))
-        fun he n h => hQ he none n (fun _ => rfl) (fun _ h => by cases h) (by simpa [paySpec, hne, hu1] using h)
+        fun he n h => hQ he (fun _ => none) n (fun _ => rfl) (fun _ _ h => by cases h) (by simpa [paySpec, hne, hu1] using h)
     · have hcl := r.T.st.env.ctxLen
       have f1 := evFieldVar (rr := false) (lc := l) (m := m2) (o := 16) a.h0 r.T.st.env.ctx (by omega)
       have f3 : EvE Gen.prog ⟨l, m2, false⟩ (.field (.field (.field (.var 0) 16) 64) 8) (.ptr w.cb 88) :=
@@ -246,9 +246,12 @@ theorem buffer_ok (hopt : w.Opts) {bin : Bin} (hb : w.BinOk bin) :
       refine pay_step r (by fd_mem) a (buffer_file_ok hb.base hread r.T.st r.out hz g1 (by omega) hux.2.1 g3 hux.1 g4.left g5
         (EvArgs.cons (EvE.var a.h0) (EvArgs.cons (EvE.var a.hp) EvArgs.nil))) fun he n h => ?_
       obtain ⟨hs, f, hf, rfl⟩ := h
-      exact hQ he (some f) _ (fun h => absurd h hread) (fun d hd => by cases hd; exact hf.back r.T.st.scr) (by simp [paySpec, hne, hd1, hs])
+      exact hQ he (fun u' => if u' = uri then some f else none) _ (fun h => absurd h hread) (fun u' d hd => by
+        split at hd
+        · rename_i e; cases hd; rw [e]; exact hf.back r.T.st.scr
+        · cases hd) (by simp [paySpec, hne, hd1, hs])
   · have hu : uri = [] := by simpa using h'
-    refine Goal.skip (Or.inl ⟨rfl, rfl, none_ r (by fd_mem) (by fd_mem) fun he => hQ he none ⟨0, .bytes []⟩ (fun _ => rfl) (fun _ h => by cases h) ?_⟩)
+    refine Goal.skip (Or.inl ⟨rfl, rfl, none_ r (by fd_mem) (by fd_mem) fun he => hQ he (fun _ => none) ⟨0, .bytes []⟩ (fun _ => rfl) (fun _ _ h => by cases h) ?_⟩)
     subst hu
     unfold paySpec
     rw [if_pos rfl]

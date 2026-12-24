@@ -19,6 +19,28 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-24** -- external files belong to their buffers.
+  * `joinPath dir uri` specifies the path of an external file, `dirOf` the
+    directory of the file that `tg3_parse_file` reads. The proofs of
+    `tg3__external_path` and `tg3__dir_len` now give these exact strings, not
+    only their lengths. `fromJson` looks files up by buffer and URI (`Files`).
+  * The callbacks' script is now a sequence of answers, one per call, whose
+    length does not depend on the question: `scriptAt sc k` is where the answer
+    to call `k` starts, and `fileOf` is the file it gives for a path. An answer
+    can be for one path only, so `read_file` may depend on the path.
+  * `TG3_OK` now says for each external buffer: its data is what the script gives
+    for the path of its URI in some call (`Served`, `ParsesP`). The entry
+    below claimed "a file that the script delivers", but its `scriptData` could
+    start at any byte of the script, even inside an answer, so that statement
+    was weaker than it sounds. This one replaces it.
+  * `T6Files`: if `read_file` reads from a file system `fs` (`ReadsFrom`; it may
+    still fail at any time), the model is the one of the specification for `fs`:
+    the buffer with the URI `u` has the contents of `fs (joinPath dir u)`
+    (`ParsesP.files`, `ParsedFile.files`). `scriptFor_reads`: such callbacks
+    exist for every list of files.
+  * `cdiff.py` has cases with several files that are each given only for
+    their exact path, also with swapped or slightly wrong paths. Ten bugs planted
+    in the C path code were all caught.
 - **2026-12-24** -- contents and lifetime of buffer data.
   * `Buffer.data` in the specification is now either the bytes of the buffer
     (`.bytes`) or, for a BIN chunk with `borrow_input_buffers`, the address of
@@ -35,7 +57,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     `tg3__parse_file_core`. Without that line the theorem would not hold,
     which is the use after free fixed in the entry below.
   * The contents of an external buffer are those of a file that the
-    callbacks' script delivers (`Served`, `scriptData`).
+    callbacks' script delivers (made precise in the entry above).
   * `cdiff.py` compares the bytes of every buffer, and the offset of borrowed
     ones, and has cases for BIN chunks with and without borrowing. Eight bugs
     planted in the C buffer code were all caught.
@@ -1334,7 +1356,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | `GlTF/C/Mono.lean` | more fuel never changes a result |
 | `GlTF/C/Push.lean` | `execP`: MiniC with the C error functions run at every `.sink` |
 | `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
-| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
+| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
 | `CDiff.lean`, `tools/cdiff*.{py,c}` | three-way differential testing driver |
 
 ## What is trusted
@@ -1381,15 +1403,19 @@ the trusted base is:
   the stream callbacks keep their side of the contract. They do not touch
   the parser's memory or the model, and `read_file` returns a block of its own
   that stays unchanged until `free_file`. Files are smaller than 4 GiB. Not
-  modelled: `user_data`, the element index, and the contents of the path. The
+  modelled: `user_data` and the element index. The
   theorems do not say:
   - that a stream callback can follow the pointers inside an element (only the
     element itself is proved readable);
   - that a borrowed buffer stays readable. The address of its data is
     specified (the BIN chunk in the input); keeping the input alive is up to the
     caller, as `borrow_input_buffers` documents;
-  - which external file belongs to which path or buffer, only that the data of
-    each external buffer is a file that `read_file` delivered in this parse.
+  - which call answered, if `read_file` gives different files for one path at
+    different times: only that some call would give this data for this path. For
+    a `read_file` that reads from a fixed file system there is no such gap
+    (`T6Files`);
+  - that a path is the one the author of the asset meant. It is built from the
+    URI as written, without percent-decoding (`joinPath`).
   The stdio functions behind `TINYGLTF3_ENABLE_FS` are outside the proof;
 * **the public wrappers**: `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto` and
   `tg3_parse_file` declare the scratch objects on the stack, select the
