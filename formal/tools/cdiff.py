@@ -810,7 +810,64 @@ def writer_cases(rng, n):
             body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", k, 0x004E4942) + data
             body += bytes(-len(body) % 4)
             out.append(f"wr {fl} {(b'glTF' + struct.pack('<II', 2, 12 + len(body)) + body).hex()}")
+    # members that are only written sometimes, one at a time
+    for sect, o in WRITER_EDGES:
+        d = {"asset": {"version": "2.0"}}
+        if "." in sect:
+            name, key = sect.split(".")
+            d["extensions"] = {name: {key: [o]}}
+        else:
+            d[sect] = o if sect in ("asset", "scene") else [o]
+        for fl in (0, 2, 32, 34):
+            out.append(f"wr {fl} {json.dumps(d).encode().hex()}")
     return out
+
+
+def _writer_edges():
+    ex = {"extras": 1}
+    out = [("asset", {"version": "2.0", **ex}), ("scene", 0), ("skins", {"joints": []}), ("skins", {"joints": [0], "skeleton": 0}),
+           ("skins", {"joints": [0], "inverseBindMatrices": 0}), ("cameras", {"type": ""}), ("scenes", {"nodes": [0]}),
+           ("scenes", {"extensions": {"KHR_audio": {"emitters": [0], "x": 1}}}), ("files", {"uri": "a", "mimeType": "b", **ex})]
+    pbr = [ex, {"id": "p"}, {"extensions": {"X": {}}}, {"metallicFactor": 0.5}, {"roughnessFactor": 0.5}, {"baseColorTexture": {"index": 0}},
+           {"metallicRoughnessTexture": {"index": 0, "texCoord": 1}}] + [{"baseColorFactor": [0.5 if i == j else 1 for i in range(4)]} for j in range(4)]
+    out += [("materials", {"pbrMetallicRoughness": p}) for p in pbr]
+    out += [("materials", m) for m in [{"alphaMode": "MASK"}, {"alphaCutoff": 0.25}, {"doubleSided": True}, {"normalTexture": {"index": 0, "scale": 0}},
+            {"occlusionTexture": {"index": 0, "strength": 0}}, {"emissiveTexture": {"index": 0}}, {"extensions": {"MSFT_lod": {"ids": [1], "x": 2}}}]
+            + [{"emissiveFactor": [0.5 if i == j else 0 for i in range(3)]} for j in range(3)]]
+    for key, dflt in (("translation", [0, 0, 0]), ("rotation", [0, 0, 0, 1]), ("scale", [1, 1, 1])):
+        out += [("nodes", {key: [0.5 if i == j else x for i, x in enumerate(dflt)]}) for j in range(len(dflt))]
+    out += [("nodes", m) for m in [{"mesh": 0}, {"skin": 0}, {"camera": 0}, {"weights": [0]}, {"children": [0]}, {"matrix": [0] * 16},
+            {"extensions": {"KHR_lights_punctual": {"light": 0, "x": 1}, "KHR_audio": {"emitter": 0}, "MSFT_lod": {"ids": [0]}}}]]
+    for t in ("perspective", "orthographic", "other"):
+        out.append(("cameras", {"type": t, "perspective": {"yfov": 1, "znear": 0.5, "zfar": 2, "aspectRatio": 0.5, **ex},
+                                "orthographic": {"xmag": 1, "ymag": 2, "zfar": 3, "znear": 0, "id": "o"}}))
+        out.append(("cameras", {"type": t, "perspective": {"yfov": 1, "znear": 0.5, "zfar": 0, "aspectRatio": -1},
+                                "orthographic": {"xmag": 0, "ymag": 0, "zfar": 0, "znear": 0}}))
+    for t in ("spot", "point", ""):
+        for m in ({}, {"spot": {"innerConeAngle": 0.25}}, {"spot": {"outerConeAngle": 0.5}}, {"spot": ex}, {"color": [1, 1, 0.5]},
+                  {"color": [1, 0.5, 1]}, {"color": [0.5, 1, 1]}, {"intensity": 0}, {"range": 2}):
+            out.append(("KHR_lights_punctual.lights", {"type": t, **m}))
+    for m in [{}, ex, {"id": "p"}] + [{k: 0.5} for k in ("coneInnerAngle", "coneOuterAngle", "coneOuterGain", "maxDistance", "refDistance", "rolloffFactor")]:
+        out.append(("KHR_audio.emitters", {"positional": m}))
+    out += [("KHR_audio.emitters", m) for m in [{"gain": 0.5}, {"loop": True}, {"playing": True}, {"type": "a"}, {"distanceModel": "b"}, {"source": 0}]]
+    out += [("KHR_audio.sources", m) for m in [{}, {"uri": "a"}, {"bufferView": 0}, {"mimeType": "b"}]]
+    acc = {"componentType": 5126, "count": 1, "type": "SCALAR"}
+    sp = {"count": 1, "indices": {"bufferView": 0, "componentType": 5123}, "values": {"bufferView": 0}}
+    out += [("accessors", {**acc, **m}) for m in [{"normalized": True}, {"byteOffset": 4}, {"bufferView": 0}, {"min": [0]}, {"max": [0]}, {"sparse": sp},
+            {"sparse": {**sp, "indices": {**sp["indices"], "byteOffset": 2, **ex}, **ex}}, {"sparse": {**sp, "values": {"bufferView": 1, "byteOffset": 2, **ex}}}]]
+    bv = {"buffer": 0, "byteLength": 1}
+    out += [("bufferViews", {**bv, **m}) for m in [{"byteOffset": 1}, {"byteStride": 4}, {"byteStride": 252}, {"target": 34962}]]
+    out += [("samplers", m) for m in [{"wrapS": 33071}, {"wrapT": 33071}, {"minFilter": 0}, {"magFilter": 0}]]
+    out += [("textures", m) for m in [{"sampler": 0}, {"source": 0}]]
+    out += [("images", m) for m in [{"uri": "a"}, {"bufferView": 0, "mimeType": "b"}]]
+    out += [("animations", {"channels": [{"sampler": 0, "target": t}], "samplers": [{"input": 0, "output": 1, **i}]})
+            for t, i in [({"path": ""}, {}), ({"path": "scale", "node": 0, **ex}, {"interpolation": "STEP", **ex})]]
+    prim = [{}, {"mode": 0}, {"indices": 0}, {"material": 0}, {"attributes": {"A": 0, "B": 1}}, {"targets": [{}, {"A": 0}]}, ex]
+    out += [("meshes", {"primitives": [m]}) for m in prim] + [("meshes", {"primitives": [{}], "weights": [0]})]
+    return out
+
+
+WRITER_EDGES = _writer_edges()
 
 
 def run_sharded(cmd, lines):

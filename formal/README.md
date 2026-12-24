@@ -19,6 +19,30 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-24** -- T7: a written model reads back.
+  * `GlTF/Write.lean` specifies the writer (`write`: JSON tree, text, GLB
+    container) and a reader of all members (`readDoc`; `Model` has only those
+    that validation needs).
+  * `write_read` (`WriteDoc`): reading the file that `write` makes for `m` gives
+    `norm m`, for `.gltf` and GLB v2/v3, indented or not, with or without defaults
+    and embedded buffers. `norm` differs from `m` in this: numbers in extras and
+    extensions are as their text reads, extensions have the lights, emitters and
+    LODs that were written into them, and `byteLength` and embedded URIs are
+    filled in.
+  * `parsed_written` (`WriteCore`): if a C parse function returns `TG3_OK` for that
+    file (`Parsed`/`ParsedGlb` of T6), the output struct holds the model that was
+    written, as far as `Model` goes, and it is valid. `core_norm`: apart from
+    a `byteLength` of 0, it is the same model.
+  * The conditions are in `Ok`; `sample_ok` shows that a small model meets them.
+  * **The C writer itself is not verified.** It is compared with `write`, byte
+    for byte, by `cdiff.py` (`wr`). See "What is trusted".
+  * The comparison and the proof found bugs in the C writer, now fixed: doubles
+    within 1e-12 of the default were dropped; so was a `pbrMetallicRoughness` with
+    only extras or extensions (and leaked), and other members of an extension
+    into which a light, emitter or LOD was written; top-level lights and audio
+    were not written unless the raw extensions had them; the members that the
+    parser requires (`path` of a channel, `type` of a camera or light, `joints`)
+    were left out if empty, so that the file could not be read.
 - **2026-12-24** -- percent-encoded URIs of external buffers.
   * C change: `tg3__parse_buffer_file` decodes the URI (`tg3__percent_decode`)
     before it checks and opens it, so `my%20file.bin` is the file `my file.bin`.
@@ -1343,7 +1367,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | with file and stream callbacks (see below), without `store_original_json`: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
 | T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`, `tg3_parse_file` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, buffer contents included, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`file_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5 |
 | -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`), linked to the parser proofs (`ErrLink`, `ErrParse`); `vsnprintf` is outside |
-| T7 | serializer | `parse (write m) ≈ m` | optional |
+| T7 | serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the C code is compared with `write` by tests only |
 
 ## Layout
 
@@ -1364,6 +1388,8 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | `GlTF/Report.lean` | push-counter specification of the spec-rule reporter (`specReport`) |
 | `GlTF/Arena.lean` | arena specification (`Arena.init`, `newBlock`, `alloc`, `allocMany`) |
 | `GlTF/DataUri.lean` | `tg3__decode_data_uri` specification over the arena (`DataUri.decode`, `mimeOut`) |
+| `GlTF/Write.lean` | writer specification, reader of all members |
+| `GlTF/WriteText.lean`, `WriteObj.lean`, `WriteRead.lean`, `WriteRead2.lean`, `WriteBytes.lean`, `WriteDoc.lean`, `WriteCore.lean` | round trip: text, members, each kind of object, base64 and GLB, whole file, link to `fromJson` and T6 |
 | `GlTF/C/Mono.lean` | more fuel never changes a result |
 | `GlTF/C/Push.lean` | `execP`: MiniC with the C error functions run at every `.sink` |
 | `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
@@ -1439,6 +1465,26 @@ the trusted base is:
   the same `Stmt.alloc` / `Stmt.free` primitives. Their bodies
   (`TINYGLTF_JSON_MALLOC` / `TINYGLTF_JSON_FREE`) are outside the proof.
 
+**The writer (T7)** is specified and not translated. So these are not proved, only
+tested:
+
+* that `tg3_write_to_memory` returns the bytes of `write`, and its memory safety;
+* that the text of a double (`tg3json__dtoa_c`) reads as the same double. The
+  proofs assume it for every finite double (`FmtOk`); `cdiff.py` checks it
+  for each double that is written.
+
+Not covered at all: the streaming writer (`tg3_writer_*`), the stdio part of
+`tg3_write_to_file`, and the writer running out of memory.
+
+The round trip has conditions (`Ok`), because the format cannot say everything
+that the structs can. The main ones: `-0.0` is lost where the default is 0; a
+node with a matrix has no other transform; only the projection or spot that
+`type` names is written; indices are at least -1, and sizes are below 2^63;
+a buffer with a URI has the data that the URI gives; a GLB file needs data for
+buffer 0 if that has no URI; if the raw extensions have lights or audio already,
+those are written, so they have to agree with the structs. Integers in
+the JSON tree have to fit `int64_t` (`fits`), as in every tree of the C code.
+
 The translator and semantics are validated by `tools/cdiff.py`, which runs
 the compiled C (with ASan/UBSan), the MiniC interpreter on the translated
 code, and the Lean specification on the same random and adversarial inputs and
@@ -1452,7 +1498,8 @@ allocator), plus the JSON lexer (`i64span`, and `jstr` for
 reject the error position is compared between C and MiniC only, since the
 spec has none), the model builder (`mdl`, `mdlspec`), the public parse
 functions (`entry`, `entryspec`; `entryerr` for the errors they report, C
-against `execP` only), the same with scripted file and stream callbacks
+against `execP` only), the writer (`wr`: the file, and the file written again
+after reading that one), the same with scripted file and stream callbacks
 (`cbf`, `cbferr`) and the error stack (`errs`).
 
 ## Spec ↔ C mapping
@@ -1471,6 +1518,7 @@ against `execP` only), the same with scripted file and stream callbacks
 | sparse range helpers | `tg3__sparse_count_ok`, `tg3__sparse_indices_ok`, `tg3__sparse_values_ok`, `tg3__accessor_span_ok` |
 | `Glb.parseFrame` | `tg3__glb_frame_parse` |
 | `Glb.layout` | `tg3__glb_layout` |
+| `Write.write`, `Write.toJson` (tests only) | `tg3_write_to_memory`, `tg3__serialize_model` |
 
 When changing any of these C functions, update the Lean side, run
 `tools/c2lean.py` and re-run `lake build`; the proofs will point at what
