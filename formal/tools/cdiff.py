@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FORMAL = os.path.join(ROOT, "formal")
@@ -610,8 +611,9 @@ def entry_cases(rng, n):
 
 
 def join_path(d, uri):
-    """The path of an external file (`joinPath` in the specification)."""
+    """The path of an external file (`uriPath` in the specification)."""
     d = d or b""
+    uri = urllib.parse.unquote_to_bytes(uri)
     return d + (b"" if d == b"" or d[-1:] in (b"/", b"\\") else b"/") + uri
 
 
@@ -636,7 +638,9 @@ def cb_cases(rng, n):
             b = {"byteLength": rng.choice([0, 1, 4, 16])}
             r = rng.random()
             if r < 0.75:
-                b["uri"] = rng.choice(["a.bin", "d/b.bin", "../x", "/x", "c:x", "\\\\x", "a/../b", "", "x" * rng.choice([1, 200, 4090, 4094, 4095, 4096, 5000])])
+                b["uri"] = rng.choice(["a.bin", "d/b.bin", "../x", "/x", "c:x", "\\\\x", "a/../b", "",
+                                       "a%20b.bin", "%2e%2E/x", "a/%2e./b", "%2Fx", "%5cx", "c%3ax", "a%00b", "%", "%4", "%4g%g4%41", "%25%32%30", "x%", "%c3%A9/%zz",
+                                       "%41" * rng.choice([100, 1365, 4000]), "x" * rng.choice([1, 200, 4090, 4094, 4095, 4096, 5000])])
             elif r < 0.85:
                 b["uri"] = "data:application/octet-stream;base64,AAAA"
             if rng.random() < 0.1:
@@ -727,7 +731,7 @@ def cb_cases(rng, n):
         if kind == "f":
             name = rng.choice([b"m.gltf", b"/m.gltf", b"\\m.gltf", b"d/m.gltf", b"d\\m.gltf", b"a/b\\m", b"a\\b/m", b"//m", b"a//m", b"d/"])
             base = dir_of(name)
-        us = [rng.choice(["a.bin", "b.bin", "d/a.bin", "d\\a.bin", "a", "a.bin/", "%20", "a b", "\u00e9"]) for _ in range(rng.randint(1, 4))]
+        us = [rng.choice(["a.bin", "b.bin", "d/a.bin", "d\\a.bin", "a", "a.bin/", "%20", "a b", "\u00e9", "a%20b", "%61.bin", "d%2Fa.bin", "%%41", "%2541", "%C3%a9", "%6", "a%", "%6f%6Fa", "%6g%6G", "%3/%3:%3@%3`", "%a0%A0%f9%F9", "%:0%/0%@0%`0%g0%G0"]) for _ in range(rng.randint(1, 4))]
         d = json.dumps({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 1, "uri": u} for u in us]}).encode()
         keys = [join_path(base, u.encode()) for u in us]
         r = rng.random()

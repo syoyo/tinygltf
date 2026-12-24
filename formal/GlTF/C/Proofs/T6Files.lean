@@ -27,7 +27,7 @@ theorem buffer_mono {bin : Bin} {f g : Bytes → Option Bytes} {i : Nat} {v : Va
   by_cases e2 : B64.isDataUri uri = 1
   · rw [if_pos e2] at h ⊢; exact h
   rw [if_neg e2] at h ⊢
-  by_cases e3 : uriSafe uri
+  by_cases e3 : uriSafe (percentDecode uri)
   · rw [if_pos e3] at h ⊢
     cases hf : f uri with
     | none => rw [hf] at h; cases h
@@ -58,7 +58,7 @@ theorem fromJson_mono {bin : Bin} {f g : Files} {req : Bool} {doc : Value} {mo :
     `fs`: the buffer with the URI `u` has the contents of the file at the path
     of `u` in the base directory. -/
 theorem ParsesP.files {P : POpts} {dir sc : Bytes} {bin : Bin} {doc : Value} {mo : Model} {fs : Bytes → Option Bytes} (h : ParsesP P dir sc bin doc mo)
-    (hfs : ReadsFrom fs sc) : fromJson bin (fun _ u => fs (joinPath dir u)) P.reqAsset doc = some mo := by
+    (hfs : ReadsFrom fs sc) : fromJson bin (fun _ u => fs (uriPath dir u)) P.reqAsset doc = some mo := by
   obtain ⟨files, _, h1, h2⟩ := h
   exact fromJson_mono (fun i u d e => by obtain ⟨k, e'⟩ := h1 i u d e; exact hfs k _ _ e') h2
 
@@ -66,7 +66,7 @@ theorem ParsesP.files {P : POpts} {dir sc : Bytes} {bin : Bin} {doc : Value} {mo
     buffers are the files at their paths in the directory of `path`. -/
 theorem ParsedFile.files {path sc : Bytes} {P : POpts} {fs : Bytes → Option Bytes} (h : ParsedFile m q qo path sc P) (hfs : ReadsFrom fs sc) :
     ∃ inp src bin doc mo, fs path = some inp ∧ parseDocument P.f32 src = some doc ∧ World.ModelC q qo mo m ∧
-      fromJson bin (fun _ u => fs (joinPath (dirOf path) u)) P.reqAsset doc = some mo ∧
+      fromJson bin (fun _ u => fs (uriPath (dirOf path) u)) P.reqAsset doc = some mo ∧
       ((isGlb inp ∧ ∃ f, Glb.parseFrame inp = .ok f ∧ src = valueSlice inp f.jsonOff (f.jsonOff + f.jsonLen) ∧ bin = Glb.Frame.bin f 0 inp 0) ∨
         (¬ isGlb inp ∧ src = inp ∧ bin = none)) := by
   obtain ⟨_, inp, h0, h⟩ := h

@@ -1573,12 +1573,57 @@ static int tg3__parse_buffer_data_uri(tg3__parse_ctx *ctx, const tg3json_value *
     return 1;
 }
 
+/* Verified core: value of a hexadecimal digit, 16 for other characters. */
+static uint32_t tg3__hex_digit(char c) {
+    if (c >= '0' && c <= '9') return (uint32_t)(c - '0');
+    if (c >= 'A' && c <= 'F') return (uint32_t)(c - 'A') + 10u;
+    if (c >= 'a' && c <= 'f') return (uint32_t)(c - 'a') + 10u;
+    return 16u;
+}
+
+/* Verified core: replaces every %XX in `uri` by the byte it stands for. A '%'
+ * without two hexadecimal digits stays as it is. Writes at most uri_len bytes
+ * to `out` and returns how many. */
+static uint32_t tg3__percent_decode(char *out, const char *uri, uint32_t uri_len) {
+    uint32_t i = 0;
+    uint32_t n = 0;
+    uint32_t hi;
+    uint32_t lo;
+    while (i < uri_len) {
+        hi = 16u;
+        lo = 16u;
+        if (uri[i] == '%' && uri_len - i > 2u) {
+            hi = tg3__hex_digit(uri[i + 1u]);
+            lo = tg3__hex_digit(uri[i + 2u]);
+        }
+        if (hi < 16u && lo < 16u) {
+            out[n] = (char)(hi * 16u + lo);
+            i = i + 3u;
+        } else {
+            out[n] = uri[i];
+            i = i + 1u;
+        }
+        n = n + 1u;
+    }
+    return n;
+}
+
 /* Verified core: buffer in an external file. Only called with
- * opts.fs.read_file. */
+ * opts.fs.read_file. The URI is decoded before it is checked, so that an
+ * escaped "..", '/' or NUL byte is rejected like a plain one. */
 static int tg3__parse_buffer_file(tg3__parse_ctx *ctx, tg3_buffer *buf) {
     uint8_t *data;
     int ok;
-    ok = tg3__load_external_file(ctx, buf->uri.data, buf->uri.len);
+    char *uri;
+    uint32_t uri_len;
+    uri = (char *)tg3__arena_alloc(ctx->arena, (size_t)buf->uri.len);
+    if (!uri) {
+        TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,
+                       "OOM for external buffer data", NULL);
+        return 0;
+    }
+    uri_len = tg3__percent_decode(uri, buf->uri.data, buf->uri.len);
+    ok = tg3__load_external_file(ctx, uri, uri_len);
     if (!ok) return 0;
     if (!tg3__u64_fits_size(ctx->file_size)) {
         TG3__CTX_ERROR(ctx, TG3_ERR_OUT_OF_MEMORY,

@@ -187,7 +187,7 @@ structure Env6 (m : Mem) (cb db wb q qo ib : Nat) (inp : Bytes) (opv : Val) (P :
     the path of `u` in the base directory `dir`: for some `k`, it is what the
     callbacks' script `sc` gives for that path in call `k`. -/
 def ParsesP (P : POpts) (dir sc : Bytes) (bin : Bin) (doc : Value) (mo : Model) : Prop :=
-  ∃ files : Files, (P.read = 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → ∃ k, fileOf (scriptAt sc k) (joinPath dir u) = some d) ∧ fromJson bin files P.reqAsset doc = some mo
+  ∃ files : Files, (P.read = 0 → files = fun _ _ => none) ∧ (∀ i u d, files i u = some d → ∃ k, fileOf (scriptAt sc k) (uriPath dir u) = some d) ∧ fromJson bin files P.reqAsset doc = some mo
 
 /-- The text `src` is a JSON document that has a model by the specification,
     the model passes validation, and the output struct holds it, in the memory

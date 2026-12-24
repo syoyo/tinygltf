@@ -1005,7 +1005,7 @@ def runLine (line : String) : String :=
         let dir := if kind == "f" then FromJson.dirOf name else name
         let calls := (List.range 64).map (scriptAt cb.script)
         let files : FromJson.Files := fun i u => if flags.toNat! % 2 = 1 then match (mo.buffers[i]?).map GlTF.Buffer.data with
-          | some (.bytes d) => if calls.any (fun s => fileOf s (FromJson.joinPath dir u) == some d) then some d else none
+          | some (.bytes d) => if calls.any (fun s => fileOf s (FromJson.uriPath dir u) == some d) then some d else none
           | _ => none
           else none
         let src := if kind == "f" then (fileOf cb.script name).getD [] else h hex

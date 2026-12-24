@@ -596,7 +596,7 @@ static int check_external_files(void) {
   uint32_t jl = (uint32_t)(sizeof(glb_json) - 1) & ~3u;
   uint32_t word;
   int i;
-  for (i = 0; i < 7; ++i) {
+  for (i = 0; i < 12; ++i) {
     fake_fs fs;
     tg3_parse_options opts;
     tg3_stream_callbacks stream;
@@ -649,6 +649,14 @@ static int check_external_files(void) {
       stream.user_data = &nodes_seen;
       opts.stream = &stream;
     }
+    if (i >= 7) { /* percent-encoded URIs */
+      static const char *const uris[] = {"my%20file%2ebin", "100%.bin", "%2e%2E/b.bin", "%2Fb.bin", "b%00.bin"};
+      strcpy(long_doc, "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4,\"uri\":\"");
+      strcat(long_doc, uris[i - 7]);
+      strcat(long_doc, "\"}]}");
+      fs.main_data = long_doc;
+      fs.main_size = strlen(long_doc);
+    }
     tg3_error_stack_init(&errors);
     err = tg3_parse_file(&model, &errors, name, (uint32_t)strlen(name), &opts);
     switch (i) {
@@ -659,6 +667,12 @@ static int check_external_files(void) {
       case 3: ok = err != TG3_OK && tg3_errors_has_error(&errors) && fs.reads == 1; break;
       case 4: ok = err == TG3_OK && !memcmp(model.buffers[0].data.data, "wxyz", 4); break;
       case 5: ok = err != TG3_OK && tg3_errors_has_error(&errors) && fs.reads == 2; break;
+      case 7: ok = err == TG3_OK && !strcmp(fs.last_path, "d/my file.bin") &&
+                   tg3_str_equals_cstr(model.buffers[0].uri, "my%20file%2ebin"); break;
+      case 8: ok = err == TG3_OK && !strcmp(fs.last_path, "d/100%.bin"); break;
+      case 9: /* an escape must not get around the path checks */
+      case 10:
+      case 11: ok = err != TG3_OK && tg3_errors_has_error(&errors) && fs.reads == 1; break;
       default: ok = err == TG3_ERR_STREAM_ABORTED && nodes_seen == 1; break;
     }
     ok = ok && fs.open == 0 && !fs.bad_free;

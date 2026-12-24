@@ -19,6 +19,17 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-24** -- percent-encoded URIs of external buffers.
+  * C change: `tg3__parse_buffer_file` decodes the URI (`tg3__percent_decode`)
+    before it checks and opens it, so `my%20file.bin` is the file `my file.bin`.
+    Before, the file was looked up under the encoded name. A `%` without two
+    hexadecimal digits after it stands for itself, so names such as `100%.bin`
+    still work. `tg3_buffer.uri` keeps the URI as written.
+  * `percentDecode` is the specification, `ExtPercent.percent_call` the proof
+    for the C loop. The safety check `uriSafe` is on the decoded name, so an
+    escaped `..`, separator or NUL cannot get past it. The path of a buffer is
+    now `uriPath dir uri = joinPath dir (percentDecode uri)`.
+  * `cdiff.py` has encoded, partly encoded and malformed URIs.
 - **2026-12-24** -- external files belong to their buffers.
   * `joinPath dir uri` specifies the path of an external file, `dirOf` the
     directory of the file that `tg3_parse_file` reads. The proofs of
@@ -1415,7 +1426,8 @@ the trusted base is:
     a `read_file` that reads from a fixed file system there is no such gap
     (`T6Files`);
   - that a path is the one the author of the asset meant. It is built from the
-    URI as written, without percent-decoding (`joinPath`).
+    percent-decoded URI (`uriPath`); other parts of URI syntax, such as `?` and
+    `#`, have no special meaning. The `uri` callbacks of the options are unused.
   The stdio functions behind `TINYGLTF3_ENABLE_FS` are outside the proof;
 * **the public wrappers**: `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto` and
   `tg3_parse_file` declare the scratch objects on the stack, select the
