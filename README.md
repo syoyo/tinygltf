@@ -8,6 +8,10 @@ Pull request policy: Only those who have made a one-time sponsorship contributio
 https://github.com/KhronosGroup/glTF loader and writer, with experimental
 (spec-unstable) glTF 2.1 support.
 
+> **Use the `release` branch.** It is the latest stable version. No new tagged
+> release is planned for a while, and the last one, `v3.1.0`, lacks the
+> memory-safety fixes from December 2026 (see the [update log](#update-log)).
+
 - **Pure C POD API** (`tiny_gltf_v3.h` + `tiny_gltf_v3.c` + `tinygltf_json_c.h`) — no STL, no RTTI, no exceptions required; easy to bind to other languages.
 - **Arena-based memory management** — all parse-time allocations come from a single arena; a single `tg3_model_free()` frees everything.
 - **Structured error reporting** — `tg3_error_stack` provides machine-readable errors with severity levels and source locations.
@@ -17,64 +21,29 @@ https://github.com/KhronosGroup/glTF loader and writer, with experimental
 - **C++20 coroutine facade** (optional, auto-detected): `tinygltf3::tg3_parse_coro` yields one element per model object. C17/C++17 default.
 - **Hardened against untrusted input** — URI sanitization, post-parse index-bounds and byte-range validation (default-on, opt-out via `tg3_parse_options.validate_indices` / `validate_ranges`), strict numeric range checks; exercised by a libFuzzer harness. See the `Security Considerations` block at the top of `tiny_gltf_v3.h`.
 - **Strictness levels** — spec-conformance violations are warnings by default (`TG3_PERMISSIVE`) and errors under `TG3_STRICT`; `tg3_validate()` checks hand-built models with the same rules.
-- **Formal specification and machine-checked proofs** — a Lean 4 specification of the validation rules and GLB framing, and a Lean proof that the C GLB framing code is free of undefined behaviour and refines the specification. See [`formal/`](formal/README.md).
+- **Formal specification and machine-checked proofs** — a Lean 4 proof, about the C code of the parser as translated by our tool, that parsing input below 4 GiB terminates without undefined behaviour, and that `TG3_OK` means the output is the model the specification assigns to the input. The writer has a specification with a proved round trip; its C code is only tested against it. See [`formal/`](formal/README.md) for the assumptions and what is not covered.
 
 ## Update log
 
-- **2026-12-20** -- T4 rounding-error bound:
-  * `min_le_half_den`, `rat_div_le_of_mul_le` and
-    `roundQuotRem_error_le_half`:
-    ```lean
-    absRat ((Q + r/den) - roundQuotRem Q r den) ≤ 1/2
-    ```
-  * expresses the nearest-even decision in units of the grid step: the chosen
-    mantissa is at most half a step from the exact value, the key bound for
-    cross-binade domination.
-
-
-- **2026-12-20** -- T4 `twoPow` monotonicity:
-  * `twoPow_ge_one` and `twoPow_mono` (`a ≤ b → 2^a ≤ 2^b`), the order
-    facts cross-binade domination needs for non-negative exponents.
-
-
-- **2026-12-20** -- T4 overflow-aware rounding specification:
-  * `Binary64.maxFinite` (`DBL_MAX`), `maxFinite_finite` and
-    `maxFinite_toRat = (2^53-1) * 2^971`;
-  * `roundThreshold = maxFinite + 2^970` (halfway to the next magnitude) and
-    `maxFinite_lt_threshold`;
-  * `RoundsTo q o`: `some x` means nearest-even and `|q|` below the threshold,
-    `none` means overflow (`threshold ≤ |q|`), with
-    `roundsTo_some_below`, `roundsTo_none_iff` and
-    `not_roundsTo_some_of_none`.
-
-
-- **2026-12-20** -- T4 nearest mantissa on the subnormal grid:
-  * `subnormal_grid_nearest`: for the fixed exponent `2^-1074`, the mantissa
-    `roundQuotRem Q r den` minimizes the Rat distance to `(Q + r/den)*2^-1074`
-    over all grid points;
-  * `subnormal_toRat_nearest`: the same for actual subnormal `Binary64`
-    values (`m < 2^52`, `Q+1 < 2^52`), using `subnormal_toRat`.
-
-
-- **2026-12-20** -- T4 nearest mantissa in a normal binade:
-  * `pow2_pos`, `rat_natCast_le` (Nat casts are monotone), `absDiff_add_left`;
-  * `normal_toRat`: for `E ≥ 1`, `⟨false,E,mant⟩.toRat` is
-    `(2^52+mant) * pow2 (E-1075)`;
-  * `normal_grid_nearest`: using `dist_transport` and
-    `roundQuotRem_global_min`, the mantissa `roundQuotRem Q r den` minimizes
-    the Rat distance to the exact value `(2^52+Q + r/den) * 2^(E-1075)` over
-    all mantissas of the binade.
-  * Remaining for full `IsRNE`: domination of values in other binades and
-    overflow to non-finite.
-
-
 | Date | Update |
 |---|---|
+| 2026-12-24 | **Writer fixes and proved round trip.** Fixed in the writer: numbers within 1e-12 of their default were dropped; a `pbrMetallicRoughness` with only extras or extensions was dropped and leaked memory; writing a light, emitter or LOD removed other data in the same extension; lights and audio added in code were not written; some required members were left out when empty, so the file could not be read back. The writer now has a Lean specification, with a proof that a written model reads back. The C writer itself is not proved; it is compared with the specification byte for byte in tests. |
+| 2026-12-24 | **Percent-encoded buffer URIs.** The URI `my%20file.bin` now loads `my file.bin`. The path safety check runs on the decoded name. A file literally named `a%20b.bin` now needs the URI `a%2520b.bin`. |
+| 2026-12-24 | **Buffer data and external files verified.** The proofs now cover the bytes and lifetime of buffer data, and that each external buffer gets the file its URI asks for. |
+| 2026-12-23 | **`tg3_parse_file` fixes: please update.** Three memory-safety bugs, all present in `v3.0.1` and `v3.1.0`, are fixed: a stack overflow for directory paths of 4096 bytes or more, a use after free with `borrow_input_buffers` (the option is now ignored there), and a null-pointer read when `read_file` reported a size without data. An external buffer whose path is too long is now an error, and buffers of a file in the root directory (`/m.gltf`) are found. `tg3_parse_file` and the file and stream callbacks are covered by the proofs; the callback rules are documented in `tiny_gltf_v3.h`. |
+| 2026-12-23 | **Error stack verified.** Its capacity can no longer overflow (it is capped at 67,108,864 entries), and `has_error` and `error_count` are set even if an error cannot be stored. |
+| 2026-12-23 | **C parser verified from input bytes to model.** The Lean proofs cover JSON parsing with correctly rounded numbers, model building, validation and the parse functions. **Recompile code that uses the library:** `tg3_error_stack` changed size. **Running out of memory now fails the parse** with `TG3_ERR_OUT_OF_MEMORY`; data used to be dropped silently, so files over `memory_budget` or `max_single_alloc` may fail where they used to load incomplete. Error messages stay valid until `tg3_error_stack_free`. |
 | 2026-11-08 | **Correctly rounded JSON numbers, safer error reporting.** The JSON reader now uses an exact decimal→binary64 converter (Clinger fast path + big-integer slow path) instead of `long double` arithmetic: parsing and writing agree bit-for-bit with `strtod` on every platform and are independent of `LC_NUMERIC`; subnormals, exact midpoints and 800+ digit literals are handled. `tg3_validate()` on hand-built models no longer leaves dangling error messages, reusing a `tg3_error_stack` no longer fails a later valid parse, non-finite model numbers are refused at write time instead of being emitted as `null`, non-number array elements are type errors, and a failed parse no longer leaves uninitialised entries in the model. The public header lost ~3 100 lines of dead legacy C++ code and gained an implemented `tg3_parse_coro`. Validation: new unit tests, a `fuzz_validate_c` harness that checks the verified predicates against the reporting wrappers, and `cdiff` coverage for the T2/T3 helpers (which found two defects in the Lean side and the C→Lean translator). |
 | 2026-11-07 | **glTF 2.1 (draft) support.** GLB container version 3 with 64-bit lengths (read by default, written only with `tg3_write_options.write_glb_64bit`), plus `id`, `files`, `thumbnails`, and the promoted-extension names. These items are marked `TG3_GLTF21_UNSTABLE` because glTF 2.1 is not yet a ratified Khronos specification and may change incompatibly. |
 | 2026-11-07 | **Lean 4 formalization and verification.** Added a Lean 4 specification of the validation rules and GLB framing, a MiniC operational semantics for the verified core of `tiny_gltf_v3.c`, and machine-checked refinement proofs. Current coverage: T1 (GLB parse, byte writers, header writers, GLB layout), T3 helpers (`component_size`, `num_components`, base64 decode helpers), and the first T2 validation masks. The proofs contain no `sorry` and use only Lean's standard axioms. See [`formal/README.md`](formal/README.md) for the full status, and the [Lean 4 documentation](https://lean-lang.org/documentation/) for the proof assistant. |
 
 ## Quick start
+
+Get the latest stable version from the `release` branch:
+
+```bash
+git clone -b release https://github.com/syoyo/tinygltf
+```
 
 Copy `tiny_gltf_v3.h`, `tiny_gltf_v3.c`, and `tinygltf_json_c.h` to your project.
 Compile `tiny_gltf_v3.c` as C11 or newer. Define `TINYGLTF3_ENABLE_FS` when
@@ -143,7 +112,7 @@ The v3 C runtime ships with three layers of automated coverage:
 - **`tests/tester_v3_c_v1port.c`** — v3 C port of the legacy unit tests, keeping behavioral parity with the old C++ API.
 - **`tests/tester_v3_json_c.c`** and **`tests/tester_v3_freestanding.c`** — JSON backend and freestanding (no libc) checks.
 - **`test_runner.py`** — model verifier that runs `tests/tester_v3_c` against every model in `glTF-Sample-Models/2.0` and validates the structured COUNTS/DIGEST output.
-- **`formal/`** — Lean 4 specification, proofs, and machine-checked refinement proofs of the verified C core (`cd formal && lake build`; see [`formal/README.md`](formal/README.md)).
+- **`formal/`** — Lean 4 specification and proofs for the C parser (`cd formal && lake build`), and `formal/tools/cdiff.py`, which compares the compiled C code with the specification; see [`formal/README.md`](formal/README.md).
 - **`tests/v3/fuzzer/`** — libFuzzer harness with ASan + UBSan (`make run` builds and runs `fuzz_gltf_v3_c`). Crafted regression inputs live in `tests/v3/security/` and are seeded into `tests/v3/fuzzer/corpus/`.
 
 ### Building
@@ -177,7 +146,8 @@ It is no longer built, tested, or installed. TinyGLTF v3 C is the mainline.
 
 ## Status
 
-TinyGLTF v3 (`tiny_gltf_v3.h` + `tiny_gltf_v3.c`) is the mainline release.
+TinyGLTF v3 (`tiny_gltf_v3.h` + `tiny_gltf_v3.c`) is the mainline. The `release`
+branch is the latest stable version; tagged releases are paused for now.
 API additions and behavior changes go through the usual review process.
 
 ## Builds
