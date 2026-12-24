@@ -3,9 +3,10 @@
   that file gives the model back.
 
   * `read_toJson`: for the JSON tree, with all members of the model;
-  * `write_read`: for the bytes, as a `.gltf` or as a GLB file;
-  * `write_fromJson`: the same for `Model`, the part that `fromJson` makes and
-    that the theorems about the C parser are about.
+  * `write_read`: for the bytes, as a `.gltf` or as a GLB file.
+
+  `WriteCore.lean` has the same for `Model`, the part that `fromJson` makes and
+  that the theorems about the C parser are about.
 -/
 import GlTF.WriteRead2
 import GlTF.WriteBytes
