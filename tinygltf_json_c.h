@@ -2515,6 +2515,20 @@ static int tg3json__write_sep_indent(tg3json__buffer *buf, size_t i,
     return 1;
 }
 
+/* Close an array or object: optional closing newline/indentation when
+ * pretty-printing a non-empty container, then the closing bracket byte.
+ * Returns 1 on success and 0 on buffer growth failure. */
+static int tg3json__close_container(tg3json__buffer *buf, char close_ch,
+                                    int indent, size_t count, int depth) {
+    int ok;
+    if (indent > 0 && count > 0) {
+        ok = tg3json__indent(buf, indent, depth);
+        if (!ok) return 0;
+    }
+    ok = tg3json__buf_putc(buf, close_ch);
+    return ok;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2546,8 +2560,7 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
                 if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
                 if (!tg3json__stringify_value_ex(buf, &value->u.array.items[i], indent, depth + 1)) return 0;
             }
-            if (indent > 0 && value->u.array.count > 0 && !tg3json__indent(buf, indent, depth)) return 0;
-            return tg3json__buf_putc(buf, ']');
+            return tg3json__close_container(buf, ']', indent, value->u.array.count, depth);
         case TG3JSON_OBJECT:
             if (!tg3json__buf_putc(buf, '{')) return 0;
             for (i = 0; i < value->u.object.count; ++i) {
@@ -2562,8 +2575,7 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
                 if (indent > 0 && !tg3json__buf_putc(buf, ' ')) return 0;
                 if (!tg3json__stringify_value_ex(buf, value->u.object.items[i].value, indent, depth + 1)) return 0;
             }
-            if (indent > 0 && value->u.object.count > 0 && !tg3json__indent(buf, indent, depth)) return 0;
-            return tg3json__buf_putc(buf, '}');
+            return tg3json__close_container(buf, '}', indent, value->u.object.count, depth);
     }
     return 0; /* unreachable: all enum cases handled above. */
 }
