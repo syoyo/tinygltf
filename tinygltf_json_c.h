@@ -1095,12 +1095,51 @@ static void tg3json__expand_short_plain_decimal(char *s) {
 }
 #endif
 
+/* Write a non-finite or exact zero/one token (without NUL terminator) at
+ * `buf` and return its byte length, or return 0 without touching `buf`
+ * when the value needs ordinary decimal formatting. */
+static size_t tg3json__dtoa_special_bits(uint64_t bits, char *buf) {
+    int negative = (int)(bits >> 63);
+    uint64_t abits = bits & 0x7fffffffffffffffULL;
+    if (tg3json__is_nan_bits(bits)) {
+        buf[0] = 'n'; buf[1] = 'a'; buf[2] = 'n';
+        return 3;
+    }
+    if (tg3json__is_inf_bits(bits)) {
+        if (negative) {
+            buf[0] = '-'; buf[1] = 'i'; buf[2] = 'n'; buf[3] = 'f';
+            return 4;
+        }
+        buf[0] = 'i'; buf[1] = 'n'; buf[2] = 'f';
+        return 3;
+    }
+    if (abits == 0) {
+        /* Preserve the sign of negative zero ("-0.0" keeps it a JSON real so
+         * that a write/read cycle returns the same bits). */
+        if (negative) {
+            buf[0] = '-'; buf[1] = '0'; buf[2] = '.'; buf[3] = '0';
+            return 4;
+        }
+        buf[0] = '0';
+        return 1;
+    }
+    if (bits == 0x3ff0000000000000ULL) {
+        buf[0] = '1';
+        return 1;
+    }
+    if (bits == 0xbff0000000000000ULL) {
+        buf[0] = '-'; buf[1] = '1';
+        return 2;
+    }
+    return 0;
+}
+
 static char *tg3json__dtoa_c(double value, char *buf) {
     tg3json__f64_scratch scratch;
     uint64_t bits = tg3json__double_bits(value);
-    int negative = (int)(bits >> 63);
-    uint64_t abits = bits & 0x7fffffffffffffffULL;
+    size_t special_len = tg3json__dtoa_special_bits(bits, buf);
 #if !TG3JSON_USE_STDLIB_FPCONV
+    int negative = (int)(bits >> 63);
     long double x;
     int dec_e = 0;
     char digits[24];
@@ -1110,36 +1149,8 @@ static char *tg3json__dtoa_c(double value, char *buf) {
     size_t best_len;
 #endif
 
-    if (tg3json__is_nan_bits(bits)) {
-        TINYGLTF_JSON_MEMCPY(buf, "nan", 3);
-        return buf + 3;
-    }
-    if (tg3json__is_inf_bits(bits)) {
-        if (negative) {
-            TINYGLTF_JSON_MEMCPY(buf, "-inf", 4);
-            return buf + 4;
-        }
-        TINYGLTF_JSON_MEMCPY(buf, "inf", 3);
-        return buf + 3;
-    }
-    if (abits == 0) {
-        /* Preserve the sign of negative zero ("-0.0" keeps it a JSON real so
-         * that a write/read cycle returns the same bits). */
-        if (negative) {
-            TINYGLTF_JSON_MEMCPY(buf, "-0.0", 4);
-            return buf + 4;
-        }
-        *buf++ = '0';
-        return buf;
-    }
-    if (bits == 0x3ff0000000000000ULL) {
-        *buf++ = '1';
-        return buf;
-    }
-    if (bits == 0xbff0000000000000ULL) {
-        *buf++ = '-';
-        *buf++ = '1';
-        return buf;
+    if (special_len != 0) {
+        return buf + special_len;
     }
 
 #if TG3JSON_USE_STDLIB_FPCONV
