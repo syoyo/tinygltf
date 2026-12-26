@@ -2465,6 +2465,28 @@ static int tg3json__real_token_is_nonfinite(const char *numbuf) {
     return c == 'n' || c == 'N' || c == 'i' || c == 'I';
 }
 
+static int tg3json__stringify_quoted(tg3json__buffer *buf, const char *ptr, size_t len,
+                                     char *esc) {
+    size_t i;
+    size_t en;
+    unsigned char c;
+    int ok;
+    ok = tg3json__buf_putc(buf, '"');
+    if (!ok) return 0;
+    for (i = 0; i < len; ++i) {
+        c = (unsigned char)ptr[i];
+        en = tg3json__json_escape_byte(esc, c);
+        if (en != 0) {
+            ok = tg3json__buf_append(buf, esc, en);
+        } else {
+            ok = tg3json__buf_putc(buf, (char)c);
+        }
+        if (!ok) return 0;
+    }
+    ok = tg3json__buf_putc(buf, '"');
+    return ok;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2488,17 +2510,8 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
             }
             return tg3json__buf_append(buf, numbuf, TINYGLTF_JSON_STRLEN(numbuf));
         case TG3JSON_STRING:
-            if (!tg3json__buf_putc(buf, '"')) return 0;
-            for (i = 0; i < value->u.string.len; ++i) {
-                unsigned char c = (unsigned char)value->u.string.ptr[i];
-                size_t en = tg3json__json_escape_byte(numbuf, c);
-                if (en != 0) {
-                    if (!tg3json__buf_append(buf, numbuf, en)) return 0;
-                } else {
-                    if (!tg3json__buf_putc(buf, (char)c)) return 0;
-                }
-            }
-            return tg3json__buf_putc(buf, '"');
+            return tg3json__stringify_quoted(buf, value->u.string.ptr,
+                                            value->u.string.len, numbuf);
         case TG3JSON_ARRAY:
             if (!tg3json__buf_putc(buf, '[')) return 0;
             for (i = 0; i < value->u.array.count; ++i) {
