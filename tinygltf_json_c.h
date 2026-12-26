@@ -2603,6 +2603,28 @@ static int tg3json__write_open_bracket(tg3json__buffer *buf, char open_ch) {
     return ok;
 }
 
+/* NUL-terminate the formatted real token at `numbuf[n]` and write it to
+ * `buf` (mapping non-finite tokens to `null`). Returns 1 on success and 0
+ * on failure. */
+static int tg3json__write_real_token_at(tg3json__buffer *buf, char *numbuf,
+                                        size_t n) {
+    int ok;
+    numbuf[n] = '\0';
+    ok = tg3json__write_real_token(buf, numbuf);
+    return ok;
+}
+
+/* Write an object member key (quoted/escaped) followed by the colon
+ * separator. Returns 1 on success and 0 on buffer growth failure. */
+static int tg3json__write_key_colon(tg3json__buffer *buf, const char *key,
+                                    size_t key_len, char *escbuf, int indent) {
+    int ok, ok2;
+    ok = tg3json__write_string_token(buf, key, key_len, escbuf);
+    if (!ok) return 0;
+    ok2 = tg3json__write_colon_sep(buf, indent);
+    return ok2;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2615,11 +2637,8 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
         case TG3JSON_INT:
             return tg3json__write_int_token(buf, value->u.integer, numbuf);
         case TG3JSON_REAL:
-            {
-                char *end = tg3json__dtoa_c(value->u.real, numbuf);
-                *end = '\0';
-            }
-            return tg3json__write_real_token(buf, numbuf);
+            return tg3json__write_real_token_at(buf, numbuf,
+                (size_t)(tg3json__dtoa_c(value->u.real, numbuf) - numbuf));
         case TG3JSON_STRING:
             return tg3json__write_string_token(buf, value->u.string.ptr,
                                                value->u.string.len, numbuf);
@@ -2634,9 +2653,9 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
             if (!tg3json__write_open_bracket(buf, '{')) return 0;
             for (i = 0; i < value->u.object.count; ++i) {
                 if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
-                if (!tg3json__write_string_token(buf, value->u.object.items[i].key,
-                                                 value->u.object.items[i].key_len, numbuf)) return 0;
-                if (!tg3json__write_colon_sep(buf, indent)) return 0;
+                if (!tg3json__write_key_colon(buf, value->u.object.items[i].key,
+                                              value->u.object.items[i].key_len,
+                                              numbuf, indent)) return 0;
                 if (!tg3json__stringify_value_ex(buf, value->u.object.items[i].value, indent, depth + 1)) return 0;
             }
             return tg3json__close_container(buf, '}', indent, value->u.object.count, depth);

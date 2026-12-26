@@ -345,6 +345,8 @@ FUNCTIONS = [
     "tg3json__write_colon_sep",
     "tg3json__write_string_token",
     "tg3json__write_open_bracket",
+    "tg3json__write_real_token_at",
+    "tg3json__write_key_colon",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown
