@@ -908,16 +908,17 @@ static int tg3json__parse_f64_c(const char *start, const char *end,
 }
 #if !TG3JSON_USE_STDLIB_FPCONV
 static char *tg3json__write_exp(char *p, int exp10) {
-    char tmp[16];
+    size_t k = 0;
     size_t n;
-    *p++ = 'e';
+    p[k] = 'e';
+    k = k + 1;
     if (exp10 < 0) {
-        *p++ = '-';
+        p[k] = '-';
+        k = k + 1;
         exp10 = -exp10;
     }
-    n = tg3json__utoa((uint64_t)exp10, tmp);
-    TINYGLTF_JSON_MEMCPY(p, tmp, n);
-    return p + n;
+    n = tg3json__utoa((uint64_t)exp10, &p[k]);
+    return &p[k + n];
 }
 
 static char *tg3json__format_decimal_digits(char *out, const char *digits,
