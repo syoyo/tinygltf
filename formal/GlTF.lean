@@ -144,3 +144,6 @@ import GlTF.C.Proofs.T7DtoaSpecial
 import GlTF.C.Proofs.T7Sep
 import GlTF.C.Proofs.T7Close
 import GlTF.C.Proofs.T7RealToken
+import GlTF.C.Proofs.T7IntToken
+import GlTF.C.Proofs.T7LitToken
+import GlTF.C.Proofs.T7Colon

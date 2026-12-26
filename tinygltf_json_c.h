@@ -2544,19 +2544,58 @@ static int tg3json__write_real_token(tg3json__buffer *buf, char *numbuf) {
     return ok;
 }
 
+/* Format a signed integer value into `numbuf` with `tg3json__itoa` and
+ * append the produced decimal bytes to the writer buffer. Returns 1 on
+ * success and 0 on buffer growth failure. */
+static int tg3json__write_int_token(tg3json__buffer *buf, int64_t value, char *numbuf) {
+    size_t n;
+    int ok;
+    n = tg3json__itoa(value, numbuf);
+    ok = tg3json__buf_append(buf, numbuf, n);
+    return ok;
+}
+
+/* Write the JSON literal for TG3JSON_NULL or TG3JSON_BOOL (`bval` selects
+ * `true`/`false`). Returns 1 on success and 0 on buffer growth failure. */
+static int tg3json__write_lit_token(tg3json__buffer *buf, int type, int bval) {
+    int ok;
+    if (type == TG3JSON_BOOL) {
+        if (bval) {
+            ok = tg3json__buf_append(buf, "true", 4);
+        } else {
+            ok = tg3json__buf_append(buf, "false", 5);
+        }
+    } else {
+        ok = tg3json__buf_append(buf, "null", 4);
+    }
+    return ok;
+}
+
+/* Write the object key/value separator: `:` plus a single space when
+ * pretty-printing (`indent > 0`). Returns 1 on success and 0 on buffer
+ * growth failure. */
+static int tg3json__write_colon_sep(tg3json__buffer *buf, int indent) {
+    int ok;
+    ok = tg3json__buf_putc(buf, ':');
+    if (!ok) return 0;
+    if (indent > 0) {
+        ok = tg3json__buf_putc(buf, ' ');
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
     char numbuf[64];
     switch (value->type) {
         case TG3JSON_NULL:
-            return tg3json__buf_append(buf, "null", 4);
+            return tg3json__write_lit_token(buf, TG3JSON_NULL, 0);
         case TG3JSON_BOOL:
-            return value->u.boolean ? tg3json__buf_append(buf, "true", 4)
-                                    : tg3json__buf_append(buf, "false", 5);
+            return tg3json__write_lit_token(buf, TG3JSON_BOOL, value->u.boolean);
         case TG3JSON_INT:
-            tg3json__itoa(value->u.integer, numbuf);
-            return tg3json__buf_append(buf, numbuf, TINYGLTF_JSON_STRLEN(numbuf));
+            return tg3json__write_int_token(buf, value->u.integer, numbuf);
         case TG3JSON_REAL:
             {
                 char *end = tg3json__dtoa_c(value->u.real, numbuf);
@@ -2583,8 +2622,7 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
                 key_value.u.string.ptr = value->u.object.items[i].key;
                 key_value.u.string.len = value->u.object.items[i].key_len;
                 if (!tg3json__stringify_value_ex(buf, &key_value, indent, depth + 1)) return 0;
-                if (!tg3json__buf_putc(buf, ':')) return 0;
-                if (indent > 0 && !tg3json__buf_putc(buf, ' ')) return 0;
+                if (!tg3json__write_colon_sep(buf, indent)) return 0;
                 if (!tg3json__stringify_value_ex(buf, value->u.object.items[i].value, indent, depth + 1)) return 0;
             }
             return tg3json__close_container(buf, '}', indent, value->u.object.count, depth);
