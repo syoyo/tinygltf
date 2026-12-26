@@ -138,3 +138,4 @@ import GlTF.C.Proofs.T7Utoa
 import GlTF.C.Proofs.T7WriteExp
 import GlTF.C.Proofs.T7Fdd
 import GlTF.C.Proofs.T7Escape
+import GlTF.C.Proofs.T7FpClass

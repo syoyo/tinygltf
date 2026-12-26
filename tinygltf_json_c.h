@@ -2460,6 +2460,11 @@ static size_t tg3json__json_escape_byte(char *esc, unsigned char c) {
     return 0;
 }
 
+static int tg3json__real_token_is_nonfinite(const char *numbuf) {
+    char c = (numbuf[0] == '-') ? numbuf[1] : numbuf[0];
+    return c == 'n' || c == 'N' || c == 'i' || c == 'I';
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2477,11 +2482,9 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
             {
                 char *end = tg3json__dtoa_c(value->u.real, numbuf);
                 *end = '\0';
-                const char *b = numbuf;
-                if (*b == '-') ++b;
-                if (*b == 'n' || *b == 'N' || *b == 'i' || *b == 'I') {
-                    return tg3json__buf_append(buf, "null", 4);
-                }
+            }
+            if (tg3json__real_token_is_nonfinite(numbuf)) {
+                return tg3json__buf_append(buf, "null", 4);
             }
             return tg3json__buf_append(buf, numbuf, TINYGLTF_JSON_STRLEN(numbuf));
         case TG3JSON_STRING:
