@@ -3820,23 +3820,31 @@ TINYGLTF3_API void tg3_model_free(tg3_model *model) {
     model->default_scene = -1;
 }
 
+static char tg3__b64_char(uint32_t v) {
+    if (v < 26u) return (char)('A' + v);
+    if (v < 52u) return (char)('a' + (v - 26u));
+    if (v < 62u) return (char)('0' + (v - 52u));
+    if (v == 62u) return '+';
+    return '/';
+}
+
 static char *tg3__b64_encode(const uint8_t *input, size_t input_len, size_t *out_len) {
-    static const char chars[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t enc_len = ((input_len + 2u) / 3u) * 4u;
-    char *out = (char *)TINYGLTF3_MALLOC(enc_len + 1u);
+    char *out;
     size_t i;
     size_t j = 0;
+    out = (char *)tg3__sys_alloc(enc_len + 1u);
     if (!out) return NULL;
     for (i = 0; i < input_len; i += 3u) {
         uint32_t a = input[i];
         uint32_t b = (i + 1u < input_len) ? input[i + 1u] : 0u;
         uint32_t c = (i + 2u < input_len) ? input[i + 2u] : 0u;
         uint32_t triple = (a << 16u) | (b << 8u) | c;
-        out[j++] = chars[(triple >> 18u) & 0x3Fu];
-        out[j++] = chars[(triple >> 12u) & 0x3Fu];
-        out[j++] = (i + 1u < input_len) ? chars[(triple >> 6u) & 0x3Fu] : '=';
-        out[j++] = (i + 2u < input_len) ? chars[triple & 0x3Fu] : '=';
+        out[j + 0u] = tg3__b64_char((triple >> 18u) & 0x3Fu);
+        out[j + 1u] = tg3__b64_char((triple >> 12u) & 0x3Fu);
+        out[j + 2u] = (i + 1u < input_len) ? tg3__b64_char((triple >> 6u) & 0x3Fu) : '=';
+        out[j + 3u] = (i + 2u < input_len) ? tg3__b64_char(triple & 0x3Fu) : '=';
+        j += 4u;
     }
     out[j] = '\0';
     if (out_len) *out_len = enc_len;

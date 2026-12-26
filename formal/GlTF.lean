@@ -125,3 +125,10 @@ import GlTF.WriteRead2
 import GlTF.WriteBytes
 import GlTF.WriteDoc
 import GlTF.WriteCore
+import GlTF.C.Proofs.T7B64
+import GlTF.C.Proofs.T7Tree
+import GlTF.C.Proofs.T7Buffer
+import GlTF.C.Proofs.T7Append
+import GlTF.C.Proofs.T7Array
+import GlTF.C.Proofs.T7Object
+import GlTF.C.Proofs.T7String

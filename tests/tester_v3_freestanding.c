@@ -6,10 +6,11 @@ static union {
   unsigned char bytes[512 * 1024];
 } test_heap;
 static size_t test_heap_used;
+static int refuse_alloc;
 
 static void *test_malloc(size_t size) {
   size_t total = (size + sizeof(size_t) + 7u) & ~(size_t)7u;
-  if (test_heap_used + total > sizeof(test_heap.bytes)) return 0;
+  if (refuse_alloc || test_heap_used + total > sizeof(test_heap.bytes)) return 0;
   {
     unsigned char *base = test_heap.bytes + test_heap_used;
     *((size_t *)base) = size;
@@ -45,6 +46,70 @@ static void test_free(void *ptr) {
 #define TINYGLTF3_IMPLEMENTATION
 #include "tiny_gltf_v3.h"
 
+/* Exercise the same null-parser buffer layout as stringify. */
+static int check_writer_buffer(void) {
+  tg3json__buffer buf = {0};
+  char *old;
+  size_t cap;
+  size_t i;
+  refuse_alloc = 1;
+  if (!tg3json__buf_append(&buf, "", 0)) return 0;
+  if (tg3json__buf_putc(&buf, 'a')) return 0;
+  if (buf.data || buf.len || buf.cap) return 0;
+  refuse_alloc = 0;
+  if (!tg3json__buf_append(&buf, "a\0b", 3)) return 0;
+  old = buf.data;
+  cap = buf.cap;
+  refuse_alloc = 1;
+  while (buf.len + 1 < cap) {
+    if (!tg3json__buf_putc(&buf, 'x')) return 0;
+  }
+  if (tg3json__buf_append(&buf, "yz", 2)) return 0;
+  if (tg3json__buf_putc(&buf, 'y')) return 0;
+  if (buf.data != old || buf.cap != cap || buf.len != cap - 1 ||
+      buf.data[buf.len] != 0) return 0;
+  refuse_alloc = 0;
+  if (!tg3json__buf_append(&buf, "yz", 2)) return 0;
+  if (buf.len != cap + 1 || buf.cap <= buf.len ||
+      buf.data[0] != 'a' || buf.data[1] != 0 || buf.data[2] != 'b') return 0;
+  for (i = 3; i < cap - 1; ++i) if (buf.data[i] != 'x') return 0;
+  if (buf.data[cap - 1] != 'y' || buf.data[cap] != 'z' ||
+      buf.data[buf.len] != 0) return 0;
+  test_free(buf.data);
+  return 1;
+}
+
+/* Refusal must leave the source tree available for a retry. */
+static int check_array_take(void) {
+  tg3json_value array, child, item;
+  const tg3json_value *first;
+  const char *payload;
+  tg3json_value_init_array(&array);
+  tg3json_value_init_array(&child);
+  if (!tg3json_value_init_string_n(&item, "a\0b", 3)) return 0;
+  payload = item.u.string.ptr;
+  if (!tg3json_array_append_take(&child, &item) || item.type != TG3JSON_NULL) return 0;
+  refuse_alloc = 1;
+  if (tg3json_array_append_take(&array, &child) || tg3json_array_size(&array) ||
+      tg3json_array_size(&child) != 1) return 0;
+  refuse_alloc = 0;
+  if (!tg3json_array_append_take(&array, &child) || child.type != TG3JSON_NULL) return 0;
+  first = tg3json_array_get(&array, 0);
+  tg3json_value_init_int(&item, 42);
+  refuse_alloc = 1;
+  if (tg3json_array_append_take(&array, &item) || item.type != TG3JSON_INT ||
+      item.u.integer != 42 || tg3json_array_size(&array) != 1 ||
+      tg3json_array_get(&array, 0) != first) return 0;
+  refuse_alloc = 0;
+  if (!tg3json_array_append_take(&array, &item) || item.type != TG3JSON_NULL ||
+      tg3json_array_size(&array) != 2) return 0;
+  first = tg3json_array_get(tg3json_array_get(&array, 0), 0);
+  if (!first || first->type != TG3JSON_STRING || first->u.string.ptr != payload ||
+      first->u.string.len != 3 || payload[1] != 0 || payload[2] != 'b') return 0;
+  tg3json_value_free(&array);
+  return 1;
+}
+
 static int streq(tg3_str s, const char *lit, uint32_t len) {
   uint32_t i;
   if (!s.data || s.len != len) return 0;
@@ -62,6 +127,8 @@ int main(void) {
   tg3_parse_options opts;
   tg3_error_code err;
 
+  if (!check_writer_buffer()) return 5;
+  if (!check_array_take()) return 6;
   tg3_error_stack_init(&errors);
   tg3_parse_options_init(&opts);
   err = tg3_parse_auto(&model, &errors, json, (uint64_t)(sizeof(json) - 1),

@@ -774,6 +774,30 @@ int main(void) {
                 printf("\n");
                 tg3json_value_free(&value);
             }
+        } else if (strncmp(line, "wbuf ", 5) == 0) {
+            char a[513], b[513], x[256], y[256];
+            unsigned c, i;
+            int r1, r2, r3;
+            tg3json__buffer buf = {0};
+            if (sscanf(line + 5, "%llu %512s %u %512s", &cd_rem, a, &c, b) != 4) return 2;
+            size_t nx = strlen(a) / 2, ny = strlen(b) / 2;
+            for (i = 0; i < nx; ++i) x[i] = (char)(hexval(a[2*i])*16 + hexval(a[2*i+1]));
+            for (i = 0; i < ny; ++i) y[i] = (char)(hexval(b[2*i])*16 + hexval(b[2*i+1]));
+            cd_n = cd_bad = cd_frees = 0;
+            cd_hook = 1;
+            r1 = tg3json__buf_append(&buf, x, nx);
+            r2 = tg3json__buf_putc(&buf, (char)c);
+            r3 = tg3json__buf_append(&buf, y, ny);
+            printf("%d%d%d %zu %llu ", r1, r2, r3, buf.cap, cd_rem);
+            if (buf.data) {
+                if (buf.len >= buf.cap) return 2;
+                for (i = 0; i <= buf.len; ++i) printf("%02x", (unsigned char)buf.data[i]);
+                cd_sys_free(buf.data);
+            } else if (buf.len || buf.cap) return 2;
+            else printf("-");
+            if (cd_bad || cd_frees != cd_n) printf(" LEAK");
+            cd_hook = 0;
+            puts("");
         } else if (strncmp(line, "jstr ", 5) == 0) {
             /* jstr HEX ("." = empty): tg3json__parse_string_raw, no limits. */
             static char d[1 << 15];

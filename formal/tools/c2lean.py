@@ -302,6 +302,29 @@ FUNCTIONS = [
     # percent-encoded URIs
     "tg3__hex_digit",
     "tg3__percent_decode",
+    # T7: writer helpers
+    "tg3__b64_char",
+    "tg3__b64_encode",
+    # T7: JSON tree construction helpers (appended to keep existing ids stable)
+    "tg3json__copy_value_raw",
+    "tg3json__strndup_local",
+    "tg3json__reserve_bytes",
+    "tg3json__reserve_bytes_parser",
+    "tg3json__buf_append",
+    "tg3json__buf_putc",
+    "tg3json_value_init_null",
+    "tg3json_value_init_bool",
+    "tg3json_value_init_int",
+    "tg3json_value_init_real",
+    "tg3json_value_init_string_n",
+    "tg3json_value_init_array",
+    "tg3json_value_init_object",
+    "tg3json_object_get_mut_n",
+    "tg3json_object_get_mut",
+    "tg3json_object_set_take_n",
+    "tg3json_object_set_take",
+    "tg3json_array_append_take",
+    "tg3json_value_init_string",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown

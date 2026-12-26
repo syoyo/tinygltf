@@ -1241,8 +1241,16 @@ static void tg3json__init_value(tg3json_value *value) {
     value->u.string.len = 0;
 }
 
+static void tg3json__copy_value_raw(tg3json_value *dst, const tg3json_value *src) {
+    TINYGLTF_JSON_MEMCPY(dst, src, sizeof(*dst));
+}
+
+static void *tg3json__mem_alloc(size_t size);
+static void tg3json__mem_free_any(void *ptr);
+
 static char *tg3json__strndup_local(const char *src, size_t len) {
-    char *dst = (char *)TINYGLTF_JSON_MALLOC(len + 1);
+    char *dst;
+    dst = (char *)tg3json__mem_alloc(len + 1);
     if (!dst) return NULL;
     if (len > 0) TINYGLTF_JSON_MEMCPY(dst, src, len);
     dst[len] = '\0';
@@ -1314,47 +1322,40 @@ static void *tg3json__grow_parser(tg3json__parser *parser, void *old_ptr,
 }
 
 static int tg3json__reserve_bytes(void **ptr, size_t elem_size,
-                                  size_t needed, size_t *capacity) {
+                                  size_t needed, size_t capacity) {
+    void *old_ptr;
     void *new_ptr;
+    size_t old_bytes;
+    size_t new_bytes;
     size_t new_cap;
 
-    if (needed <= *capacity) return 1;
-    new_cap = (*capacity > 0) ? *capacity : 8;
-    while (new_cap < needed) {
-        if (new_cap > ((size_t)-1) / 2) {
-            new_cap = needed;
-            break;
-        }
-        new_cap *= 2;
-    }
-
+    if (needed <= capacity) return 1;
+    new_cap = tg3json__grow_cap(capacity, needed);
     if (elem_size != 0 && new_cap > ((size_t)-1) / elem_size) return 0;
-    new_ptr = TINYGLTF_JSON_REALLOC(*ptr, elem_size * new_cap);
+    old_ptr = *ptr;
+    old_bytes = elem_size * capacity;
+    new_bytes = elem_size * new_cap;
+    new_ptr = tg3json__mem_alloc(new_bytes);
     if (!new_ptr) return 0;
+    if (old_ptr && old_bytes > 0) TINYGLTF_JSON_MEMCPY(new_ptr, old_ptr, old_bytes);
+    if (old_ptr) tg3json__mem_free_any(old_ptr);
     *ptr = new_ptr;
-    *capacity = new_cap;
     return 1;
 }
 
 static int tg3json__reserve_bytes_parser(tg3json__parser *parser, void **ptr,
                                          size_t elem_size, size_t needed,
                                          size_t *capacity) {
+    void *old_ptr;
     void *new_ptr;
     size_t new_cap;
     size_t old_bytes;
     size_t new_bytes;
 
     if (needed <= *capacity) return 1;
-    new_cap = (*capacity > 0) ? *capacity : 8;
-    while (new_cap < needed) {
-        if (new_cap > ((size_t)-1) / 2) {
-            new_cap = needed;
-            break;
-        }
-        new_cap *= 2;
-    }
-
+    new_cap = tg3json__grow_cap(*capacity, needed);
     if (elem_size != 0 && new_cap > ((size_t)-1) / elem_size) return 0;
+    old_ptr = *ptr;
     old_bytes = elem_size * (*capacity);
     new_bytes = elem_size * new_cap;
     if (parser) {
@@ -1366,8 +1367,10 @@ static int tg3json__reserve_bytes_parser(tg3json__parser *parser, void **ptr,
             return 0;
         }
     }
-    new_ptr = TINYGLTF_JSON_REALLOC(*ptr, new_bytes);
+    new_ptr = tg3json__mem_alloc(new_bytes);
     if (!new_ptr) return 0;
+    if (old_ptr && old_bytes > 0) TINYGLTF_JSON_MEMCPY(new_ptr, old_ptr, old_bytes);
+    if (old_ptr) tg3json__mem_free_any(old_ptr);
     if (parser && new_bytes > old_bytes) parser->allocated += new_bytes - old_bytes;
     *ptr = new_ptr;
     *capacity = new_cap;
@@ -1388,23 +1391,28 @@ static void tg3json__set_error(tg3json__parser *parser, const char *pos) {
 }
 
 static int tg3json__buf_append(tg3json__buffer *buf, const char *src, size_t len) {
+    int ok;
     if (len == 0) return 1;
-    if (!tg3json__reserve_bytes_parser(buf->parser, (void **)&buf->data, 1,
-                                       buf->len + len + 1, &buf->cap)) {
+    ok = tg3json__reserve_bytes_parser(buf->parser, (void **)&buf->data, 1,
+                                       buf->len + len + 1, &buf->cap);
+    if (!ok) {
         return 0;
     }
-    TINYGLTF_JSON_MEMCPY(buf->data + buf->len, src, len);
+    TINYGLTF_JSON_MEMCPY(&buf->data[buf->len], src, len);
     buf->len += len;
     buf->data[buf->len] = '\0';
     return 1;
 }
 
 static int tg3json__buf_putc(tg3json__buffer *buf, char c) {
-    if (!tg3json__reserve_bytes_parser(buf->parser, (void **)&buf->data, 1,
-                                       buf->len + 2, &buf->cap)) {
+    int ok;
+    ok = tg3json__reserve_bytes_parser(buf->parser, (void **)&buf->data, 1,
+                                       buf->len + 2, &buf->cap);
+    if (!ok) {
         return 0;
     }
-    buf->data[buf->len++] = c;
+    buf->data[buf->len] = c;
+    buf->len += 1;
     buf->data[buf->len] = '\0';
     return 1;
 }
@@ -2136,10 +2144,12 @@ void tg3json_value_init_real(tg3json_value *value, double real_value) {
 }
 
 int tg3json_value_init_string_n(tg3json_value *value, const char *str, size_t len) {
+    char *dst;
     tg3json__init_value(value);
     value->type = TG3JSON_STRING;
-    value->u.string.ptr = tg3json__strndup_local(str ? str : "", str ? len : 0);
-    if (!value->u.string.ptr) {
+    dst = tg3json__strndup_local(str ? str : "", str ? len : 0);
+    value->u.string.ptr = dst;
+    if (!dst) {
         tg3json__init_value(value);
         return 0;
     }
@@ -2148,7 +2158,9 @@ int tg3json_value_init_string_n(tg3json_value *value, const char *str, size_t le
 }
 
 int tg3json_value_init_string(tg3json_value *value, const char *str) {
-    return tg3json_value_init_string_n(value, str, str ? TINYGLTF_JSON_STRLEN(str) : 0);
+    int ok;
+    ok = tg3json_value_init_string_n(value, str, str ? TINYGLTF_JSON_STRLEN(str) : 0);
+    return ok;
 }
 
 void tg3json_value_init_array(tg3json_value *value) {
@@ -2257,32 +2269,37 @@ int tg3json_object_set_take_n(tg3json_value *object, const char *key, size_t key
                               tg3json_value *value) {
     tg3json_value *existing;
     tg3json_object_entry *entry;
-    size_t cap;
+    char *new_key;
+    tg3json_value *new_value;
+    int ok;
     if (!object || object->type != TG3JSON_OBJECT || !value || !key) return 0;
     existing = tg3json_object_get_mut_n(object, key, key_len);
     if (existing) {
         tg3json_value_free(existing);
-        *existing = *value;
+        tg3json__copy_value_raw(existing, value);
         tg3json__init_value(value);
         return 1;
     }
-    cap = object->u.object.count;
-    if (!tg3json__reserve_bytes((void **)&object->u.object.items, sizeof(*object->u.object.items),
-                                object->u.object.count + 1, &cap)) {
+    ok = tg3json__reserve_bytes((void **)&object->u.object.items,
+                                sizeof(*object->u.object.items),
+                                object->u.object.count + 1, object->u.object.count);
+    if (!ok) {
         return 0;
     }
     entry = &object->u.object.items[object->u.object.count];
-    entry->key = tg3json__strndup_local(key, key_len);
-    if (!entry->key) return 0;
+    new_key = tg3json__strndup_local(key, key_len);
+    entry->key = new_key;
+    if (!new_key) return 0;
     entry->key_len = key_len;
-    entry->value = (tg3json_value *)TINYGLTF_JSON_MALLOC(sizeof(tg3json_value));
-    if (!entry->value) {
-        TINYGLTF_JSON_FREE(entry->key);
+    new_value = (tg3json_value *)tg3json__mem_alloc(sizeof(tg3json_value));
+    entry->value = new_value;
+    if (!new_value) {
+        tg3json__mem_free_any(new_key);
         entry->key = NULL;
         entry->key_len = 0;
         return 0;
     }
-    *entry->value = *value;
+    tg3json__copy_value_raw(entry->value, value);
     tg3json__init_value(value);
     object->u.object.count += 1;
     return 1;
@@ -2290,8 +2307,10 @@ int tg3json_object_set_take_n(tg3json_value *object, const char *key, size_t key
 
 int tg3json_object_set_take(tg3json_value *object, const char *key,
                             tg3json_value *value) {
+    int ok;
     if (!key) return 0;
-    return tg3json_object_set_take_n(object, key, TINYGLTF_JSON_STRLEN(key), value);
+    ok = tg3json_object_set_take_n(object, key, TINYGLTF_JSON_STRLEN(key), value);
+    return ok;
 }
 
 int tg3json_object_set_copy_n(tg3json_value *object, const char *key, size_t key_len,
@@ -2325,15 +2344,17 @@ size_t tg3json_array_size(const tg3json_value *array) {
 }
 
 int tg3json_array_append_take(tg3json_value *array, tg3json_value *value) {
-    size_t cap;
+    int ok;
     if (!array || array->type != TG3JSON_ARRAY || !value) return 0;
-    cap = array->u.array.count;
-    if (!tg3json__reserve_bytes((void **)&array->u.array.items, sizeof(*array->u.array.items),
-                                array->u.array.count + 1, &cap)) {
+    ok = tg3json__reserve_bytes((void **)&array->u.array.items,
+                                sizeof(*array->u.array.items),
+                                array->u.array.count + 1, array->u.array.count);
+    if (!ok) {
         return 0;
     }
-    array->u.array.items[array->u.array.count++] = *value;
+    tg3json__copy_value_raw(&array->u.array.items[array->u.array.count], value);
     tg3json__init_value(value);
+    array->u.array.count += 1;
     return 1;
 }
 

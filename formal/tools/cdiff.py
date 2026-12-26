@@ -6,7 +6,7 @@
 Validates the trusted parts of the C-to-Lean pipeline (translator and MiniC
 semantics) against the real compiler, and the spec against both.
 
-Usage: python3 formal/tools/cdiff.py [--n N] [--seed S]
+Usage: python3 formal/tools/cdiff.py [--n N] [--seed S] [--buffers-only]
 """
 import concurrent.futures
 import copy
@@ -877,7 +877,10 @@ def run_sharded(cmd, lines):
 
     def one(i):
         inp = "\n".join(lines[i::k]) + "\n"
-        out = subprocess.run(cmd, input=inp.encode(), capture_output=True, check=True)
+        out = subprocess.run(cmd, input=inp.encode(), capture_output=True)
+        if out.returncode:
+            raise SystemExit(f"cdiff: {cmd[0]} shard {i} exited {out.returncode}\n"
+                             + out.stderr.decode(errors="replace"))
         res = out.stdout.decode().splitlines()
         if len(res) != len(lines[i::k]):
             raise SystemExit(f"cdiff: {cmd[0]}: {len(res)} answers for {len(lines[i::k])} cases")
@@ -890,6 +893,16 @@ def run_sharded(cmd, lines):
     return merged
 
 
+def writer_buffer_cases(rng, n):
+    """Probe growth boundaries, allocation failure and subsequent reuse."""
+    for k in (0, 1, 7, 8, 15, 16, 31, 32, 63, 64):
+        for budget in (0, 7, 8, 15, 16, 23, 24, 32, 56, 512):
+            yield f"wbuf {budget} {('00' * k) or '.'} 255 0061"
+    for _ in range(n):
+        a, b = (rng.randbytes(rng.randrange(129)).hex() or "." for _ in range(2))
+        yield f"wbuf {rng.randrange(513)} {a} {rng.randrange(256)} {b}"
+
+
 def main():
     n = 300
     seed = 1
@@ -899,7 +912,11 @@ def main():
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
     rng = random.Random(seed)
-    lines = cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n) + cb_cases(rng, n) + writer_cases(rng, n)
+    lines = []
+    if "--buffers-only" not in args:
+        lines = (cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
+                 + cb_cases(rng, n) + writer_cases(rng, n))
+    lines.extend(writer_buffer_cases(rng, n))
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",

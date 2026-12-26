@@ -537,6 +537,108 @@ theorem object_get_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val
   exact ⟨r, EvE.call (fn := Gen.tg3json_object_get) (EvArgs.cons ha (EvArgs.cons hk EvArgs.nil))
     rfl rfl hb, hrv⟩
 
+/-- The same lookup, returning a mutable pointer (`tg3json_object_get_mut_n`). -/
+theorem object_get_mut_n_in_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {p : Val} {ov : Option Value}
+    {kb ko : Nat} {kblk : Block} {key : Bytes}
+    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke (.ptr kb ko))
+    (hn : EvE Gen.prog s ne (.int IntTy.u64 key.length)) (h : OptValIn F s.mem p ov)
+    (hkb : s.mem kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
+    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
+    (hk64 : key.length < 18446744073709551616) :
+    ∃ r, EvE Gen.prog s (.call 265 [a, ke, ne]) r ∧ OptValIn F s.mem r (ov.bind (get? · key)) := by
+  have hbod : ∃ r s', ExS Gen.prog
+      ⟨frameLocals [0, 1, 2] [p, .ptr kb ko, .int IntTy.u64 key.length], s.mem, true⟩
+      Gen.tg3json_object_get_mut_n.body (.ret (some r)) s' ∧
+      OptValIn F s.mem r (ov.bind (get? · key)) := by
+    change ∃ r s', ExS Gen.prog _ (.seq (.ite (.lor (.un .lnot IntTy.i32 (.var 0)) (notType 6))
+        (.ret (some (.const .null))) .skip)
+      (.seq (.seq (.set 3 (.cast IntTy.u64 (.const (.int IntTy.i32 0)))) ogLoop)
+        (.ret (some (.const .null))))) _ s' ∧ _
+    generalize hlc : frameLocals [0, 1, 2] [p, .ptr kb ko, .int IntTy.u64 key.length] = lc
+    have h0 : lc 0 = some p := by rw [← hlc]; rfl
+    have h1 : lc 1 = some (.ptr kb ko) := by rw [← hlc]; rfl
+    have h2 : lc 2 = some (.int IntTy.u64 key.length) := by rw [← hlc]; rfl
+    have hg := guard_ev (ro := true) h0 h.at 6 (by omega)
+    by_cases hobj : ov.any (fun v => valTypeCode v = 6) = true
+    · cases ov with
+      | none => simp at hobj
+      | some v =>
+        obtain ⟨b, o, ids, rfl, hv, _, hF⟩ := h
+        cases v with
+        | object es =>
+          obtain ⟨blk, hm, hlen, h16, h8⟩ := valAt_object hv
+          have g0 := ExS.ite (p := Gen.prog) (a := .ret (some (.const .null))) (b := .skip)
+            (bc := false) (by simpa [valTypeCode] using hg) rfl ExS.skip
+          have g1 := ExS.set (p := Gen.prog) (s := ⟨lc, s.mem, true⟩) (i := 3)
+            (EvE.cast (EvE.const (.int IntTy.i32 0)) vfree_cast_u64_i32_zero)
+          have hloop : ∃ ab ablk ids', es ≠ [] → ab < 4294967295 ∧ s.mem ab = some ablk ∧
+              Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt s.mem ab 0 es ids' ∧ ∀ x ∈ ids', F x := by
+            by_cases he : es = []
+            · exact ⟨0, [], [], fun h => absurd he h⟩
+            · obtain ⟨ab, ablk, ids', h⟩ := h8 he
+              exact ⟨ab, ablk, ids', fun _ =>
+                ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => hF _ (h.2.2.2.2.2 x hx)⟩⟩
+          obtain ⟨ab, ablk, ids', h8'⟩ := hloop
+          have hx := ogLoop_exs (ro := true) hm hlen h16 h8' hkb hkl hkt hne hk64 es.length 0
+            (lc.upd 3 (.int IntTy.u64 0)) (by omega) (by simpa [Locals.upd] using h0)
+            (by simpa [Locals.upd] using h1) (by simpa [Locals.upd] using h2) (by simp [Locals.upd])
+          rw [List.drop_zero] at hx
+          simp only [Option.bind_some, get?]
+          split at hx
+          · rename_i e he
+            obtain ⟨r, s', hx, hr⟩ := hx
+            rw [he]
+            exact ⟨r, s', ExS.seq g0 (ExS.seq_ret (ExS.seq g1 hx)), hr⟩
+          · rename_i he
+            obtain ⟨s', hx⟩ := hx
+            rw [he]
+            exact ⟨_, _, ExS.seq g0 (ExS.seq (ExS.seq g1 hx) (ExS.ret (EvE.const _))), rfl⟩
+        | _ => simp [valTypeCode] at hobj
+    · have hobj' : ov.any (fun v => valTypeCode v = 6) = false := by simpa using hobj
+      refine ⟨_, _, ExS.seq_ret (ExS.ite (bc := true) (by
+        rw [hobj'] at hg; exact hg) rfl (ExS.ret (EvE.const _))), ?_⟩
+      have : ov.bind (get? · key) = none := by
+        cases ov with
+        | none => rfl
+        | some v => cases v <;> first | rfl | simp [valTypeCode] at hobj'
+      rw [this]; rfl
+  obtain ⟨r, s', hs, hr⟩ := hbod
+  exact ⟨r, EvE.call (fn := Gen.tg3json_object_get_mut_n)
+    (EvArgs.cons ha (EvArgs.cons hk (EvArgs.cons hn EvArgs.nil))) rfl rfl hs, hr⟩
+
+/-- **`tg3json_object_get_mut`** lookup by a non-empty NUL-terminated key. -/
+theorem object_get_mut_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
+    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValIn F s.mem p ov)
+    (hkey : KeyAt s.mem k key) (hne : key ≠ []) (hk64 : key.length < 18446744073709551616) :
+    ∃ r, EvE Gen.prog s (.call 266 [a, ke]) r ∧ OptValIn F s.mem r (ov.bind (get? · key)) := by
+  obtain ⟨kb, ko, kblk, rfl, hkb, hkt, h0key⟩ := hkey
+  have hl := congrArg List.length hkt
+  simp only [List.length_take, List.length_drop, List.length_append, List.length_singleton] at hl
+  have hget : ∀ i, i < key.length + 1 → kblk[ko + i]? = (key ++ [0])[i]? := by
+    intro i hi
+    rw [← hkt, List.getElem?_take_of_lt hi, List.getElem?_drop]
+  have hstr : strlenFrom kblk ko = some (ko + key.length) := by
+    refine strlenFrom_eq_of kblk key.length ko ?_ ?_
+    · rw [hget _ (by omega)]; simp
+    · intro i hi
+      rw [hget _ (by omega), List.getElem?_append_left hi]
+      intro h; exact h0key (List.mem_of_getElem? h)
+  have hkt' : (kblk.drop ko).take key.length = key := by
+    have := congrArg (List.take key.length) hkt
+    rw [List.take_take, Nat.min_eq_left (by omega)] at this
+    simpa using this
+  generalize hlc : frameLocals [0, 1] [p, .ptr kb ko] = lc
+  have h0 : lc 0 = some p := by rw [← hlc]; rfl
+  have h1 : lc 1 = some (.ptr kb ko) := by rw [← hlc]; rfl
+  obtain ⟨r, hr, hrv⟩ := object_get_mut_n_in_ev (s := ⟨lc, s.mem, true⟩) (a := .var 0) (ke := .var 1)
+    (ne := .strlen (.var 1)) (EvE.var h0) (EvE.var h1)
+    (EvE.strlen (EvE.var h1) (by simp [strlenAt, hkb, hstr])) h hkb (by omega) hkt' hne hk64
+  have hb : ExS Gen.prog ⟨lc, s.mem, true⟩ Gen.tg3json_object_get_mut.body (.ret (some r)) _ :=
+    ExS.seq (ExS.ite (bc := false) (evLnotPtr (EvE.var h1)) rfl ExS.skip) (ExS.ret hr)
+  subst hlc
+  exact ⟨r, EvE.call (fn := Gen.tg3json_object_get_mut) (EvArgs.cons ha (EvArgs.cons hk EvArgs.nil))
+    rfl rfl hb, hrv⟩
+
 theorem json_get_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}
     (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke k) (h : OptValIn F s.mem p ov)
     (hkey : KeyAt s.mem k key) (hne : key ≠ []) (hk64 : key.length < 18446744073709551616) :

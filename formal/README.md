@@ -19,6 +19,117 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-26** — T7 string construction and reserve.
+  * For non-null source pointers, `value_init_string_n_correct` proves
+    return 1 and ownership of the copied, terminated bytes.
+    `value_init_string_n_fail` proves return 0, a null value and preservation
+    of other blocks on allocation failure.
+  * `reserve_bytes_parser_no_grow` covers any parser pointer and shared
+    buffer fields when capacity suffices. For growth, `reserve_buffer_grow`
+    covers byte elements with a null parser. `WriterBuffer.reserve` proves
+    the actual call with the pointer and capacity in one struct.
+  * `buf_putc_correct` and `buf_append_correct` prove the translated writes
+    when the required size including the terminator fits in 64 bits.
+    Nonempty append uses a readable source in a separate block.
+    `AppendPost.success` gives the concatenated bytes, trailing NUL and
+    reusable buffer invariant. Failed growth leaves memory unchanged.
+    `buf_append_empty` returns 1 without touching any memory, including
+    for an initially empty buffer with no allocated storage.
+  * `array_append_take_correct` in `T7Array` proves the translated
+    `tg3json_array_append_take` for a valid array and a separate source
+    cell with disjoint owned blocks. On success, `ValAt` holds for the
+    extended array, the source is null and the old storage is freed.
+    Reserve failure keeps the original memory. `ValAt.relocate` moves
+    value cells between different offsets while preserving child trees.
+  * `object_set_take_n_correct` and `object_set_take_correct` in `T7Object`
+    prove `tg3json_object_set_take_n` and `tg3json_object_set_take` for a
+    valid object, non-empty NUL-safe key and separate source value with
+    disjoint owned blocks. On success, `ValAt` holds for the updated object
+    (existing value replaced in place or key/value appended) and the source
+    is null. Guard or allocation failure returns 0 and keeps the original
+    object fields and source value intact.
+  * `value_init_string_correct` in `T7String` proves the NUL-terminated string
+    wrapper `tg3json_value_init_string` (translated as id 270, with the
+    `value_init_string_n` result assigned to a local for MiniC) for a non-null
+    source whose NUL terminator is in bounds. On allocation success it returns
+    1 and builds the same `ValAt.string` cell as `value_init_string_n_correct`.
+  * The freestanding C test checks failure, retry, embedded NUL bytes and
+    capacity reuse. `tools/check_axioms.lean` audits the imported GlTF
+    modules for unexpected axioms and theorem dependencies.
+  * `tools/dtoa_check.c` checks both signs and seven significands per finite
+    exponent plus one million deterministic random finite values. This tests
+    the current formatter. The round-trip proofs still assume `FmtOk`.
+
+- **2026-12-25** -- T7 JSON tree construction.
+  * Removed the writer-side `realloc` dependency: `tg3json__reserve_bytes` and
+    `tg3json__reserve_bytes_parser` now allocate through `tg3json__mem_alloc`,
+    copy the old contents with `memcpy`, and free the old block. The unused
+    old-capacity out-parameter of `tg3json__reserve_bytes` is now a by-value
+    capacity argument, removing an address-of-local scalar that MiniC cannot
+    represent. Struct copies go through the new `tg3json__copy_value_raw`
+    (`memcpy` of 24 bytes), and allocation results are assigned to locals so
+    the translator emits `.alloc`.
+  * New translated functions (ids 252–269): `tg3json__copy_value_raw`,
+    `tg3json__strndup_local`, `tg3json__reserve_bytes`,
+    `tg3json__reserve_bytes_parser`, `tg3json__buf_append`,
+    `tg3json__buf_putc`, `tg3json_value_init_null/bool/int/real/string_n/array/object`,
+    `tg3json_object_get_mut[_n]`, `tg3json_object_set_take[_n]`, and
+    `tg3json_array_append_take`.
+  * `GlTF/C/Proofs/T7Tree.lean` proves the pure value constructors:
+    `value_init_null_correct`, `value_init_bool_correct`,
+    `value_init_int_correct`, `value_init_real_correct`,
+    `value_init_array_correct`, and `value_init_object_correct`. They execute
+    the translated bodies and establish `ValAt` for the resulting value cell.
+    `copy_value_raw_correct` proves the 24-byte copy writes exactly the source
+    bytes to the destination cell. It also proves
+    `b64Bits (Binary64.ofBits bits) = bits` for every `bits < 2^64`.
+  * `strndup_local_fail` / `strndup_local_success` prove the allocation,
+    copy, NUL termination and ownership contract of `tg3json__strndup_local`;
+    `object_get_mut_n_in_ev` / `object_get_mut_in_ev` in `T5Lookup` prove the
+    mutable object lookup wrappers (ids 265/266) return the same member as
+    `tg3json_object_get_n`.
+  * The parser-side reserve is verified as well:
+    `reserve_bytes_parser_correct` refines `tg3json__reserve_bytes_parser` on
+    the grow path with a non-null parser. The refinement `ReserveParserPost`
+    adds the parser-specific effects to `ReservePost`: the `*capacity` cell is
+    written with the new capacity, the `*ptr` cell with the new block, and the
+    parser's `allocated` counter (struct offset 56) is bumped by
+    `new_bytes - old_bytes`. The `max_single_alloc` (offset 40) and
+    `memory_budget` (offset 32) guards either fire (returning 0 with memory
+    unchanged) or pass, and the overflow guard rejects
+    `es != 0 && new_cap > UINT64_MAX / es`. Supporting lemmas: `exs_rp_set_delta`
+    (the `delta` conditional), `evMaxChkFalse` / `evBudChkFalse` (the guard
+    conditions evaluate to false when they pass), `splice_take_drop_self`, and
+    `evLoadU64Field` (a `u64` load through a struct field).
+  * The reserve helper is now verified: `GlTF/C/Proofs/T7Tree.lean` proves
+    `reserve_bytes_no_grow_correct` (no-op when `needed ≤ cap`),
+    `reserve_bytes_grow_correct` (calls `tg3json__grow_cap` for the new
+    capacity, checks the `es != 0 && nc > UINT64_MAX / es` overflow guard, and
+    either returns 0 or hands off to the tail), and
+    `reserve_bytes_tail_correct` executes the load/set/alloc/null-check/
+    memcpy/free/store tail. The refinement is stated as `ReservePost`: on
+    failure memory is unchanged; on success the new block is fresh with
+    `new_bytes` bytes, the old block's first `old_bytes` bytes are copied (all
+    zeroed when the old pointer was null), the old block is freed, the caller's
+    pointer cell is updated, and every other block (including the allocator
+    metadata) is preserved. The wrapper also returns `lc' 8` = the new
+    capacity.
+- **2026-12-24** -- T7 base64 encoder.
+  * C: `tg3__b64_char` and `tg3__b64_encode` are translated (function ids 250,
+    251) and `GlTF/C/Proofs/T7B64.lean` proves their bodies. `b64_char_correct`
+    returns `b64Char v`. `b64_encode_body_fail`: if allocation fails, the
+    function returns `NULL` and leaves memory unchanged, including `*out_len`.
+    `b64_encode_body_success`: on successful allocation it returns a fresh
+    block holding `b64Encode input ++ [0]`; for a non-null `out_len` it stores
+    `enc_len = ((n + 2) / 3) * 4` there. The result also records freshness of
+    the new block (`m nb = none`, `m1 nb = replicate (enc_len + 1) 0`) and that
+    only the new block, the allocator metadata and `*out_len` change.
+  * Preconditions are `n < 2^62`, `ib ≠ allocMetaBlockId`, and a live
+    `out_len` pointer outside the metadata block (or a null `out_len`). The
+    encode loop is proved by induction over chunks (`enc_loop_at`) against
+    `GlTF.Write.b64Encode`, with no UB and termination.
+  * The rest of the serializer (`tg3_write_to_memory`) remains at the
+    specification level and is compared with the C code by tests.
 - **2026-12-24** -- T7: a written model reads back.
   * `GlTF/Write.lean` specifies the writer (`write`: JSON tree, text, GLB
     container) and a reader of all members (`readDoc`; `Model` has only those
@@ -1381,8 +1492,12 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 ```sh
 cd formal
 lake build                                  # spec, tests, MiniC, all proofs (~3 min)
+lake env lean tools/check_axioms.lean       # audit all imported GlTF theorems
 python3 tools/c2lean.py --check             # GlTF/C/Gen.lean matches tiny_gltf_v3.c
-python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on random GLBs
+python3 tools/cdiff.py --n 1000             # differential suite
+python3 tools/cdiff.py --buffers-only --n 1000  # focused writer buffer checks
+cc -std=c11 -O2 tools/dtoa_check.c -o /tmp/dtoa_check && /tmp/dtoa_check
+cc -std=c11 -O2 -DTINYGLTF_JSON_NO_STDLIB tools/dtoa_check.c -o /tmp/dtoa_ns && /tmp/dtoa_ns
 ```
 
 `tools/c2lean.py` needs `clang` (it reads `clang -Xclang -ast-dump=json`);
@@ -1404,7 +1519,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | with file and stream callbacks (see below), without `store_original_json`: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
 | T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`, `tg3_parse_file` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, buffer contents included, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`file_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5 |
 | -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`), linked to the parser proofs (`ErrLink`, `ErrParse`); `vsnprintf` is outside |
-| T7 | serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the C code is compared with `write` by tests only |
+| T7 | base64 encoder (`tg3__b64_char`, `tg3__b64_encode`); JSON tree helpers (`tg3json__init_value` callers); serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the base64 encoder C helpers are verified in `T7B64` (**`b64_char_correct`**, **`b64_encode_body_success`**, **`b64_encode_body_fail`**); the value constructors and the reserve helper (`ReservePost`) are verified in `T7Tree`; `T7Buffer` and `T7Append` prove byte-buffer growth, append and putc; `T7Array` proves array append by ownership transfer; `T7Object` proves object set by ownership transfer (`object_set_take_n_correct`, `object_set_take_correct`); `T7String` proves the NUL-terminated string wrapper (`value_init_string_correct`); the rest of the C writer is compared with `write` by tests only |
 
 ## Layout
 
@@ -1430,7 +1545,7 @@ python3 tools/cdiff.py --n 1000             # compiled C == MiniC == spec on ran
 | `GlTF/C/Mono.lean` | more fuel never changes a result |
 | `GlTF/C/Push.lean` | `execP`: MiniC with the C error functions run at every `.sink` |
 | `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
-| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
+| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), T7 base64 (`T7B64`), JSON tree construction (`T7Tree`, `T7Array`, `T7Object`, `T7String`), writer buffers (`T7Buffer`, `T7Append`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
 | `CDiff.lean`, `tools/cdiff*.{py,c}` | three-way differential testing driver |
 
 ## What is trusted
@@ -1502,8 +1617,10 @@ the trusted base is:
   the same `Stmt.alloc` / `Stmt.free` primitives. Their bodies
   (`TINYGLTF_JSON_MALLOC` / `TINYGLTF_JSON_FREE`) are outside the proof.
 
-**The writer (T7)** is specified and not translated. So these are not proved, only
-tested:
+**The writer (T7)** has a specification and partial C proofs. In addition to
+the JSON tree helpers listed above, the base64 helpers
+`tg3__b64_char` and `tg3__b64_encode` are translated and proved in `T7B64`.
+So the following are not proved, only tested:
 
 * that `tg3_write_to_memory` returns the bytes of `write`, and its memory safety;
 * that the text of a double (`tg3json__dtoa_c`) reads as the same double. The
@@ -1511,7 +1628,8 @@ tested:
   for each double that is written.
 
 Not covered at all: the streaming writer (`tg3_writer_*`), the stdio part of
-`tg3_write_to_file`, and the writer running out of memory.
+`tg3_write_to_file`, and end-to-end writer cleanup on allocation failure. The helper proofs cover
+allocation failures in base64 encoding, string construction and buffer growth.
 
 The round trip has conditions (`Ok`), because the format cannot say everything
 that the structs can. The main ones: `-0.0` is lost where the default is 0; a
@@ -1535,7 +1653,8 @@ allocator), plus the JSON lexer (`i64span`, and `jstr` for
 reject the error position is compared between C and MiniC only, since the
 spec has none), the model builder (`mdl`, `mdlspec`), the public parse
 functions (`entry`, `entryspec`; `entryerr` for the errors they report, C
-against `execP` only), the writer (`wr`: the file, and the file written again
+against `execP` only), the writer buffer (`wbuf`: append, putc and append under one allocation budget,
+including failed growth and retries), the writer (`wr`: the file, and the file written again
 after reading that one), the same with scripted file and stream callbacks
 (`cbf`, `cbferr`) and the error stack (`errs`).
 
@@ -1555,6 +1674,7 @@ after reading that one), the same with scripted file and stream callbacks
 | sparse range helpers | `tg3__sparse_count_ok`, `tg3__sparse_indices_ok`, `tg3__sparse_values_ok`, `tg3__accessor_span_ok` |
 | `Glb.parseFrame` | `tg3__glb_frame_parse` |
 | `Glb.layout` | `tg3__glb_layout` |
+| `Write.b64Char`, `Write.b64Encode` | `tg3__b64_char`, `tg3__b64_encode` |
 | `Write.write`, `Write.toJson` (tests only) | `tg3_write_to_memory`, `tg3__serialize_model` |
 
 When changing any of these C functions, update the Lean side, run

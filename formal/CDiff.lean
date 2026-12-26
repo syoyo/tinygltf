@@ -837,6 +837,54 @@ def writerLine (flags : Nat) (bs out : List UInt8) : String :=
     | some m2 => let (s2, b2) := writeSpec o m2 out
       s ++ (if s2 = "W" then " W" else if b2 = b1 then " =" else " ~")
 
+/-- Append, putc, append. Continue on allocation failure to test reuse.
+    The harness uses short inputs, so power-of-two growth cannot overflow. -/
+def bufferSpec (budget : Nat) (xs ys : Block) (byte : UInt8) : String := Id.run do
+  let mut rem := budget
+  let mut cap := 0
+  let mut data : Block := []
+  let mut status := ""
+  for chunk in [xs, [byte], ys] do
+    let needed := data.length + chunk.length + 1
+    if !chunk.isEmpty && needed > cap then
+      let nc := max 8 (2 ^ (Nat.log2 (needed - 1) + 1))
+      if nc > rem then
+        status := status ++ "0"
+        continue
+      rem := rem - nc
+      cap := nc
+    data := data ++ chunk
+    status := status ++ "1"
+  return s!"{status} {cap} {rem} " ++ (if cap = 0 then "-" else hexOf (data ++ [0]))
+
+def bufferRun (budget : Nat) (xs ys : Block) (byte : UInt8) : String := Id.run do
+  let mut m : Mem := fun b => if b = 0 then some xs else if b = 1 then some ys
+    else if b = 2 then some (List.replicate 32 0)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 budget) else none
+  let append (src n : Nat) := (Gen.fid_tg3json__buf_append,
+    [Val.ptr 2 0, .ptr src 0, .int IntTy.u64 n])
+  let mut status := ""
+  for (fid,args) in [append 0 xs.length, (Gen.fid_tg3json__buf_putc,
+      [.ptr 2 0, .int IntTy.i8 byte.toNat]), append 1 ys.length] do
+    match callFunc Gen.prog fuel fid args m with
+    | .ok (some (.int _ r), m') =>
+      m := m'
+      status := status ++ toString r
+    | _ => return "ERR"
+  let some blk := m 2 | return "DEAD"
+  let some (_,rem) := readAllocMeta m | return "META"
+  let ptr := decodeLE ((blk.drop 8).take 8)
+  let n := decodeLE ((blk.drop 16).take 8)
+  let cap := decodeLE ((blk.drop 24).take 8)
+  let live := [100,101,102].filter fun b => (m b).isSome
+  let pre := s!"{status} {cap} {rem} "
+  if ptr = 0 then return if n = 0 && cap = 0 && live.isEmpty then pre ++ "-" else "LEAK"
+  let b := (ptr - 1) / 4294967296
+  if live != [b] || ptr != ptrPack (.ptr b 0) then return "BADPTR"
+  let some data := m b | return "DEAD"
+  if data.length != cap || n >= cap then return "BOUNDS"
+  return pre ++ hexOf (data.take (n+1))
+
 def runLine (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
   | ["frame", hex] =>
@@ -1196,6 +1244,12 @@ def runLine (line : String) : String :=
     | .ok _ => s!"ERR | {spec}"
     | .ub => s!"UB | {spec}"
     | .timeout => s!"TIMEOUT | {spec}"
+  | ["wbuf", budget, a, c, b] =>
+    let rem := budget.toNat!
+    let xs := parseHex a
+    let ys := parseHex b
+    let byte := c.toNat!.toUInt8
+    s!"{bufferRun rem xs ys byte} | {bufferSpec rem xs ys byte}"
   | ["jstr", hex] =>
     -- tg3json__parse_string_raw on a fresh parser over the bytes (no limits).
     -- Parser block 1 (LP64): cur@0 end@8 error@16 ... sbuf@72 slen@80
