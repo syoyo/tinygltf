@@ -2430,6 +2430,36 @@ static int tg3json__indent(tg3json__buffer *buf, int indent, int depth) {
     return 1;
 }
 
+static char tg3json__hex_lower(unsigned int v) {
+    if (v < 10u) return (char)('0' + v);
+    return (char)('a' + (v - 10u));
+}
+
+/* Write the JSON escape sequence for byte c into esc (at most 6 bytes) and
+ * return its byte length; return 0 when c needs no escaping. */
+static size_t tg3json__json_escape_byte(char *esc, unsigned char c) {
+    if (c == '"' || c == '\\') {
+        esc[0] = '\\';
+        esc[1] = (char)c;
+        return 2;
+    }
+    if (c == '\b') { esc[0] = '\\'; esc[1] = 'b'; return 2; }
+    if (c == '\f') { esc[0] = '\\'; esc[1] = 'f'; return 2; }
+    if (c == '\n') { esc[0] = '\\'; esc[1] = 'n'; return 2; }
+    if (c == '\r') { esc[0] = '\\'; esc[1] = 'r'; return 2; }
+    if (c == '\t') { esc[0] = '\\'; esc[1] = 't'; return 2; }
+    if (c < 0x20u) {
+        esc[0] = '\\';
+        esc[1] = 'u';
+        esc[2] = '0';
+        esc[3] = '0';
+        esc[4] = tg3json__hex_lower((unsigned int)c >> 4);
+        esc[5] = tg3json__hex_lower((unsigned int)c % 16u);
+        return 6;
+    }
+    return 0;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2458,28 +2488,11 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
             if (!tg3json__buf_putc(buf, '"')) return 0;
             for (i = 0; i < value->u.string.len; ++i) {
                 unsigned char c = (unsigned char)value->u.string.ptr[i];
-                switch (c) {
-                    case '"': if (!tg3json__buf_append(buf, "\\\"", 2)) return 0; break;
-                    case '\\': if (!tg3json__buf_append(buf, "\\\\", 2)) return 0; break;
-                    case '\b': if (!tg3json__buf_append(buf, "\\b", 2)) return 0; break;
-                    case '\f': if (!tg3json__buf_append(buf, "\\f", 2)) return 0; break;
-                    case '\n': if (!tg3json__buf_append(buf, "\\n", 2)) return 0; break;
-                    case '\r': if (!tg3json__buf_append(buf, "\\r", 2)) return 0; break;
-                    case '\t': if (!tg3json__buf_append(buf, "\\t", 2)) return 0; break;
-                    default:
-                        if (c < 0x20u) {
-                            numbuf[0] = '\\';
-                            numbuf[1] = 'u';
-                            numbuf[2] = '0';
-                            numbuf[3] = '0';
-                            numbuf[4] = "0123456789abcdef"[(c >> 4) & 0xf];
-                            numbuf[5] = "0123456789abcdef"[c & 0xf];
-                            numbuf[6] = '\0';
-                            if (!tg3json__buf_append(buf, numbuf, 6)) return 0;
-                        } else {
-                            if (!tg3json__buf_putc(buf, (char)c)) return 0;
-                        }
-                        break;
+                size_t en = tg3json__json_escape_byte(numbuf, c);
+                if (en != 0) {
+                    if (!tg3json__buf_append(buf, numbuf, en)) return 0;
+                } else {
+                    if (!tg3json__buf_putc(buf, (char)c)) return 0;
                 }
             }
             return tg3json__buf_putc(buf, '"');
