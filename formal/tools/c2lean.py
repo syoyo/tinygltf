@@ -337,6 +337,7 @@ FUNCTIONS = [
     "tg3json__real_token_is_nonfinite",
     "tg3json__stringify_quoted",
     "tg3json__dtoa_special_bits",
+    "tg3json__write_sep_indent",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown

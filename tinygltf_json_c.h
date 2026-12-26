@@ -2498,6 +2498,23 @@ static int tg3json__stringify_quoted(tg3json__buffer *buf, const char *ptr, size
     return ok;
 }
 
+/* Write the comma (when i > 0) and pretty-print newline/indentation (when
+ * indent > 0) preceding an array element or object member key. Returns 1 on
+ * success and 0 on the first buffer growth failure. */
+static int tg3json__write_sep_indent(tg3json__buffer *buf, size_t i,
+                                     int indent, int depth) {
+    int ok;
+    if (i > 0) {
+        ok = tg3json__buf_putc(buf, ',');
+        if (!ok) return 0;
+    }
+    if (indent > 0) {
+        ok = tg3json__indent(buf, indent, depth + 1);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2526,8 +2543,7 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
         case TG3JSON_ARRAY:
             if (!tg3json__buf_putc(buf, '[')) return 0;
             for (i = 0; i < value->u.array.count; ++i) {
-                if (i > 0 && !tg3json__buf_putc(buf, ',')) return 0;
-                if (indent > 0 && !tg3json__indent(buf, indent, depth + 1)) return 0;
+                if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
                 if (!tg3json__stringify_value_ex(buf, &value->u.array.items[i], indent, depth + 1)) return 0;
             }
             if (indent > 0 && value->u.array.count > 0 && !tg3json__indent(buf, indent, depth)) return 0;
@@ -2536,8 +2552,7 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
             if (!tg3json__buf_putc(buf, '{')) return 0;
             for (i = 0; i < value->u.object.count; ++i) {
                 tg3json_value key_value;
-                if (i > 0 && !tg3json__buf_putc(buf, ',')) return 0;
-                if (indent > 0 && !tg3json__indent(buf, indent, depth + 1)) return 0;
+                if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
                 tg3json__init_value(&key_value);
                 key_value.type = TG3JSON_STRING;
                 key_value.u.string.ptr = value->u.object.items[i].key;
