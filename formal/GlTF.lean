@@ -133,3 +133,4 @@ import GlTF.C.Proofs.T7Array
 import GlTF.C.Proofs.T7Object
 import GlTF.C.Proofs.T7String
 import GlTF.C.Proofs.T7Indent
+import GlTF.C.Proofs.T7Itoa

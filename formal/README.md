@@ -62,6 +62,13 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     and preserves the buffer invariant with the bytes appended so far: the
     original text if the newline write failed, or the text, `\n` and `j` spaces
     (`j ≤ indent * depth`) if a space write failed.
+  * `itoa_correct` and `itoa_call_dst` in `T7Itoa` prove `tg3json__itoa`
+    (translated as id 272). In C it now uses index locals (`i`, `lo`, `hi`)
+    and in-place reversal by `tg3json__itoa_loop0` / `tg3json__itoa_loop1`
+    instead of a temporary array and pointer subtraction. Given `oo + 22`
+    writable bytes in the destination block it writes the decimal ASCII
+    of the `int64_t` (including `'-'` and `INT64_MIN`) plus a NUL byte and
+    returns the digit/sign byte count (at most 20).
   * The freestanding C test checks failure, retry, embedded NUL bytes and
     capacity reuse. `tools/check_axioms.lean` audits the imported GlTF
     modules for unexpected axioms and theorem dependencies.
@@ -1528,7 +1535,7 @@ cc -std=c11 -O2 -DTINYGLTF_JSON_NO_STDLIB tools/dtoa_check.c -o /tmp/dtoa_ns && 
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | with file and stream callbacks (see below), without `store_original_json`: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
 | T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`, `tg3_parse_file` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, buffer contents included, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`file_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5 |
 | -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`), linked to the parser proofs (`ErrLink`, `ErrParse`); `vsnprintf` is outside |
-| T7 | base64 encoder (`tg3__b64_char`, `tg3__b64_encode`); JSON tree helpers (`tg3json__init_value` callers); serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the base64 encoder C helpers are verified in `T7B64` (**`b64_char_correct`**, **`b64_encode_body_success`**, **`b64_encode_body_fail`**); the value constructors and the reserve helper (`ReservePost`) are verified in `T7Tree`; `T7Buffer` and `T7Append` prove byte-buffer growth, append and putc; `T7Array` proves array append by ownership transfer; `T7Object` proves object set by ownership transfer (`object_set_take_n_correct`, `object_set_take_correct`); `T7String` proves the NUL-terminated string wrapper (`value_init_string_correct`); `T7Indent` proves the indentation writer (`indent_correct`); the rest of the C writer is compared with `write` by tests only |
+| T7 | base64 encoder (`tg3__b64_char`, `tg3__b64_encode`); JSON tree helpers (`tg3json__init_value` callers); serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the base64 encoder C helpers are verified in `T7B64` (**`b64_char_correct`**, **`b64_encode_body_success`**, **`b64_encode_body_fail`**); the value constructors and the reserve helper (`ReservePost`) are verified in `T7Tree`; `T7Buffer` and `T7Append` prove byte-buffer growth, append and putc; `T7Array` proves array append by ownership transfer; `T7Object` proves object set by ownership transfer (`object_set_take_n_correct`, `object_set_take_correct`); `T7String` proves the NUL-terminated string wrapper (`value_init_string_correct`); `T7Indent` proves the indentation writer (`indent_correct`); `T7Itoa` proves integer formatting (`itoa_correct`, `itoa_call_dst`); the rest of the C writer is compared with `write` by tests only |
 
 ## Layout
 
@@ -1554,7 +1561,7 @@ cc -std=c11 -O2 -DTINYGLTF_JSON_NO_STDLIB tools/dtoa_check.c -o /tmp/dtoa_ns && 
 | `GlTF/C/Mono.lean` | more fuel never changes a result |
 | `GlTF/C/Push.lean` | `execP`: MiniC with the C error functions run at every `.sink` |
 | `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
-| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), T7 base64 (`T7B64`), JSON tree construction (`T7Tree`, `T7Array`, `T7Object`, `T7String`), writer buffers (`T7Buffer`, `T7Append`, `T7Indent`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
+| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), T7 base64 (`T7B64`), JSON tree construction (`T7Tree`, `T7Array`, `T7Object`, `T7String`), writer buffers and integer formatting (`T7Buffer`, `T7Append`, `T7Indent`, `T7Itoa`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
 | `CDiff.lean`, `tools/cdiff*.{py,c}` | three-way differential testing driver |
 
 ## What is trusted

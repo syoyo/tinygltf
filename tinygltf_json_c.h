@@ -228,30 +228,37 @@ static size_t tg3json__strlen_fallback(const char *str) {
 #endif
 
 static size_t tg3json__itoa(int64_t value, char *buf) {
-    char *p = buf;
     uint64_t val;
-    char tmp[24];
-    int i = 0;
+    size_t i, lo, hi;
     if (value < 0) {
-        *p++ = '-';
+        buf[0] = '-';
         val = (value == -9223372036854775807LL - 1) ? 9223372036854775808ULL : (uint64_t)(-value);
+        lo = 1;
     } else {
         val = (uint64_t)value;
+        lo = 0;
     }
     if (val == 0) {
-        *p++ = '0';
-        *p = '\0';
-        return (size_t)(p - buf);
+        buf[lo] = '0';
+        buf[lo + 1] = '\0';
+        return lo + 1;
     }
+    i = lo;
     while (val > 0) {
-        tmp[i++] = (char)('0' + (val % 10));
-        val /= 10;
+        buf[i] = (char)('0' + (val % 10));
+        i = i + 1;
+        val = val / 10;
     }
-    while (i > 0) {
-        *p++ = tmp[--i];
+    hi = i - 1;
+    while (lo < hi) {
+        char t = buf[lo];
+        buf[lo] = buf[hi];
+        buf[hi] = t;
+        lo = lo + 1;
+        hi = hi - 1;
     }
-    *p = '\0';
-    return (size_t)(p - buf);
+    buf[i] = '\0';
+    return i;
 }
 
 #if !TG3JSON_USE_STDLIB_FPCONV
