@@ -349,6 +349,7 @@ FUNCTIONS = [
     "tg3json__write_key_colon",
     "tg3__json_set_take",
     "tg3__json_push_take",
+    "tg3__json_tree_has_nonfinite",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown
@@ -380,7 +381,7 @@ INT_TYPES = {
 }
 
 
-def const_int(node):
+def const_int(node, enums=None):
     """Integer value of a constant expression node."""
     if isinstance(node, dict):
         if "value" in node and node["kind"] in ("ConstantExpr", "IntegerLiteral",
@@ -389,15 +390,19 @@ def const_int(node):
                 return int(node["value"])
             except (TypeError, ValueError):
                 pass
+        if node["kind"] == "DeclRefExpr" and enums is not None:
+            ref = node.get("referencedDecl", {})
+            if ref.get("kind") == "EnumConstantDecl" and ref.get("id") in enums:
+                return enums[ref["id"]]
         if node["kind"] == "UnaryOperator" and node.get("opcode") == "-":
-            return -const_int(node["inner"][0])
+            return -const_int(node["inner"][0], enums)
         if node["kind"] == "BinaryOperator" and node.get("opcode") == "+":
-            return const_int(node["inner"][0]) + const_int(node["inner"][1])
+            return const_int(node["inner"][0], enums) + const_int(node["inner"][1], enums)
         if node["kind"] == "BinaryOperator" and node.get("opcode") == "*":
-            return const_int(node["inner"][0]) * const_int(node["inner"][1])
+            return const_int(node["inner"][0], enums) * const_int(node["inner"][1], enums)
         for v in node.get("inner", []) or []:
             try:
-                return const_int(v)
+                return const_int(v, enums)
             except Unsupported:
                 pass
     raise Unsupported("cannot evaluate case label")
@@ -1056,14 +1061,26 @@ class FnTranslator:
 
     def switch(self, n):
         """`switch` with grouped case labels; supports fallthrough and
-        `default`. Every case must terminate (return/break) or fall through."""
+        `default`. Every case must terminate (return/break) or fall through.
+        Case bodies may span sibling statements in the switch's block; a
+        `break` binding to this switch is supported as a top-level statement
+        of the case group (terminating that group)."""
         if "cond" in n:
             cond, body = n["cond"], n["body"]
         else:
             cond, body = n["inner"][0], n["inner"][1]
         sel = self.rvalue(cond)
         st = lean_intty(*int_ty(ctype(cond), n))
-        groups = []  # (label or None, [statements])
+
+        def has_switch_break(node):
+            if not isinstance(node, dict):
+                return False
+            k = node.get("kind")
+            if k == "BreakStmt":
+                return True
+            if k in ("ForStmt", "WhileStmt", "DoStmt", "SwitchStmt"):
+                return False
+            return any(has_switch_break(x) for x in (node.get("inner") or []))
 
         def absorb(node):
             labels = []
@@ -1075,27 +1092,53 @@ class FnTranslator:
                 else:
                     if not subs:
                         die("case label without value", node)
-                    labels.append(const_int(subs[0]))
+                    labels.append(const_int(subs[0], self.ctx.enums))
                     rest = subs[1:]
                 if (len(rest) == 1 and rest[0]["kind"] in ("CaseStmt", "DefaultStmt")):
                     node = rest[0]
                     continue
-                return labels, rest
+                return labels, list(rest)
 
+        raw = []
+        cur_labels, cur_stmts = None, []
         for c in body.get("inner", []):
-            if c["kind"] not in ("CaseStmt", "DefaultStmt"):
-                die(f"unexpected {c['kind']} inside switch", c)
-            labels, stmts = absorb(c)
+            if c["kind"] in ("CaseStmt", "DefaultStmt"):
+                if cur_labels is not None:
+                    raw.append((cur_labels, cur_stmts))
+                cur_labels, first_stmts = absorb(c)
+                cur_stmts = first_stmts
+            else:
+                if cur_labels is None:
+                    die(f"unexpected {c['kind']} inside switch", c)
+                cur_stmts.append(c)
+        if cur_labels is not None:
+            raw.append((cur_labels, cur_stmts))
+
+        groups = []  # (label or None, [statements])
+        for labels, stmts in raw:
+            clean = []
+            for idx, stx in enumerate(stmts):
+                if stx["kind"] == "BreakStmt":
+                    clean.append(stx)
+                    break  # statements after an unconditional break are dead
+                if has_switch_break(stx):
+                    die("break inside switch case other than final statement", stx)
+                clean.append(stx)
             for lab in labels:
-                groups.append((lab, stmts))
+                groups.append((lab, clean))
         if not groups:
             return ".skip"
-        bodies = [self.seq([self.stmt(x) for x in stmts] or [".skip"]) for _, stmts in groups]
+        bodies = []
+        for _, stmts in groups:
+            leans = []
+            for stx in stmts:
+                leans.append(".skip" if stx["kind"] == "BreakStmt" else self.stmt(stx))
+            bodies.append(self.seq(leans or [".skip"]))
         fall = [None] * len(groups)
         nxt = ".skip"
         for idx in range(len(groups) - 1, -1, -1):
             _, stmts = groups[idx]
-            term = bool(stmts) and self.terminates(stmts[-1])
+            term = bool(stmts) and (self.terminates(stmts[-1]) or stmts[-1]["kind"] == "BreakStmt")
             fall[idx] = bodies[idx] if term else self.seq([bodies[idx], nxt])
             nxt = fall[idx]
         default = ".skip"
