@@ -924,35 +924,66 @@ static char *tg3json__write_exp(char *p, int exp10) {
 static char *tg3json__format_decimal_digits(char *out, const char *digits,
                                             int ndigits, int dec_exp,
                                             int negative) {
-    char *p = out;
+    size_t k = 0;
     int i;
+    char *end;
     int output_exp = dec_exp + ndigits - 1;
-    if (negative) *p++ = '-';
+    if (negative) {
+        out[k] = '-';
+        k = k + 1;
+    }
     if (output_exp < -4 || output_exp >= 16) {
-        *p++ = digits[0];
+        out[k] = digits[0];
+        k = k + 1;
         if (ndigits > 1) {
-            *p++ = '.';
-            for (i = 1; i < ndigits; ++i) *p++ = digits[i];
+            out[k] = '.';
+            k = k + 1;
+            for (i = 1; i < ndigits; ++i) {
+                out[k] = digits[i];
+                k = k + 1;
+            }
         }
-        return tg3json__write_exp(p, output_exp);
+        end = tg3json__write_exp(&out[k], output_exp);
+        return end;
     }
     if (dec_exp >= 0) {
-        for (i = 0; i < ndigits; ++i) *p++ = digits[i];
-        for (i = 0; i < dec_exp; ++i) *p++ = '0';
-        return p;
+        for (i = 0; i < ndigits; ++i) {
+            out[k] = digits[i];
+            k = k + 1;
+        }
+        for (i = 0; i < dec_exp; ++i) {
+            out[k] = '0';
+            k = k + 1;
+        }
+        return &out[k];
     }
     if (dec_exp + ndigits > 0) {
         int int_digits = dec_exp + ndigits;
-        for (i = 0; i < int_digits; ++i) *p++ = digits[i];
-        *p++ = '.';
-        for (; i < ndigits; ++i) *p++ = digits[i];
-        return p;
+        for (i = 0; i < int_digits; ++i) {
+            out[k] = digits[i];
+            k = k + 1;
+        }
+        out[k] = '.';
+        k = k + 1;
+        for (; i < ndigits; ++i) {
+            out[k] = digits[i];
+            k = k + 1;
+        }
+        return &out[k];
     }
-    *p++ = '0';
-    *p++ = '.';
-    for (i = 0; i < -(dec_exp + ndigits); ++i) *p++ = '0';
-    for (i = 0; i < ndigits; ++i) *p++ = digits[i];
-    return p;
+    out[k] = '0';
+    k = k + 1;
+    out[k] = '.';
+    k = k + 1;
+    for (i = 0; i < -(dec_exp + ndigits); ++i) {
+        out[k] = '0';
+        k = k + 1;
+    }
+    for (i = 0; i < ndigits; ++i) {
+        out[k] = digits[i];
+        k = k + 1;
+    }
+    return &out[k];
 }
 #endif  /* !TG3JSON_USE_STDLIB_FPCONV */
 

@@ -329,6 +329,7 @@ FUNCTIONS = [
     "tg3json__itoa",
     "tg3json__utoa",
     "tg3json__write_exp",
+    "tg3json__format_decimal_digits",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown

@@ -136,3 +136,4 @@ import GlTF.C.Proofs.T7Indent
 import GlTF.C.Proofs.T7Itoa
 import GlTF.C.Proofs.T7Utoa
 import GlTF.C.Proofs.T7WriteExp
+import GlTF.C.Proofs.T7Fdd
