@@ -2529,6 +2529,21 @@ static int tg3json__close_container(tg3json__buffer *buf, char close_ch,
     return ok;
 }
 
+/* Write a dtoa-produced real token (NUL-terminated in `numbuf`), mapping
+ * nonfinite tokens to the JSON literal `null`. Returns 1 on success and 0
+ * on buffer growth failure. */
+static int tg3json__write_real_token(tg3json__buffer *buf, char *numbuf) {
+    int nonfinite;
+    int ok;
+    nonfinite = tg3json__real_token_is_nonfinite(numbuf);
+    if (nonfinite) {
+        ok = tg3json__buf_append(buf, "null", 4);
+        return ok;
+    }
+    ok = tg3json__buf_append(buf, numbuf, TINYGLTF_JSON_STRLEN(numbuf));
+    return ok;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2547,10 +2562,7 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
                 char *end = tg3json__dtoa_c(value->u.real, numbuf);
                 *end = '\0';
             }
-            if (tg3json__real_token_is_nonfinite(numbuf)) {
-                return tg3json__buf_append(buf, "null", 4);
-            }
-            return tg3json__buf_append(buf, numbuf, TINYGLTF_JSON_STRLEN(numbuf));
+            return tg3json__write_real_token(buf, numbuf);
         case TG3JSON_STRING:
             return tg3json__stringify_quoted(buf, value->u.string.ptr,
                                             value->u.string.len, numbuf);
