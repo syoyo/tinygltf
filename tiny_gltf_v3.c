@@ -3865,7 +3865,9 @@ static const char *tg3__accessor_type_to_string(int type) {
 }
 
 static int tg3__json_set_take(tg3json_value *obj, const char *key, tg3json_value *value) {
-    if (!tg3json_object_set_take(obj, key, value)) {
+    int ok;
+    ok = tg3json_object_set_take(obj, key, value);
+    if (!ok) {
         tg3json_value_free(value);
         return 0;
     }
@@ -3873,7 +3875,9 @@ static int tg3__json_set_take(tg3json_value *obj, const char *key, tg3json_value
 }
 
 static int tg3__json_push_take(tg3json_value *arr, tg3json_value *value) {
-    if (!tg3json_array_append_take(arr, value)) {
+    int ok;
+    ok = tg3json_array_append_take(arr, value);
+    if (!ok) {
         tg3json_value_free(value);
         return 0;
     }

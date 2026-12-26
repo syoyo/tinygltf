@@ -151,3 +151,4 @@ import GlTF.C.Proofs.T7StringToken
 import GlTF.C.Proofs.T7OpenBracket
 import GlTF.C.Proofs.T7RealTokenAt
 import GlTF.C.Proofs.T7KeyColon
+import GlTF.C.Proofs.T7JsonTake
