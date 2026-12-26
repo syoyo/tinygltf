@@ -2371,10 +2371,13 @@ int tg3json_array_append_copy(tg3json_value *array, const tg3json_value *value) 
 
 static int tg3json__indent(tg3json__buffer *buf, int indent, int depth) {
     int i;
+    int ok;
     if (indent <= 0) return 1;
-    if (!tg3json__buf_putc(buf, '\n')) return 0;
+    ok = tg3json__buf_putc(buf, '\n');
+    if (!ok) return 0;
     for (i = 0; i < indent * depth; ++i) {
-        if (!tg3json__buf_putc(buf, ' ')) return 0;
+        ok = tg3json__buf_putc(buf, ' ');
+        if (!ok) return 0;
     }
     return 1;
 }
