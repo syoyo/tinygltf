@@ -147,3 +147,5 @@ import GlTF.C.Proofs.T7RealToken
 import GlTF.C.Proofs.T7IntToken
 import GlTF.C.Proofs.T7LitToken
 import GlTF.C.Proofs.T7Colon
+import GlTF.C.Proofs.T7StringToken
+import GlTF.C.Proofs.T7OpenBracket

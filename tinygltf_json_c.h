@@ -2585,6 +2585,24 @@ static int tg3json__write_colon_sep(tg3json__buffer *buf, int indent) {
     return 1;
 }
 
+/* Write a JSON string token (quoted and escaped) from raw bytes `s` of
+ * length `len` using `escbuf` as scratch space for escape sequences.
+ * Returns 1 on success and 0 on buffer growth failure. */
+static int tg3json__write_string_token(tg3json__buffer *buf, const char *s,
+                                       size_t len, char *escbuf) {
+    int ok;
+    ok = tg3json__stringify_quoted(buf, s, len, escbuf);
+    return ok;
+}
+
+/* Write the opening bracket byte (`[` or `{`) of a container. Returns 1
+ * on success and 0 on buffer growth failure. */
+static int tg3json__write_open_bracket(tg3json__buffer *buf, char open_ch) {
+    int ok;
+    ok = tg3json__buf_putc(buf, open_ch);
+    return ok;
+}
+
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
                                        int indent, int depth) {
     size_t i;
@@ -2603,25 +2621,21 @@ static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value
             }
             return tg3json__write_real_token(buf, numbuf);
         case TG3JSON_STRING:
-            return tg3json__stringify_quoted(buf, value->u.string.ptr,
-                                            value->u.string.len, numbuf);
+            return tg3json__write_string_token(buf, value->u.string.ptr,
+                                               value->u.string.len, numbuf);
         case TG3JSON_ARRAY:
-            if (!tg3json__buf_putc(buf, '[')) return 0;
+            if (!tg3json__write_open_bracket(buf, '[')) return 0;
             for (i = 0; i < value->u.array.count; ++i) {
                 if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
                 if (!tg3json__stringify_value_ex(buf, &value->u.array.items[i], indent, depth + 1)) return 0;
             }
             return tg3json__close_container(buf, ']', indent, value->u.array.count, depth);
         case TG3JSON_OBJECT:
-            if (!tg3json__buf_putc(buf, '{')) return 0;
+            if (!tg3json__write_open_bracket(buf, '{')) return 0;
             for (i = 0; i < value->u.object.count; ++i) {
-                tg3json_value key_value;
                 if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
-                tg3json__init_value(&key_value);
-                key_value.type = TG3JSON_STRING;
-                key_value.u.string.ptr = value->u.object.items[i].key;
-                key_value.u.string.len = value->u.object.items[i].key_len;
-                if (!tg3json__stringify_value_ex(buf, &key_value, indent, depth + 1)) return 0;
+                if (!tg3json__write_string_token(buf, value->u.object.items[i].key,
+                                                 value->u.object.items[i].key_len, numbuf)) return 0;
                 if (!tg3json__write_colon_sep(buf, indent)) return 0;
                 if (!tg3json__stringify_value_ex(buf, value->u.object.items[i].value, indent, depth + 1)) return 0;
             }
