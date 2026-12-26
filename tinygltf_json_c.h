@@ -263,19 +263,28 @@ static size_t tg3json__itoa(int64_t value, char *buf) {
 
 #if !TG3JSON_USE_STDLIB_FPCONV
 static size_t tg3json__utoa(uint64_t value, char *buf) {
-    char tmp[32];
-    size_t n = 0;
-    size_t i = 0;
-    if (value == 0) {
+    uint64_t val = value;
+    size_t i, lo, hi;
+    if (val == 0) {
         buf[0] = '0';
         buf[1] = '\0';
         return 1;
     }
-    while (value > 0) {
-        tmp[n++] = (char)('0' + (value % 10u));
-        value /= 10u;
+    lo = 0;
+    i = lo;
+    while (val > 0) {
+        buf[i] = (char)('0' + (val % 10));
+        i = i + 1;
+        val = val / 10;
     }
-    while (n > 0) buf[i++] = tmp[--n];
+    hi = i - 1;
+    while (lo < hi) {
+        char t = buf[lo];
+        buf[lo] = buf[hi];
+        buf[hi] = t;
+        lo = lo + 1;
+        hi = hi - 1;
+    }
     buf[i] = '\0';
     return i;
 }

@@ -94,12 +94,12 @@ private theorem evalCast_u64_i32_pos (v : Nat) (hv : v < 2147483648) :
     evalCast IntTy.u64 (.int IntTy.i32 v) = .ok (.int IntTy.u64 v) :=
   evalCast_u64_i32_small v hv
 
-private theorem evalAddU64 (a b : Nat) (h : a + b < 18446744073709551616) :
+theorem evalAddU64 (a b : Nat) (h : a + b < 18446744073709551616) :
     evalBin .add (some IntTy.u64) (.int IntTy.u64 a) (.int IntTy.u64 b) =
       .ok (.int IntTy.u64 (a + b)) := by
   rw [evalBin_add_u64_t3 a b (by omega) (by omega), Nat.mod_eq_of_lt h]
 
-private theorem evalSubU64 (a b : Nat) (ha : a < 18446744073709551616) (hb : b ≤ a) :
+theorem evalSubU64 (a b : Nat) (ha : a < 18446744073709551616) (hb : b ≤ a) :
     evalBin .sub (some IntTy.u64) (.int IntTy.u64 a) (.int IntTy.u64 b) =
       .ok (.int IntTy.u64 (a - b)) := by
   rw [evalBin_sub_u64 a b ha (by omega)]
@@ -158,7 +158,7 @@ private theorem evalCast_i8_u64_small (d : Nat) (hd : d < 128) :
 
 /-- Least-significant-first ASCII digits of `v` produced by the division loop
     (`[]` for `v = 0`). -/
-private def lsdDigits (v : Nat) : Block :=
+def lsdDigits (v : Nat) : Block :=
   if v = 0 then [] else (48 + v % 10).toUInt8 :: lsdDigits (v / 10)
 termination_by v
 decreasing_by omega
@@ -172,12 +172,12 @@ decreasing_by omega
 
 private theorem lsdDigits_zero : lsdDigits 0 = [] := by rw [lsdDigits]; simp
 
-private theorem lsdDigits_cons (v : Nat) (hv : v ≠ 0) :
+theorem lsdDigits_cons (v : Nat) (hv : v ≠ 0) :
     lsdDigits v = (48 + v % 10).toUInt8 :: lsdDigits (v / 10) := by
   rw [lsdDigits]
   simp [hv]
 
-private theorem lsdDigits_len_lt_10pow (k v : Nat) (hv : v < 10 ^ k) :
+theorem lsdDigits_len_lt_10pow (k v : Nat) (hv : v < 10 ^ k) :
     (lsdDigits v).length ≤ k := by
   induction k generalizing v with
   | zero =>
@@ -194,13 +194,13 @@ private theorem lsdDigits_len_lt_10pow (k v : Nat) (hv : v < 10 ^ k) :
       have := ih (v / 10) hv'
       omega
 
-private theorem lsdDigits_length_le_20 (v : Nat) (hv : v ≤ 9223372036854775808) :
+theorem lsdDigits_length_le_20 (v : Nat) (hv : v ≤ 9223372036854775808) :
     (lsdDigits v).length ≤ 20 := by
   apply lsdDigits_len_lt_10pow 20 v
   have h10 : (10 : Nat) ^ 20 = 100000000000000000000 := by decide
   omega
 
-private theorem decDigits_zero : decDigits 0 = [(48 : UInt8)] := by rw [decDigits]; simp
+theorem decDigits_zero : decDigits 0 = [(48 : UInt8)] := by rw [decDigits]; simp
 
 private theorem decDigits_small (v : Nat) (hv : v < 10) :
     decDigits v = [(48 + v).toUInt8] := by rw [decDigits]; simp [hv]
@@ -210,7 +210,7 @@ private theorem decDigits_append (v : Nat) (hv : 10 ≤ v) :
   rw [decDigits]
   simp [show ¬ v < 10 by omega]
 
-private theorem lsdDigits_reverse_eq (v : Nat) (hv : v > 0) :
+theorem lsdDigits_reverse_eq (v : Nat) (hv : v > 0) :
     (lsdDigits v).reverse = decDigits v := by
   induction v using Nat.strongRecOn with
   | _ v ih =>
@@ -228,14 +228,14 @@ private theorem splice_self (blk : Block) (p : Nat) (hp : p ≤ blk.length) :
     splice blk p [] = blk := by
   simp [splice, List.take_append_drop]
 
-private theorem evByteIdx {lc : Locals} {m : Mem} {ro : Bool} {ob oo idx : Nat} {blk : Block}
+theorem evByteIdx {lc : Locals} {m : Mem} {ro : Bool} {ob oo idx : Nat} {blk : Block}
     (h1 : lc 1 = some (.ptr ob oo)) (hm : m ob = some blk) (hidx : oo + idx < blk.length)
     (idxE : Expr) (hi : EvE Gen.prog ⟨lc, m, ro⟩ idxE (.int IntTy.u64 idx)) :
     EvE Gen.prog ⟨lc, m, ro⟩ (.index (.var 1) idxE 1) (.ptr ob (oo + idx)) := by
   refine EvE.index (evVarAt h1) hi ?_
   simp [IntTy.u64, ptrAddN, hm, show oo + idx ≤ blk.length by omega]
 
-private theorem itoaStoreByte {lc : Locals} {m : Mem} {ob oo idx v : Nat} {blk : Block}
+theorem itoaStoreByte {lc : Locals} {m : Mem} {ob oo idx v : Nat} {blk : Block}
     (h1 : lc 1 = some (.ptr ob oo)) (hm : m ob = some blk) (hidx : oo + idx < blk.length)
     (hv : v < 256) (idxE valE : Expr)
     (hi : EvE Gen.prog ⟨lc, m, false⟩ idxE (.int IntTy.u64 idx))
@@ -248,11 +248,11 @@ private theorem evCast10_u64 {s : State} :
     EvE Gen.prog s (.cast IntTy.u64 (.const (.int IntTy.i32 10))) (.int IntTy.u64 10) :=
   EvE.cast (EvE.const _) (evalCast_u64_i32_pos 10 (by decide))
 
-private theorem evCast1_u64 {s : State} :
+theorem evCast1_u64 {s : State} :
     EvE Gen.prog s (.cast IntTy.u64 (.const (.int IntTy.i32 1))) (.int IntTy.u64 1) :=
   EvE.cast (EvE.const _) (evalCast_u64_i32_pos 1 (by decide))
 
-private theorem evCast0_u64 {s : State} :
+theorem evCast0_u64 {s : State} :
     EvE Gen.prog s (.cast IntTy.u64 (.const (.int IntTy.i32 0))) (.int IntTy.u64 0) :=
   EvE.cast (EvE.const _) (evalCast_u64_i32_pos 0 (by decide))
 
@@ -277,7 +277,7 @@ private theorem evItoaDigit {lc : Locals} {m : Mem} {v : Nat}
     EvE.bin evCast48_u64 hmod (evalAddU64 48 (v % 10) (by omega))
   exact EvE.cast hadd (evalCast_i8_u64_small (48 + v % 10) (by omega))
 
-private theorem loop0_lemma (v : Nat) :
+theorem itoa_loop0_lemma (v : Nat) :
     ∀ (hv : v < 18446744073709551616) (ob oo pos : Nat) (blk : Block) (lc : Locals) (m : Mem),
       oo + pos + (lsdDigits v).length + 1 ≤ blk.length →
       pos + (lsdDigits v).length + 2 ≤ 18446744073709551616 →
@@ -367,7 +367,7 @@ private theorem loop0_lemma (v : Nat) :
         rw [hframe k hk2 hk3]
         simp [lcB, lcA, Locals.upd, hk2, hk3]
 
-private theorem loop1_lemma (n : Nat) :
+theorem itoa_loop1_lemma (n : Nat) :
     ∀ (lo0 ob oo : Nat) (orig R left cMid rMid right : Block) (lo hi : Nat) (lc : Locals) (m : Mem),
       cMid.length ≤ n →
       R = left ++ rMid ++ right →
@@ -956,7 +956,7 @@ private theorem itoa_tail_correct {u mag lo ob oo : Nat} {pre : Block} {blk : Bl
       omega
     have hposB0 : lo + (lsdDigits mag).length + 2 ≤ 18446744073709551616 := by omega
     obtain ⟨lcA, mA, hl0, hmA_eq, hl2A, hl3A, hframe0⟩ :=
-      loop0_lemma mag (by omega) ob oo lo (splice blk oo pre) lcS m1 hroom0 hposB0 hl1S hl2S hl3S hm1
+      itoa_loop0_lemma mag (by omega) ob oo lo (splice blk oo pre) lcS m1 hroom0 hposB0 hl1S hl2S hl3S hm1
     have h4A : lcA 4 = some (.int IntTy.u64 lo) := by
       rw [hframe0 4 (by omega) (by omega)]
       simp [lcS, h4]
@@ -991,7 +991,7 @@ private theorem itoa_tail_correct {u mag lo ob oo : Nat} {pre : Block} {blk : Bl
       omega
     have hpos64_1 : ((lo + (lsdDigits mag).length) - 1) + 1 < 18446744073709551616 := by omega
     obtain ⟨lcC, mB, hl1loop, hmB_eq, hframe1⟩ :=
-      loop1_lemma (lsdDigits mag).length lo ob oo (splice blk oo pre) (lsdDigits mag).reverse
+      itoa_loop1_lemma (lsdDigits mag).length lo ob oo (splice blk oo pre) (lsdDigits mag).reverse
         [] (lsdDigits mag) (lsdDigits mag).reverse [] lo ((lo + (lsdDigits mag).length) - 1)
         lcB mA hcn1 hR1 rfl hlo1 hhi1 hroom1 hpos64_1 h1B h4B h5B hmA_ob
     have h1C : lcC 1 = some (.ptr ob oo) := by
