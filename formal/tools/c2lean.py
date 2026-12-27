@@ -350,6 +350,10 @@ FUNCTIONS = [
     "tg3__json_set_take",
     "tg3__json_push_take",
     "tg3__json_tree_has_nonfinite",
+    "tg3json__stringify_value_ex",
+    "tg3json_stringify",
+    "tg3json_stringify_pretty",
+    "tg3json__stringify_result",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown
@@ -485,6 +489,12 @@ def is_struct(t):
     return t in RECORDS
 
 
+def is_array(t):
+    """True for C array types `T[N]` (not decayed pointers)."""
+    t = strip_quals(t)
+    return t.endswith("]") and "[" in t
+
+
 def scalar_ty(t, node=None):
     t = strip_quals(t)
     if t == "double":
@@ -528,8 +538,9 @@ class FnTranslator:
         if k == "DeclRefExpr":
             ref = n["referencedDecl"]
             if ref["kind"] in ("VarDecl", "ParmVarDecl"):
-                if is_struct(ctype(n)):
-                    # lowered to a pointer to the caller's object
+                if is_struct(ctype(n)) or (ref["kind"] == "VarDecl" and is_array(ctype(n))):
+                    # lowered to a pointer to the object block (bound by a
+                    # caller parameter or by a local `.stack` allocation)
                     return ("mem", f"(.var {self.ref_var(ref, n)})", ctype(n))
                 return ("var", self.ref_var(ref, n))
             die(f"unsupported lvalue ref kind {ref['kind']}", n)
@@ -821,11 +832,19 @@ class FnTranslator:
         `cbs->on_...(...)`: the callbacks with a contract in MiniC
         (`extStep`).  The function pointer is passed as the first argument,
         so that a null one is UB.  `user_data`, and the index of a stream
-        element, are only passed through, so they are left out.  Returns
+        element, are only passed through, so they are left out.
+        `tg3json__dtoa_c(value, buf)` (host `snprintf`/float conversion, not
+        translated) is modelled by the `.dtoa` oracle external call taking
+        `[value, buf]` and returning the end pointer.  Returns
         (kind, args) or None."""
         callee = n["inner"][0]
         while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
             callee = callee["inner"][0]
+        if callee["kind"] == "DeclRefExpr" and callee.get("referencedDecl", {}).get("name") == "tg3json__dtoa_c":
+            params = n["inner"][1:]
+            if len(params) != 2:
+                die("dtoa_c arity", n)
+            return ".dtoa", [self.rvalue(x) for x in params]
         if callee["kind"] != "MemberExpr":
             return None
         name = callee.get("name")
@@ -905,6 +924,13 @@ class FnTranslator:
                 vid = self.var_id(d)
                 if "inner" in d:
                     out.append(f"(.set {vid} {self.rvalue(d['inner'][0])})")
+                elif is_struct(ctype(d)) or is_array(ctype(d)):
+                    # Local struct/array storage: a fresh scratch block outside
+                    # the heap allocator's id space (`ExtCall.stack`). Function
+                    # locals live for the dynamic extent of the call; proofs
+                    # only pass pointers to them down, never heap-escaping.
+                    sz = self.ctx.layout.sizeof(ctype(d), d)
+                    out.append(f"(.ext (.stack {sz}) (some {vid}) [])")
             return self.seq(out)
         if k == "ReturnStmt":
             if "inner" in n:

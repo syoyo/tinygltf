@@ -33,7 +33,7 @@ def realTokSuffix (src : Block) (so n : Nat) : Block :=
   else
     (src.drop so).take n
 
-private theorem byteAtNat_eq (src : Block) (i : Nat) (hi : i < src.length) :
+theorem byteAtNat_eq (src : Block) (i : Nat) (hi : i < src.length) :
     byteAtNat src i = (src[i]'hi).toNat := by
   simp [byteAtNat, hi]
 
@@ -66,7 +66,7 @@ private theorem strlenFrom_at (src : Block) (so n : Nat) (hroom : so + n < src.l
     rw [show so + (n + 1) = so + 1 + n from by omega]
     exact hstep
 
-private theorem strlenAt_of_bytes {m : Mem} {sb so n : Nat} {src : Block}
+theorem strlenAt_of_bytes {m : Mem} {sb so n : Nat} {src : Block}
     (hms : m sb = some src) (hroom : so + n < src.length)
     (hnul : src[so + n] = 0) (hno : ∀ (k : Nat) (hk : k < n), src[so + k]'(by omega) ≠ 0) :
     strlenAt m (.ptr sb so) = .ok (.int IntTy.u64 n) := by

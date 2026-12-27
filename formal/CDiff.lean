@@ -885,6 +885,68 @@ def bufferRun (budget : Nat) (xs ys : Block) (byte : UInt8) : String := Id.run d
   if data.length != cap || n >= cap then return "BOUNDS"
   return pre ++ hexOf (data.take (n+1))
 
+/-- Oracle block for `.dtoa` built from the REAL bit patterns in `xs` and the
+    number lexemes `ls` of the reference output. Records are
+    `bits (8 LE bytes) ++ len (1 byte) ++ token`. -/
+def serOracle (xs : Array (Option Json.Binary64)) (ls : Array (List UInt8)) : Block :=
+  (List.range xs.size).foldl (fun acc i =>
+    match xs[i]?, ls[i]? with
+    | some (some x), some l =>
+      if l.length < 64 then acc ++ encodeLE 8 x.toBits ++ [l.length.toUInt8] ++ l else acc
+    | _, _ => acc) []
+
+def serRun (budget : Nat) (mode : Nat) (indRaw : Nat) (bs oblk : Block) : String := Id.run do
+  let m0 : Mem := fun b =>
+    if b = 0 then some bs
+    else if b = 2 then some (List.replicate 24 0)
+    else if b = 3 then some (List.replicate 8 0)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 100000000)
+    else if b = 4096 then some Gen.literals else none
+  let r1 := callFunc Gen.prog 5000000 Gen.fid_tg3json__parse_impl
+      [.ptr 0 0, .int IntTy.u64 bs.length, .int IntTy.u64 100000,
+       .int IntTy.u64 0, .int IntTy.u64 0, .int IntTy.u64 0,
+       .int IntTy.i32 0, .ptr 2 0, .ptr 3 0] m0
+  let some (v, m1) := (match r1 with
+    | .ok (some vv, mm) => some (vv, mm)
+    | _ => none) | return "P"
+  if v != .int IntTy.i32 1 then return "P"
+  let some (next, _) := readAllocMeta m1 | return "META"
+  let next0 := next
+  let outB := 3000000000
+  let m1' := ((m1.upd allocMetaBlockId (encodeLE 8 next0 ++ encodeLE 8 budget)).upd dtoaBlockId oblk).upd 4
+    (List.replicate 8 0) |>.upd outB (List.replicate 8 0)
+  let (fid, args) := if mode = 0 then (Gen.fid_tg3json_stringify, [Val.ptr 2 0, .ptr outB 0])
+    else (Gen.fid_tg3json_stringify_pretty, [Val.ptr 2 0, .int IntTy.i32 indRaw, .ptr outB 0])
+  match callFunc Gen.prog 200000000 fid args m1' with
+  | .ok (some rv, m2) =>
+    let some mb := m2 allocMetaBlockId | return "META"
+    let next1 := decodeLE (mb.take 8)
+    let liveIds := (List.range (next1 - next0)).map (fun i => next0 + i) |>.filter (fun id => (m2 id).isSome)
+    let some olb := m2 outB | return "OLB"
+    let olen := decodeLE olb
+    if let .ptr d 0 := rv then
+      let some data := m2 d | return "DEAD"
+      let tok := if olen = 0 then "." else hexOf (data.take olen)
+      let nul := if data[olen]? = some (0 : UInt8) then "" else " NULBAD"
+      let leak := if liveIds = [d] then "" else " LEAK"
+      s!"1 {olen} {tok}" ++ nul ++ leak
+    else
+      let lenbad := if olen = 0 then "" else " LENBAD"
+      let leak := if liveIds = [] then "" else " LEAK"
+      ("0 0 -" ++ lenbad) ++ leak
+  | .ub => "UB"
+  | .timeout => "TIMEOUT"
+  | _ => "ERR"
+
+def serSpec (budget : Nat) (mode : Nat) (indRaw : Nat) (oblk : Block) (v : Json.Value)
+    (minic : String) : String :=
+  if budget ≥ 1000000 then
+    let wInd := if mode = 0 then 0 else if IntTy.i32.toInt indRaw ≤ 0 then 0 else (IntTy.i32.toInt indRaw).toNat
+    let txt := Write.dump (fun x => (dtoaFind oblk x.toBits).getD []) wInd 0 v
+    s!"1 {txt.length} {if txt.isEmpty then "." else hexOf txt}"
+  else
+    (if minic.contains "LEAK" || minic.contains "BAD" then "FLAGBAD" else minic)
+
 def runLine (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
   | ["frame", hex] =>
@@ -1250,6 +1312,22 @@ def runLine (line : String) : String :=
     let ys := parseHex b
     let byte := c.toNat!.toUInt8
     s!"{bufferRun rem xs ys byte} | {bufferSpec rem xs ys byte}"
+  | ["ser", budget, mode, indent, hex, refHex] =>
+    let bs := if hex = "." then [] else parseHex hex
+    let budgetN := budget.toNat!
+    let modeN := mode.toNat!
+    let indRaw := IntTy.i32.wrap (indent.toInt?.getD 0)
+    let outBytes := if refHex = "." then [] else parseHex refHex
+    match Json.parseDocument false bs with
+    | none => "P | P"
+    | some v =>
+      let xs := numbersOf v #[]
+      let ls := lexemes outBytes #[]
+      -- (reference text tokens)
+      let oblk := serOracle xs ls
+      let minic := serRun budgetN modeN indRaw bs oblk
+      let spec := serSpec budgetN modeN indRaw oblk v minic
+      s!"{minic} | {spec}"
   | ["jstr", hex] =>
     -- tg3json__parse_string_raw on a fresh parser over the bytes (no limits).
     -- Parser block 1 (LP64): cur@0 end@8 error@16 ... sbuf@72 slen@80

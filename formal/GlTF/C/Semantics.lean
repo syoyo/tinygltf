@@ -240,6 +240,18 @@ inductive ExtCall where
   | readFile
   | freeFile
   | stream (size : Nat)
+  /-- Fresh local struct/array scratch block of `size` zero bytes. Blocks are
+      taken from the first unused id at or above `stackBlockBase` (outside
+      the `< 2^32` heap allocator id space and below every 4 GiB-aligned
+      heap block boundary issue: block ids are unbounded Nats, pointers keep
+      offsets `< 2^32`). Allocator metadata and heap budget are untouched. -/
+  | stack (size : Nat)
+  /-- `tg3json__dtoa_c(value, buf)`: copy the token bytes for binary64 bits
+      `value` from the oracle block `dtoaBlockId` into `buf` and return the
+      end pointer `buf + n`. `extStep` only checks mechanics (bounds,
+      record lookup); caller theorems assume oracle tokens satisfy
+      `FmtOk`. -/
+  | dtoa
   deriving DecidableEq, Repr, Inhabited
 
 inductive Stmt where
@@ -724,6 +736,37 @@ def extAnswer (m : Mem) (full : Bool) (path s : List UInt8) : Res (Nat × List U
       | .ok (some id, m') => .ok (tag.toNat, encodeLE 8 (ptrPack (.ptr id 0)), encodeLE 8 data.length, m'.upd id data, some id)
       | _ => .ok (0, encodeLE 8 0, encodeLE 8 0, m, none)
 
+/-- First unused block id in `[start, start + fuel)`, if any. -/
+def findFreeBlock (m : Mem) (start : Nat) (fuel : Nat) : Option Nat :=
+  match fuel with
+  | 0 => none
+  | fuel + 1 => if (m start).isSome then findFreeBlock m (start + 1) fuel else some start
+
+/-- Block id base for stack-local scratch blocks. These are heap-sized
+    block ids (`< 2^32`, so `ptrPack` never truncates them), in a high range
+    that sequential `allocStep` ids do not reach in verified runs. -/
+def stackBlockBase : Nat := 4000000000
+
+/-- Reserved block id of the `dtoa` token oracle (distinct from literals
+    4096, error stack 4097, format buffer 4098, callbacks 4099). -/
+def dtoaBlockId : Nat := 4100
+
+/-- Find the token bytes for `bits` in an oracle block made of records
+    `encodeLE 8 bits ++ [len] ++ token` (`len < 64`, `9 + len ≤ length`). -/
+def dtoaFind (blk : Block) (bits : Nat) : Option Block :=
+  if h : blk.length < 9 then none
+  else
+    let b0 := decodeLE (blk.take 8)
+    let n := (blk[8]'(by omega)).toNat
+    if h : n < 64 ∧ 9 + n ≤ blk.length then
+      if b0 = bits then some ((blk.drop 9).take n)
+      else dtoaFind (blk.drop (9 + n)) bits
+    else none
+termination_by blk.length
+decreasing_by
+  simp only [List.length_drop]
+  omega
+
 /-- The contract of the callbacks. The function pointer comes first in the
     arguments and must not be null; `user_data` is left out.
 
@@ -736,11 +779,30 @@ def extAnswer (m : Mem) (full : Bool) (path s : List UInt8) : Res (Nat × List U
     `on_...(item)`: all bytes of the element are readable. The result is any
     32-bit number. -/
 def extStep (k : ExtCall) (m : Mem) (vs : List Val) : Res (Val × Mem) :=
-  match m extBlockId with
-  | none => .ub
-  | some blk =>
-    let h := extHead blk
-    match k, vs with
+  match k, vs with
+  | .stack size, [] =>
+      if size < 4294967296 then
+        match findFreeBlock m stackBlockBase 65536 with
+        | none => .ub
+        | some b => .ok (.ptr b 0, m.upd b (List.replicate size 0))
+      else .ub
+  | .dtoa, [.f64 bits, .ptr nb no] =>
+      if bits < 18446744073709551616 then
+        match m dtoaBlockId with
+        | none => .ub
+        | some oblk =>
+          match dtoaFind oblk bits with
+          | none => .ub
+          | some t => do
+            let m' ← writeBytes m nb no t
+            pure (.ptr nb (no + t.length), m')
+      else .ub
+  | _, _ =>
+    match m extBlockId with
+    | none => .ub
+    | some blk =>
+      let h := extHead blk
+      match k, vs with
     | .readFile, [.ptr _ _, .ptr pb po, .ptr nb no, .ptr b o, .int _ len] => do
       let path ← readBytes m b o (len + 1)
       guard (path[len]? == some 0)

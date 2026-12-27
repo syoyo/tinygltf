@@ -2626,81 +2626,119 @@ static int tg3json__write_key_colon(tg3json__buffer *buf, const char *key,
 }
 
 static int tg3json__stringify_value_ex(tg3json__buffer *buf, const tg3json_value *value,
-                                       int indent, int depth) {
+                                       int indent, int depth, char *numbuf) {
     size_t i;
-    char numbuf[64];
+    int ok;
+    char *dend;
     switch (value->type) {
         case TG3JSON_NULL:
-            return tg3json__write_lit_token(buf, TG3JSON_NULL, 0);
+            ok = tg3json__write_lit_token(buf, TG3JSON_NULL, 0);
+            return ok;
         case TG3JSON_BOOL:
-            return tg3json__write_lit_token(buf, TG3JSON_BOOL, value->u.boolean);
+            ok = tg3json__write_lit_token(buf, TG3JSON_BOOL, value->u.boolean);
+            return ok;
         case TG3JSON_INT:
-            return tg3json__write_int_token(buf, value->u.integer, numbuf);
+            ok = tg3json__write_int_token(buf, value->u.integer, numbuf);
+            return ok;
         case TG3JSON_REAL:
-            return tg3json__write_real_token_at(buf, numbuf,
-                (size_t)(tg3json__dtoa_c(value->u.real, numbuf) - numbuf));
+            dend = tg3json__dtoa_c(value->u.real, numbuf);
+            ok = tg3json__write_real_token_at(buf, numbuf,
+                (size_t)(dend - numbuf));
+            return ok;
         case TG3JSON_STRING:
-            return tg3json__write_string_token(buf, value->u.string.ptr,
-                                               value->u.string.len, numbuf);
+            ok = tg3json__write_string_token(buf, value->u.string.ptr,
+                                             value->u.string.len, numbuf);
+            return ok;
         case TG3JSON_ARRAY:
-            if (!tg3json__write_open_bracket(buf, '[')) return 0;
+            ok = tg3json__write_open_bracket(buf, '[');
+            if (!ok) return 0;
             for (i = 0; i < value->u.array.count; ++i) {
-                if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
-                if (!tg3json__stringify_value_ex(buf, &value->u.array.items[i], indent, depth + 1)) return 0;
+                ok = tg3json__write_sep_indent(buf, i, indent, depth);
+                if (!ok) return 0;
+                ok = tg3json__stringify_value_ex(buf, &value->u.array.items[i],
+                                                 indent, depth + 1, numbuf);
+                if (!ok) return 0;
             }
-            return tg3json__close_container(buf, ']', indent, value->u.array.count, depth);
+            ok = tg3json__close_container(buf, ']', indent, value->u.array.count, depth);
+            return ok;
         case TG3JSON_OBJECT:
-            if (!tg3json__write_open_bracket(buf, '{')) return 0;
+            ok = tg3json__write_open_bracket(buf, '{');
+            if (!ok) return 0;
             for (i = 0; i < value->u.object.count; ++i) {
-                if (!tg3json__write_sep_indent(buf, i, indent, depth)) return 0;
-                if (!tg3json__write_key_colon(buf, value->u.object.items[i].key,
+                ok = tg3json__write_sep_indent(buf, i, indent, depth);
+                if (!ok) return 0;
+                ok = tg3json__write_key_colon(buf, value->u.object.items[i].key,
                                               value->u.object.items[i].key_len,
-                                              numbuf, indent)) return 0;
-                if (!tg3json__stringify_value_ex(buf, value->u.object.items[i].value, indent, depth + 1)) return 0;
+                                              numbuf, indent);
+                if (!ok) return 0;
+                ok = tg3json__stringify_value_ex(buf, value->u.object.items[i].value,
+                                                 indent, depth + 1, numbuf);
+                if (!ok) return 0;
             }
-            return tg3json__close_container(buf, '}', indent, value->u.object.count, depth);
+            ok = tg3json__close_container(buf, '}', indent, value->u.object.count, depth);
+            return ok;
     }
     return 0; /* unreachable: all enum cases handled above. */
 }
 
-char *tg3json_stringify(const tg3json_value *value, size_t *out_len) {
-    tg3json__buffer buf;
-    TINYGLTF_JSON_MEMSET(&buf, 0, sizeof(buf));
-    if (!value || !tg3json__stringify_value_ex(&buf, value, -1, 0)) {
-        TINYGLTF_JSON_FREE(buf.data);
+/* Shared tail of tg3json_stringify / tg3json_stringify_pretty once the root
+ * value has been written (or failed) into *buf. `numbuf` ownership stays with
+ * the caller's stack frame. Byte-identical to inlining this tail. */
+static char *tg3json__stringify_result(int ok, size_t *out_len,
+                                       tg3json__buffer *buf) {
+    char *ndata;
+    if (!ok) {
+        tg3json__mem_free_any(buf->data);
         if (out_len) *out_len = 0;
         return NULL;
     }
-    if (!buf.data) {
-        buf.data = (char *)TINYGLTF_JSON_MALLOC(1);
-        if (!buf.data) {
+    if (!buf->data) {
+        ndata = (char *)tg3json__mem_alloc(1);
+        if (!ndata) {
             if (out_len) *out_len = 0;
             return NULL;
         }
-        buf.data[0] = '\0';
+        ndata[0] = '\0';
+        buf->data = ndata;
     }
-    if (out_len) *out_len = buf.len;
-    return buf.data;
+    if (out_len) *out_len = buf->len;
+    return buf->data;
+}
+
+char *tg3json_stringify(const tg3json_value *value, size_t *out_len) {
+    tg3json__buffer buf;
+    char numbuf[64];
+    int ok;
+    char *ret;
+    buf.parser = NULL;
+    buf.data = NULL;
+    buf.len = 0;
+    buf.cap = 0;
+    if (!value) {
+        if (out_len) *out_len = 0;
+        return NULL;
+    }
+    ok = tg3json__stringify_value_ex(&buf, value, 0, 0, numbuf);
+    ret = tg3json__stringify_result(ok, out_len, &buf);
+    return ret;
 }
 
 char *tg3json_stringify_pretty(const tg3json_value *value, int indent, size_t *out_len) {
     tg3json__buffer buf;
-    TINYGLTF_JSON_MEMSET(&buf, 0, sizeof(buf));
-    if (!value || !tg3json__stringify_value_ex(&buf, value, indent, 0)) {
-        TINYGLTF_JSON_FREE(buf.data);
+    char numbuf[64];
+    int ok;
+    char *ret;
+    buf.parser = NULL;
+    buf.data = NULL;
+    buf.len = 0;
+    buf.cap = 0;
+    if (!value) {
         if (out_len) *out_len = 0;
         return NULL;
     }
-    if (!buf.data) {
-        buf.data = (char *)TINYGLTF_JSON_MALLOC(1);
-        if (!buf.data) {
-            if (out_len) *out_len = 0;
-            return NULL;
-        }
-        buf.data[0] = '\0';
-    }
-    if (out_len) *out_len = buf.len;
-    return buf.data;
+    ok = tg3json__stringify_value_ex(&buf, value, indent > 0 ? indent : 0, 0, numbuf);
+    ret = tg3json__stringify_result(ok, out_len, &buf);
+    return ret;
 }
 
 #endif /* TINYGLTF_JSON_C_IMPLEMENTATION */

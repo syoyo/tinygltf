@@ -903,6 +903,59 @@ def writer_buffer_cases(rng, n):
         yield f"wbuf {rng.randrange(513)} {a} {rng.randrange(256)} {b}"
 
 
+SER_FLOATS = [0.0, -0.0, 1.0, -1.5, 0.1, 1e20, 1e-7, 5e-324,
+              1.7976931348623157e308, -2.2250738585072014e-308]
+
+
+def ser_val(rng, depth):
+    if depth <= 0:
+        k = rng.randrange(8)
+        if k == 0:
+            return "null"
+        if k == 1:
+            return "true" if rng.randrange(2) else "false"
+        if k in (2, 3):
+            return str(rng.choice([0, 1, -1, 2147483647, -2147483648, 9223372036854775807,
+                                   -9223372036854775808, rng.randrange(-10**12, 10**12)]))
+        return repr(rng.choice(SER_FLOATS + [rng.uniform(-1e25, 1e25), rng.random()]))
+    kind = rng.randrange(7)
+    if kind < 4:
+        return ser_val(rng, 0)
+    if kind == 4:
+        n = rng.randrange(0, 6)
+        return "[" + ",".join(ser_val(rng, depth - 1) for _ in range(n)) + "]"
+    keys = ["", "a", "key", 'q"b', "bs\\\\", "tab\\t", "nl\\n", "u\\u0001", "sp ace"]
+    n = rng.randrange(0, 5)
+    membs = []
+    used = set()
+    for i in range(n):
+        k = rng.choice(keys) + ("" if rng.randrange(4) == 0 else str(i))
+        if k in used:
+            continue
+        used.add(k)
+        membs.append(json.dumps(k) + ":" + ser_val(rng, depth - 1))
+    return "{" + ",".join(membs) + "}"
+
+
+def ser_cases(rng, n):
+    budgets = [0, 1, 7, 8, 15, 16, 23, 24, 31, 32, 63, 64, 65, 127, 512, 100000000]
+    fixed = ["null", "0", '""', "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
+             '1.5', '0.1', '"".length'[:0] or '"a\\u0000b"']
+    for js in fixed:
+        hx = js.encode().hex()
+        for ind in (-1, 0, 1, 4):
+            for budget in (0, 23, 64, 100000000):
+                mode = 0 if ind == -1 else 1
+                yield f"ser {budget} {mode} {ind} {hx}"
+    for _ in range(n):
+        js = ser_val(rng, rng.randrange(1, 5))
+        hx = js.encode().hex() or "."
+        mode = rng.randrange(2)
+        ind = rng.choice([-1, 0, 1, 2, 4, 8])
+        budget = rng.choice(budgets)
+        yield f"ser {budget} {mode} {ind} {hx}"
+
+
 def main():
     n = 300
     seed = 1
@@ -917,6 +970,7 @@ def main():
         lines = (cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
                  + cb_cases(rng, n) + writer_cases(rng, n))
     lines.extend(writer_buffer_cases(rng, n))
+    lines.extend(ser_cases(rng, n))
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "cdiff_c")
         subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
@@ -924,10 +978,21 @@ def main():
                                "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
         c_out = run_sharded([exe], lines)
     subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
-    lean_in = [f"{l} {c.split()[0] if len(c) > 1 else '.'}" if l.startswith("wr ") else l for l, c in zip(lines, c_out)]
+    lean_in = []
+    for l, c in zip(lines, c_out):
+        if l.startswith("wr "):
+            lean_in.append(f"{l} {c.split()[0] if len(c) > 1 else '.'}")
+        elif l.startswith("ser "):
+            cp = c.split(" ", 1)
+            refhx = cp[0]
+            c = cp[1].strip()
+            lean_in.append(f"{l} {refhx}")
+        else:
+            lean_in.append(l)
     lean_out = run_sharded([os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")], lean_in)
     bad = 0
-    for line, c, l in zip(lines, c_out, lean_out):
+    for line, c_raw, l in zip(lines, c_out, lean_out):
+        c = c_raw.split(" ", 1)[1].strip() if line.startswith("ser ") else c_raw
         minic, spec = [x.strip() for x in l.split("|")]
         if not (c == minic == spec):
             bad += 1

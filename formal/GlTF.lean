@@ -153,3 +153,8 @@ import GlTF.C.Proofs.T7RealTokenAt
 import GlTF.C.Proofs.T7KeyColon
 import GlTF.C.Proofs.T7JsonTake
 import GlTF.C.Proofs.T7NonFinite
+import GlTF.C.Proofs.T7SerBase
+import GlTF.C.Proofs.T7SerLeaf
+import GlTF.C.Proofs.T7SerValue
+import GlTF.C.Proofs.T7SerResult
+import GlTF.C.Proofs.T7SerTop

@@ -32,7 +32,7 @@ def quoteByte (c : Nat) : List UInt8 :=
 def quoteBytes (xs : List UInt8) : List UInt8 :=
   xs.flatMap (fun b => quoteByte b.toNat)
 
-private theorem escBytes_len_le (c : Nat) (hc : c < 256) : (escBytes c).length ≤ 6 := by
+theorem escBytes_len_le (c : Nat) (hc : c < 256) : (escBytes c).length ≤ 6 := by
   unfold escBytes
   split
   · simp
@@ -50,7 +50,7 @@ private theorem escBytes_len_le (c : Nat) (hc : c < 256) : (escBytes c).length �
   · simp
   · simp
 
-private theorem escBytes_len_lt64 (c : Nat) (hc : c < 256) :
+theorem escBytes_len_lt64 (c : Nat) (hc : c < 256) :
     (escBytes c).length < 18446744073709551616 := by
   have := escBytes_len_le c hc
   omega
@@ -62,7 +62,7 @@ private theorem quoteByte_len_le (c : Nat) (hc : c < 256) :
   · simp
   · exact escBytes_len_le c hc
 
-private theorem splice_slice_eq (blk : Block) (o : Nat) (bs : Block)
+theorem splice_slice_eq (blk : Block) (o : Nat) (bs : Block)
     (h : o + bs.length ≤ blk.length) :
     ((splice blk o bs).drop o).take bs.length = bs := by
   apply List.ext_getElem?
@@ -74,7 +74,7 @@ private theorem splice_slice_eq (blk : Block) (o : Nat) (bs : Block)
   · rw [if_neg hj]
     exact (List.getElem?_eq_none_iff.mpr (by omega)).symm
 
-private theorem byteIdxU64 {lc : Locals} {m : Mem} {ob oo k : Nat} {blk : Block}
+theorem byteIdxU64 {lc : Locals} {m : Mem} {ob oo k : Nat} {blk : Block}
     (h0 : lc 1 = some (.ptr ob oo)) (hm : m ob = some blk) (hk : oo + k < blk.length)
     (idxE : Expr) (hidx : EvE Gen.prog ⟨lc, m, false⟩ idxE (.int IntTy.u64 k))
     (hkN : k < 18446744073709551616) :
@@ -83,12 +83,12 @@ private theorem byteIdxU64 {lc : Locals} {m : Mem} {ob oo k : Nat} {blk : Block}
   show ptrAddN m (.ptr ob oo) (k * 1) = .ok (.ptr ob (oo + k))
   simp only [ptrAddN, hm, Nat.mul_one, if_pos (by omega : oo + k ≤ blk.length)]
 
-private theorem evalCast_u8_of_u64byte (cv : Nat) (hcv : cv < 256) :
+theorem evalCast_u8_of_u64byte (cv : Nat) (hcv : cv < 256) :
     evalCast IntTy.u8 (.int IntTy.i8 cv) = .ok (.int IntTy.u8 cv) := by
   simp [evalCast, IntTy.toInt, IntTy.i8, IntTy.u8, IntTy.modulus, IntTy.wrap]
   omega
 
-private theorem evalCast_i8_of_u8byte (cv : Nat) (hcv : cv < 256) :
+theorem evalCast_i8_of_u8byte (cv : Nat) (hcv : cv < 256) :
     evalCast IntTy.i8 (.int IntTy.u8 cv) = .ok (.int IntTy.i8 cv) := by
   simp [evalCast, IntTy.toInt, IntTy.i8, IntTy.u8, IntTy.modulus, IntTy.wrap]
   omega
@@ -118,7 +118,7 @@ private theorem wb_struct_ne_data {m : Mem} {b o len cap d : Nat} {blk : Block}
     subst d
     exact hbd
 
-private theorem ext_block_of_post {m out : Mem} {b o len cap x len' cap' : Nat}
+theorem ext_block_of_post {m out : Mem} {b o len cap x len' cap' : Nat}
     {blk xs src t' : Block} {ptr ptr' r : Val}
     (post : AppendPost m out b o len cap ptr xs r)
     (hW : WriterBuffer m b o blk ptr len cap)
@@ -307,7 +307,7 @@ private theorem take_one_drop (xs : List UInt8) (i : Nat) (h : i < xs.length) :
     simp [List.getElem?_eq_getElem h]
   · simp [hj]
 
-private theorem quoteBytes_take_succ (xs : List UInt8) (i : Nat) (h : i < xs.length) :
+theorem quoteBytes_take_succ (xs : List UInt8) (i : Nat) (h : i < xs.length) :
     quoteBytes (xs.take (i + 1)) = quoteBytes (xs.take i) ++ quoteByte (xs[i]).toNat := by
   unfold quoteBytes
   rw [List.take_add, take_one_drop xs i h, List.flatMap_append]
@@ -318,13 +318,13 @@ private theorem quoteBytes_take_add (xs : List UInt8) (i k : Nat) :
   unfold quoteBytes
   rw [List.take_add, List.flatMap_append]
 
-private theorem quoteBytes_take_len_le (xs : List UInt8) {i len : Nat} (h : i ≤ len) :
+theorem quoteBytes_take_len_le (xs : List UInt8) {i len : Nat} (h : i ≤ len) :
     (quoteBytes (xs.take i)).length ≤ (quoteBytes (xs.take len)).length := by
   have e : len = i + (len - i) := by omega
   rw [e, quoteBytes_take_add]
   simp
 
-private theorem step_cast_add_u64 {lc : Locals} {m : Mem} {i : Nat}
+theorem step_cast_add_u64 {lc : Locals} {m : Mem} {i : Nat}
     (h4 : lc 4 = some (.int IntTy.u64 i)) (hi1 : i + 1 < 18446744073709551616) :
     EvE Gen.prog ⟨lc, m, false⟩
       (.cast IntTy.u64 (.bin .add (some IntTy.u64)

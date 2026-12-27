@@ -798,6 +798,67 @@ int main(void) {
             if (cd_bad || cd_frees != cd_n) printf(" LEAK");
             cd_hook = 0;
             puts("");
+        } else if (strncmp(line, "ser ", 4) == 0) {
+            /* ser BUDGET MODE INDENT HEX: parse JSON HEX, print
+             * REFHEX <budgeted-result> where REFHEX is the hex of the
+             * unlimited-budget serializer output (oracle tokens). */
+            static char hx[1 << 17];
+            static char d[1 << 16];
+            static char refhx[1 << 17];
+            unsigned budget, mode, indent, i;
+            int off = 0, ok;
+            tg3json_value value;
+            const char *errpos = NULL;
+            char *out = NULL, *refout = NULL;
+            size_t olen = 0, rlen = 0, len;
+            if (sscanf(line + 4, "%u %u %u %131071s%n", &budget, &mode, &indent, hx, &off) != 4) {
+                puts("BADLINE");
+                continue;
+            }
+            len = strlen(hx) / 2;
+            for (i = 0; i < len && i < sizeof(d); ++i)
+                d[i] = (char)(hexval(hx[2*i])*16 + hexval(hx[2*i+1]));
+            cd_hook = 0;
+            memset(&value, 0, sizeof(value));
+            ok = tg3json_parse(d, d + len, 100000, &value, &errpos);
+            if (!ok) {
+                tg3json_value_free(&value);
+                puts(". P");
+                continue;
+            }
+            if (mode == 0) refout = tg3json_stringify(&value, &rlen);
+            else refout = tg3json_stringify_pretty(&value, (int)indent, &rlen);
+            if (!refout) {
+                puts(". P");
+                tg3json_value_free(&value);
+                continue;
+            }
+            for (i = 0; i < rlen; ++i) {
+                unsigned char c = (unsigned char)refout[i];
+                refhx[2*i] = "0123456789abcdef"[c >> 4];
+                refhx[2*i+1] = "0123456789abcdef"[c & 15];
+            }
+            refhx[2*rlen] = 0;
+            cd_n = cd_bad = cd_frees = 0;
+            cd_rem = budget;
+            cd_hook = 1;
+            if (mode == 0) out = tg3json_stringify(&value, &olen);
+            else out = tg3json_stringify_pretty(&value, (int)indent, &olen);
+            if (out) {
+                printf("%s 1 %zu ", refhx, olen);
+                if (olen == 0) printf(".");
+                for (i = 0; i < olen; ++i) printf("%02x", (unsigned char)out[i]);
+                if (out[olen] != 0) printf(" NULBAD");
+                cd_sys_free(out);
+            } else {
+                printf("%s 0 0 -", refhx);
+                if (olen != 0) printf(" LENBAD");
+            }
+            if (cd_bad || cd_frees != cd_n) printf(" LEAK");
+            cd_hook = 0;
+            free(refout);
+            tg3json_value_free(&value);
+            puts("");
         } else if (strncmp(line, "jstr ", 5) == 0) {
             /* jstr HEX ("." = empty): tg3json__parse_string_raw, no limits. */
             static char d[1 << 15];

@@ -35,7 +35,7 @@ private theorem intAbsMag_le (u : Nat) (hu : u < 18446744073709551616) :
     rw [h1]
     omega
 
-private theorem decDigits_len_bounds (v : Nat) (hv : v ≤ 9223372036854775808) :
+theorem decDigits_len_bounds (v : Nat) (hv : v ≤ 9223372036854775808) :
     0 < (decDigits v).length ∧ (decDigits v).length ≤ 20 := by
   by_cases h0 : v = 0
   · subst h0
@@ -51,7 +51,7 @@ private theorem decDigits_len_bounds (v : Nat) (hv : v ≤ 9223372036854775808) 
       simp [h0]
     · exact lsdDigits_length_le_20 v hv
 
-private theorem itoaBytes_len_bounds (u : Nat) (hu : u < 18446744073709551616) :
+theorem itoaBytes_len_bounds (u : Nat) (hu : u < 18446744073709551616) :
     0 < (itoaBytes u).length ∧ (itoaBytes u).length ≤ 21 := by
   have hmag := intAbsMag_le u hu
   unfold itoaBytes
