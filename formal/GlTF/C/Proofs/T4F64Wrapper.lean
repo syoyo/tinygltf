@@ -144,6 +144,7 @@ private theorem execStmt_exists_len (p : Prog) :
       exact ⟨blk1, by simpa using h1, hlen⟩
     | eval e => simp [storeOnlyB] at hso
     | call dst f args => simp [storeOnlyB] at hso
+    | callS dst f args => simp [storeOnlyB] at hso
     | alloc dst e => simp [storeOnlyB] at hso
     | sink args => simp [storeOnlyB] at hso
     | ext k dst args => simp [storeOnlyB] at hso

@@ -8251,6 +8251,39 @@ theorem mono_all (p : Prog) : ∀ n, MonoAt p n := by
               | brk => simp at hrest2
               | cont => simp at hrest2
             · simp [hlen] at hrest
+        | callS dst f args =>
+          simp only [execStmt] at h ⊢
+          rcases res_bind_ok' h with ⟨vs, hvs, hrest⟩
+          rw [HA' s args vs hvs]
+          simp only [res_ok_bind]
+          cases hpf : p f with
+          | none => simp [hpf] at hrest
+          | some fn =>
+            simp only [hpf] at hrest ⊢
+            by_cases hlen : fn.params.length = vs.length
+            · simp only [hlen, if_pos, res_ok_bind] at hrest ⊢
+              rcases res_bind_ok' hrest with ⟨pz, hpz, hrest2⟩
+              rcases pz with ⟨o, s'⟩
+              rw [HS' _ _ _ hpz]
+              simp only [res_ok_bind]
+              cases o with
+              | ret vo =>
+                cases vo with
+                | none =>
+                  cases dst with
+                  | none => simpa using hrest2
+                  | some d => simp at hrest2
+                | some vv =>
+                  cases dst with
+                  | none => simpa using hrest2
+                  | some d => simpa using hrest2
+              | normal =>
+                cases dst with
+                | none => simpa using hrest2
+                | some d => simp at hrest2
+              | brk => simp at hrest2
+              | cont => simp at hrest2
+            · simp [hlen] at hrest
         | alloc dst e =>
           simp only [execStmt] at h ⊢
           rcases res_bind_ok' h with ⟨v, hv, hrest⟩

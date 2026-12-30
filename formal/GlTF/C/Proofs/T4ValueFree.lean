@@ -66,17 +66,18 @@ inductive ValW (m : Mem) : Nat → Nat → Value → List Nat → Prop
       m b = some blk → b ≠ allocMetaBlockId → o + 24 ≤ blk.length →
       Fld32 blk o 6 → Fld blk (o + 8) 0 → Fld blk (o + 16) 0 →
       ValW m b o (.object []) []
-  | object_cons {b o : Nat} {blk : Block} {k : Bytes} {v : Value}
+  /-- Includes a reserved item buffer with count zero after failed insertion. -/
+  | object_cons {b o : Nat} {blk : Block}
       {es : List (Bytes × Value)} {ab : Nat} {eids : List Nat} :
       m b = some blk → b ≠ allocMetaBlockId → o + 24 ≤ blk.length →
       Fld32 blk o 6 →
       ab < 4294967295 → ab ≠ b → ab ≠ allocMetaBlockId →
-      (∃ ablk : Block, m ab = some ablk ∧ 24 * ((k, v) :: es).length ≤ ablk.length) →
+      (∃ ablk : Block, m ab = some ablk ∧ 24 * es.length ≤ ablk.length) →
       Fld blk (o + 8) (ptrPack (.ptr ab 0)) →
-      Fld blk (o + 16) ((k, v) :: es).length →
-      ObjListW m ab 0 ((k, v) :: es) eids →
+      Fld blk (o + 16) es.length →
+      ObjListW m ab 0 es eids →
       (ab :: eids).Nodup → b ∉ ab :: eids →
-      ValW m b o (.object ((k, v) :: es)) (ab :: eids)
+      ValW m b o (.object es) (ab :: eids)
 
 inductive ValListW (m : Mem) : Nat → Nat → List Value → List Nat → Prop
   | nil {b o : Nat} : ValListW m b o [] []
@@ -323,7 +324,7 @@ theorem vfree_frame_all :
             (vfree_Fld32_of_drop hlen' hd' (by omega) hf)
             (vfree_Fld_of_drop hlen' hd' (by omega) hp)
             (vfree_Fld_of_drop hlen' hd' (by omega) hl)
-      | @object_cons _ _ blk kk vv eess ab eids hm hmeta hlen hf hab habne habmeta hablk hp hl hlist hnd hb =>
+      | @object_cons _ _ blk eess ab eids hm hmeta hlen hf hab habne habmeta hablk hp hl hlist hnd hb =>
           obtain ⟨blk', hm', hlen', hd'⟩ := fr.blk blk hm
           have hfr_ab : VFrame m m' ab 0 eids := by
             refine ⟨?_, ?_⟩
@@ -333,10 +334,10 @@ theorem vfree_frame_all :
               exact ⟨ablk, hmab, rfl, rfl⟩
             · intro x hx
               exact fr.ids x (by simp [hx])
-          have hchild : vfObjRank ((kk, vv) :: eess) < n := by
+          have hchild : vfObjRank eess < n := by
             simp [vfValRank] at hle; omega
-          have hw : ObjListW m' ab 0 ((kk, vv) :: eess) eids :=
-            (ih (vfObjRank ((kk, vv) :: eess)) hchild).2.2 (Nat.le_refl _) hlist hfr_ab
+          have hw : ObjListW m' ab 0 eess eids :=
+            (ih (vfObjRank eess) hchild).2.2 (Nat.le_refl _) hlist hfr_ab
           refine ValW.object_cons hm' hmeta (by rw [hlen']; exact hlen)
             (vfree_Fld32_of_drop hlen' hd' (by omega) hf)
             hab habne habmeta ?_
@@ -1674,14 +1675,14 @@ theorem vfree_body_aux (N : Nat) :
       exact vfree_finish h0 hm hmeta hlen hb
         (vfree_dispatch_array h0 hm hlen hf (ExS.seq vfree_exsSetI0 (ExS.seq hloop hfr)))
         (hl20.trans (h0u.trans h0.symm)) he' hk' hr' hA'
-    | @object_cons _ _ blk k1 v1 es ab eids hm _ hlen hf hab habne habmeta hablk hp hl hlist hnd hb =>
+    | @object_cons _ _ blk es ab eids hm _ hlen hf hab habne habmeta hablk hp hl hlist hnd hb =>
       obtain ⟨hab_not, hndv⟩ := List.nodup_cons.mp hnd
       have hbv : b ∉ eids := fun h => hb (List.mem_cons_of_mem _ h)
       have hNv : eids.length < N := by simp at hN; omega
       obtain ⟨ablk, hmab, _⟩ := hablk
       obtain ⟨lc2, m2, hloop, hl20, he, hk, ⟨ablk2, hab2⟩, hr, hA⟩ :=
-        vfree_loop1_correct eids.length (ih eids.length hNv) ((k1, v1) :: es).length _ m b o blk ab 0
-          ((k1, v1) :: es) eids ((k1, v1) :: es).length h0u h1u hm hmeta hlen hp hl (by simp)
+        vfree_loop1_correct eids.length (ih eids.length hNv) es.length _ m b o blk ab 0
+          es eids es.length h0u h1u hm hmeta hlen hp hl (by simp)
           hab habne habmeta
           ⟨ablk, hmab⟩ (by simpa using hlist) hndv hab_not hbv (Nat.le_refl _) (Nat.le_refl _)
       have hm2 : m2 b = some blk := by rw [hk b (Ne.symm habne) hbv]; exact hm

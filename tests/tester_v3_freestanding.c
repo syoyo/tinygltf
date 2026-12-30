@@ -119,6 +119,31 @@ static int streq(tg3_str s, const char *lit, uint32_t len) {
   return 1;
 }
 
+static int check_diagnostics(void) {
+  static const char expected[] = "name: ab -2147483648 4294967295 18446744073709551615 %";
+  static const char part[] = {'a', 'b'};
+  char large[1100];
+  tg3_error_stack errors;
+  const tg3_error_entry *entry;
+  int ok;
+  tg3_error_stack_init(&errors);
+  tg3__error_pushf(&errors, NULL, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_VALUE,
+                   NULL, "%s: %.*s %d %u %llu %%", "name", 2, part,
+                   (-2147483647 - 1), 4294967295u, 18446744073709551615ULL);
+  entry = tg3_errors_get(&errors, 0);
+  ok = entry && entry->message && tg3__strlen(entry->message) == sizeof(expected) - 1 &&
+       !tg3__memcmp(entry->message, expected, sizeof(expected));
+  tg3__memset(large, 'x', sizeof(large) - 1);
+  large[sizeof(large) - 1] = 0;
+  tg3__error_pushf(&errors, NULL, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_VALUE,
+                   NULL, "%s %d", large, 12);
+  entry = tg3_errors_get(&errors, 1);
+  ok = ok && entry && entry->message && tg3__strlen(entry->message) == 1023 &&
+       !tg3__memcmp(entry->message, large, 1023);
+  tg3_error_stack_free(&errors);
+  return ok;
+}
+
 int main(void) {
   static const uint8_t json[] =
       "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"free\"}]}";
@@ -129,6 +154,7 @@ int main(void) {
 
   if (!check_writer_buffer()) return 5;
   if (!check_array_take()) return 6;
+  if (!check_diagnostics()) return 7;
   tg3_error_stack_init(&errors);
   tg3_parse_options_init(&opts);
   err = tg3_parse_auto(&model, &errors, json, (uint64_t)(sizeof(json) - 1),

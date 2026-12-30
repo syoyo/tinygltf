@@ -438,7 +438,7 @@ theorem allocStep_some_spec {m : Mem} {size nx : Nat} {m1 : Mem}
   · rw [hm] at h; simp at h
   · rw [hm] at h
     dsimp only at h
-    by_cases hc : size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨
+    by_cases hc : size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨ stackBlockBase ≤ next ∨
         (m next).isSome
     · rw [if_pos hc] at h; simp at h
     · rw [if_neg hc] at h
@@ -447,7 +447,7 @@ theorem allocStep_some_spec {m : Mem} {size nx : Nat} {m1 : Mem}
       have hrem : ¬ size > rem := fun hh => hc (Or.inl hh)
       have hnextlt : ¬ 4294967296 ≤ next := fun hh => hc (Or.inr (Or.inl hh))
       have hneM : next ≠ allocMetaBlockId := fun hh => hc (Or.inr (Or.inr (Or.inl hh)))
-      have hnone : ¬ (m next).isSome := fun hh => hc (Or.inr (Or.inr (Or.inr hh)))
+      have hnone : ¬ (m next).isSome := fun hh => hc (Or.inr (Or.inr (Or.inr (Or.inr hh))))
       have hmnext : m next = none := by
         cases hmn : m next with
         | none => rfl
@@ -678,7 +678,7 @@ theorem parser_alloc_correct (lc : Locals) (m : Mem) (pp : Nat) (V : PV) (size :
       have hAI0 := hAI
       obtain ⟨nx, rm, hal, hnxle, hfr⟩ := hAI0
       have hstep := allocStep_meta (size := size) hal hfr
-      by_cases hf : size > rm ∨ 4294967295 ≤ nx
+      by_cases hf : size > rm ∨ stackBlockBase ≤ nx
       · rw [if_pos hf] at hstep
         have ha : ExS Gen.prog ⟨lc, m, false⟩ paAlloc .normal
             ⟨lc.upd 2 .null, m, false⟩ :=
@@ -698,6 +698,7 @@ theorem parser_alloc_correct (lc : Locals) (m : Mem) (pp : Nat) (V : PV) (size :
         exact ⟨lc.upd 2 .null, m, V, .null, hbody, Or.inl ⟨rfl, rfl, rfl, hm, fun N hN =>
           Low.of_alloc hal hN hf⟩⟩
       · rw [if_neg hf] at hstep
+        have hstack : stackBlockBase < 4294967295 := by decide
         have hszrm : size ≤ rm := by omega
         have hnxlt : nx < 4294967295 := by omega
         have hnxM : nx ≠ allocMetaBlockId := by simp [allocMetaBlockId]; omega
@@ -923,7 +924,7 @@ theorem gp_upd_step (lc : Locals) (m : Mem) (pp : Nat) (V : PV) (delta : Nat)
     zero-filled block appears and only the allocator metadata also changes. -/
 theorem allocStep_cases {m : Mem} (hAI : AllocInv m) (size : Nat) :
     (allocStep m size = .ok (none, m) ∧ ∃ nx rm, readAllocMeta m = some (nx, rm) ∧
-      (size > rm ∨ 4294967295 ≤ nx)) ∨
+      (size > rm ∨ stackBlockBase ≤ nx)) ∨
     ∃ nx m1, allocStep m size = .ok (some nx, m1) ∧ nx < 4294967295 ∧
       nx ≠ allocMetaBlockId ∧ m nx = none ∧ m1 nx = some (List.replicate size 0) ∧
       (∀ x, x ≠ nx → x ≠ allocMetaBlockId → m1 x = m x) ∧ AllocInv m1 ∧
@@ -931,9 +932,10 @@ theorem allocStep_cases {m : Mem} (hAI : AllocInv m) (size : Nat) :
         readAllocMeta m1 = some (n0 + 1, rm - size) := by
   obtain ⟨nx, rm, hal, hnxle, hfr⟩ := hAI
   have hstep := allocStep_meta (size := size) hal hfr
-  by_cases hf : size > rm ∨ 4294967295 ≤ nx
+  by_cases hf : size > rm ∨ stackBlockBase ≤ nx
   · rw [if_pos hf] at hstep; exact Or.inl ⟨hstep, nx, rm, hal, hf⟩
   · rw [if_neg hf] at hstep
+    have hstack : stackBlockBase < 4294967295 := by decide
     have hnxM : nx ≠ allocMetaBlockId := by simp [allocMetaBlockId]; omega
     have hrm := (readAllocMeta_lt hal).2
     have ho : ∀ x, x ≠ nx → x ≠ allocMetaBlockId →

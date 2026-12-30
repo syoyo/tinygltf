@@ -6,10 +6,11 @@
 Validates the trusted parts of the C-to-Lean pipeline (translator and MiniC
 semantics) against the real compiler, and the spec against both.
 
-Usage: python3 formal/tools/cdiff.py [--n N] [--seed S] [--buffers-only]
+Usage: python3 formal/tools/cdiff.py [--n N] [--seed S] [--buffers-only | --stack-only | --members-only | --dtoa-only]
 """
 import concurrent.futures
 import copy
+from decimal import Decimal
 import json
 import math
 import os
@@ -749,7 +750,7 @@ def cb_cases(rng, n):
     return out
 
 
-def writer_cases(rng, n):
+def writer_cases(rng, n, minic_all=False):
     """`wr` lines: the writer, on models read from (mutated) documents. The
     Lean side also gets the file that C wrote, for the digits of doubles."""
     out = []
@@ -800,7 +801,8 @@ def writer_cases(rng, n):
             d = d[:-1] + b"," + d[1:] if len(d) > 2 else d
         if rng.random() < 0.4:
             d = glb_file(rng, d, rng.choice([None, 0, 1, 4, 5, 100]), rng.random() < 0.3)
-        out.append(f"wr {rng.choice([0, 1, 2, 3, 4, 5, 6, 7]) + rng.choice([0, 0, 8, 24]) + rng.choice([0, 0, 0, 32])} {d.hex()}")
+        tag = "wr" if minic_all or w[0] == "mdl" else "wrspec"
+        out.append(f"{tag} {rng.choice([0, 1, 2, 3, 4, 5, 6, 7]) + rng.choice([0, 0, 8, 24]) + rng.choice([0, 0, 0, 32])} {d.hex()}")
     # data of every length, embedded and as a BIN chunk
     for k in range(40):
         data = rng.randbytes(k)
@@ -956,6 +958,152 @@ def ser_cases(rng, n):
         yield f"ser {budget} {mode} {ind} {hx}"
 
 
+def member_cases():
+    """Probe both sides of each allocation in the nested writer fixtures."""
+    def field(n, name):
+        return [192 if n == 0 else 48*n, len(name)+1, 24]
+
+    # The sparse child builders share the allocation budget of the root.
+    records = {
+        (331, 1): [2] + field(0, "name") + field(1, "byteLength")
+                  + [9, 46, 46] + field(2, "uri"),
+        (332, 1): [2] + field(0, "name") + field(1, "buffer") + field(2, "byteLength")
+                  + field(3, "byteOffset") + field(4, "byteStride") + field(5, "target")
+                  + [2] + field(6, "id"),
+        (333, 1): field(0, "componentType") + field(1, "count") + [5] + field(2, "type")
+                  + field(0, "count") + field(0, "bufferView") + field(1, "componentType")
+                  + field(1, "indices") + field(0, "bufferView") + field(2, "values")
+                  + field(3, "sparse"),
+        (333, 3): [2] + field(0, "name") + field(1, "byteOffset") + field(2, "componentType")
+                  + field(3, "count") + [5] + field(4, "type") + field(5, "normalized")
+                  + [192] + field(6, "min") + [192, 48] + field(7, "max") + field(8, "bufferView"),
+    }
+    resources = {
+        340: ["name", "uri", "mimeType", "id", "bufferView"],
+        341: ["name", "wrapS", "wrapT", "id", "minFilter", "magFilter"],
+        342: ["name", "id", "sampler", "source"],
+        343: ["name", "uri", "bufferView", "mimeType", "id"],
+        344: ["uri", "mimeType", "id"],
+    }
+    for fid, keys in resources.items():
+        sizes = []
+        for i, key in enumerate(keys):
+            if key in ("name", "uri", "mimeType", "id"):
+                sizes.append(2)
+            sizes.extend(field(i, key))
+        records[fid, 1] = sizes
+    for fid in (331, 332, 333, *resources):
+        for mode in range(3 if fid in resources else 4 if fid == 332 else 8):
+            budgets = {0, 10000}
+            total = 0
+            for size in records.get((fid, mode), ()):
+                total += size
+                budgets.update((total-1, total))
+            for budget in sorted(budgets):
+                yield f"member {fid} {mode} {budget}"
+
+    for fid in (315, 322, 324, 325, 326, 327, 328, 330):
+        modes = {315: (0, 1), 322: (0, 1, 2), 324: (0, 1, 4, 5),
+                 325: (0, 1, 4), 326: (0, 1, 2)}.get(fid, (0, 1, 2, 3))
+        for mode in modes:
+            budgets = {0, 10000}
+            if mode == 1:
+                if fid < 324:
+                    seq = field(0, "extensions") + field(0, "X")
+                    if fid == 322:
+                        seq += [192, 48]
+                    seq += field(0, "k")
+                else:
+                    if fid == 330:
+                        offset = 4
+                        seq = [2] + field(0, "version") + [4] + field(1, "generator")
+                        seq += [2] + field(2, "minVersion") + [2] + field(3, "copyright")
+                    elif fid >= 326:
+                        offset = 1
+                        seq = field(0, "index")
+                    else:
+                        offset = 0
+                        seq = []
+                        seq += field(0, "k") + [192, 48, 96, 144, 2, 192, 240, 288, 336, 1] + field(1, "X")
+                    if fid >= 325:
+                        seq += field(offset, "extras") + field(offset+1, "extensions")
+                        seq += [2] + field(0, "X") + [2] + field(offset+2, "id")
+                    if offset == 1:
+                        seq += field(0, "k")
+                total = 0
+                for size in seq:
+                    total += size
+                    budgets.update((total-1, total))
+            for budget in sorted(budgets):
+                yield f"member {fid} {mode} {budget}"
+
+
+def check_dtoa(exe, seed, n):
+    """Check the C digit generator independently of the MiniC token table."""
+    rng = random.Random(seed)
+    # Both sides of binary and decimal exponent transitions, including
+    # subnormal spacing, the last finite value and carries into a new decade.
+    edges = {e << 52 for e in range(2048)}
+    for e in range(-323, 309):
+        edges.add(int.from_bytes(struct.pack(">d", float(f"1e{e}")), "big"))
+    patterns = {(edge + delta) | sign for edge in edges for delta in range(-2, 3)
+                if edge + delta >= 0 for sign in (0, 1 << 63)}
+    patterns.update(rng.getrandbits(64) for _ in range(n))
+    bits = sorted(patterns)
+    tokens = run_sharded([exe], [f"dtoa {b:016x}" for b in bits])
+    subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
+    driver = [os.path.join(FORMAL, ".lake", "build", "bin", "cdiff")]
+    exact = run_sharded(driver, [f"dtoaref {b:016x}" for b in bits])
+    for b, token, ref in zip(bits, tokens, exact):
+        raw = b.to_bytes(8, "big")
+        value = struct.unpack(">d", raw)[0]
+        expected = repr(value)
+        if math.isfinite(value):
+            # JSON decoding distinguishes -0 (integer) from -0.0 (real).
+            # Decimal compares the selected digits despite layout differences.
+            try:
+                valid = (struct.pack(">d", json.loads(token)) == raw
+                         and Decimal(token) == Decimal(expected) == Decimal(ref)
+                         and struct.pack(">d", json.loads(ref)) == raw)
+            except (ValueError, TypeError, OverflowError):
+                valid = False
+        else:
+            valid = token == expected and ref == "special"
+        if not valid:
+            raise SystemExit(f"dtoa {b:016x}: C emitted {token!r}, Lean {ref!r}, expected {expected}")
+    # Exercise the translated formatter directly, without the writer oracle.
+    # Interpreting bignum loops is expensive, so use a reproducible subset.
+    probes = {0, 1, 2, (1 << 52) - 1, 1 << 52, 1 << 53, 0x3ff0000000000000,
+              0x3ff0000000000001, 0x400921fb54442d18, 0x7fefffffffffffff,
+              0x7ff0000000000000, 0x7ff8000000000000}
+    probes |= {b | (1 << 63) for b in probes}
+    probes.update(rng.sample(bits, min(n, 32)))
+    inputs = [f"dtoa {b:016x}" for b in sorted(probes)]
+    mini = run_sharded(driver, inputs)
+    reference = run_sharded([exe], inputs)
+    for line, c, lean in zip(inputs, reference, mini):
+        if c != lean:
+            raise SystemExit(f"{line}: C emitted {c!r}, MiniC emitted {lean!r}")
+    records = [struct.pack("<QB", b, len(t)) + t.encode("ascii")
+               for b, t in zip(sorted(probes), reference)]
+    tables = [b"".join(records[i::8]) for i in range(8)]
+    # Reject an incorrect spelling even behind a matching record, a
+    # truncated record and an oversized entry.
+    invalid = [records[0] + records[0][:-1] + b"1", records[0][:-1], bytes(8) + b"@" + bytes(64)]
+    results = run_sharded(driver, ["dtoatable " + t.hex() for t in tables + invalid])
+    if results != ["1"] * len(tables) + ["0"] * len(invalid):
+        raise SystemExit(f"dtoa table validation failed: {results}")
+    print(f"dtoa: {len(bits)} C/Lean reference/Python, {len(inputs)} C/MiniC, 0 mismatches")
+
+
+def build_harness(directory):
+    exe = os.path.join(directory, "cdiff_c")
+    subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
+                           "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                           "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
+    return exe
+
+
 def main():
     n = 300
     seed = 1
@@ -964,23 +1112,37 @@ def main():
         n = int(args[args.index("--n") + 1])
     if "--seed" in args:
         seed = int(args[args.index("--seed") + 1])
+    if "--dtoa-only" in args:
+        with tempfile.TemporaryDirectory() as d:
+            check_dtoa(build_harness(d), seed, n)
+        return
     rng = random.Random(seed)
     lines = []
-    if "--buffers-only" not in args:
-        lines = (cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
-                 + cb_cases(rng, n) + writer_cases(rng, n))
-    lines.extend(writer_buffer_cases(rng, n))
-    lines.extend(ser_cases(rng, n))
+    if "--members-only" not in args:
+        if "--buffers-only" not in args and "--stack-only" not in args:
+            lines = (cases(rng, n) + model_cases(rng, n) + entry_cases(rng, n)
+                     + cb_cases(rng, n) + writer_cases(rng, n, "--writer-minic-all" in args))
+        if "--stack-only" not in args:
+            lines.extend(writer_buffer_cases(rng, n))
+        # Nested callS, caller stack output, exact allocation boundaries.
+        for count in range(33):
+            cost = 192 + 24 * count * (count - 1) if count else 0
+            for budget in sorted({0, 191, 192, max(0, cost - 1), cost, cost + 1}):
+                lines.append(f"stackarr {budget} {count}")
+        if "--stack-only" not in args:
+            lines.extend(ser_cases(rng, n))
+    if "--buffers-only" not in args and "--stack-only" not in args:
+        lines.extend(member_cases())
+        lines.extend(f"wopts {present} {fill}" for present in (0, 1) for fill in (0, 165, 255))
     with tempfile.TemporaryDirectory() as d:
-        exe = os.path.join(d, "cdiff_c")
-        subprocess.check_call([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-w",
-                               "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                               "-o", exe, os.path.join(FORMAL, "tools", "cdiff_c.c")])
+        exe = build_harness(d)
+        if not any(arg.endswith("-only") for arg in args):
+            check_dtoa(exe, seed, n)
         c_out = run_sharded([exe], lines)
     subprocess.check_call(["lake", "build", "cdiff"], cwd=FORMAL, stdout=subprocess.DEVNULL)
     lean_in = []
     for l, c in zip(lines, c_out):
-        if l.startswith("wr "):
+        if l.startswith(("wr ", "wrspec ")):
             lean_in.append(f"{l} {c.split()[0] if len(c) > 1 else '.'}")
         elif l.startswith("ser "):
             cp = c.split(" ", 1)
@@ -993,6 +1155,12 @@ def main():
     bad = 0
     for line, c_raw, l in zip(lines, c_out, lean_out):
         c = c_raw.split(" ", 1)[1].strip() if line.startswith("ser ") else c_raw
+        if line.startswith("wrspec "):
+            if c != l:
+                bad += 1
+                if bad <= 10:
+                    print(f"MISMATCH {line[:120]}\n  C: {c}\n  spec: {l}")
+            continue
         minic, spec = [x.strip() for x in l.split("|")]
         if not (c == minic == spec):
             bad += 1
@@ -1001,6 +1169,10 @@ def main():
     if len(c_out) != len(lines) or len(lean_out) != len(lines):
         print("output length mismatch")
         return 1
+    full = sum(l.startswith("wrspec ") for l in lines)
+    focused = sum(l.startswith("wr ") for l in lines)
+    if full or focused:
+        print(f"writer: {focused} C/MiniC/spec, {full} C/spec")
     print(f"cdiff: {len(lines)} cases, {bad} mismatches")
     return 1 if bad else 0
 

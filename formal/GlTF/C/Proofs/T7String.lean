@@ -75,7 +75,7 @@ theorem value_init_string_correct
     value_init_string_n_correct
       (frameLocals Gen.tg3json_value_init_string_n.params
         [.ptr ob oo, .ptr sb so, .int IntTy.u64 len]) m ob oo sb so blk sblk len
-      (by rfl) (by rfl) (by rfl)
+      (by rfl) (.inl rfl) (by rfl)
       hm hoo hms hle hsbne hmeta hsmeta hlt (nb := nb) (m2 := m2) halloc
   have hcall : ExS Gen.prog ⟨lc, m, false⟩
       (.call (some 2) 262 [.var 0, .var 1,

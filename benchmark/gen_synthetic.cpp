@@ -15,6 +15,7 @@
  * Outputs: <prefix>_<label>.gltf and <prefix>_<label>.glb
  */
 
+#include "decimal.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -95,9 +96,8 @@ struct JsonWriter {
     }
     void val_double(double v) {
         if (stack.back()) comma();
-        char tmp[64];
-        snprintf(tmp, sizeof(tmp), "%.6g", v);
-        buf += tmp;
+        BenchDecimal number(v, 6, std::chars_format::general);
+        buf.append(number.text, number.size);
         need_comma = true;
     }
     void val_bool(bool v) {
@@ -664,10 +664,9 @@ static void generate_float_heavy(const std::string &prefix, size_t target_mb) {
                 default: val = raw; break;
             }
 
-            char buf[64];
-            int len = snprintf(buf, sizeof(buf), "%.8g", val);
-            fwrite(buf, 1, (size_t)len, f);
-            ch_written += (size_t)len;
+            BenchDecimal number(val, 8, std::chars_format::general);
+            fwrite(number.text, 1, number.size, f);
+            ch_written += number.size;
             count++;
         }
 
@@ -690,8 +689,8 @@ static void generate_float_heavy(const std::string &prefix, size_t target_mb) {
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         fclose(f);
-        printf("  Written: %s (%.1f MB, ~%zu float values across %d channels)\n",
-               gltf_name.c_str(), (double)sz / (1024.0 * 1024.0),
+        printf("  Written: %s (%s MB, ~%zu float values across %d channels)\n",
+               gltf_name.c_str(), BenchDecimal((double)sz / (1024.0 * 1024.0), 1).text,
                total_written / 12, num_channels);
     }
 }

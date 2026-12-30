@@ -58,8 +58,9 @@ def newBlock (A : Arena) (size : Nat) : Option (Nat × Arena) :=
   else if cap > A.budget - hdr then none
   else if A.total > A.budget - hdr - cap then none
   else if hdr > u64max - cap then none
-  -- the user allocator (`allocStep`)
-  else if hdr + cap > A.rem ∨ 4294967295 ≤ A.next then none
+  -- The allocator reserves ids from C.stackBlockBase for stack blocks.
+  -- T3Arena.newBlock_unfold checks agreement by definitional equality.
+  else if hdr + cap > A.rem ∨ 4000000000 ≤ A.next then none
   else some (A.next, { A with
     blocks := A.blocks ++ [⟨A.next, 0, cap⟩],
     total := A.total + (hdr + cap),

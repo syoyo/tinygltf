@@ -85,20 +85,51 @@ static int tg3__isfinite(double v) {
 #define TG3__PRINTF_FORMAT(fmt_index, first_arg)
 #endif
 
-static int tg3__vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
-#ifndef TINYGLTF3_NO_STDLIB
-    return vsnprintf(buf, size, fmt, ap);
-#else
-    size_t i = 0;
-    (void)ap;
-    if (size == 0) return 0;
-    while (fmt[i] && i + 1u < size) {
-        buf[i] = fmt[i];
-        ++i;
+/* Internal diagnostic formats only. Return the number of bytes stored,
+ * excluding the terminator. Stop reading arguments once the buffer fills. */
+static int tg3__format_error(char *buf, size_t size, const char *fmt, va_list ap) {
+    size_t n = 0;
+    if (!size) return 0;
+    while (*fmt && n < size - 1u) {
+        char digits[32];
+        const char *text = digits;
+        size_t limit = size - 1u - n;
+        if (*fmt != '%') {
+            buf[n++] = *fmt++;
+            continue;
+        }
+        ++fmt;
+        if (*fmt == '%') {
+            buf[n++] = *fmt++;
+            continue;
+        }
+        if (*fmt == 'd') {
+            tg3json__itoa(va_arg(ap, int), digits);
+        } else if (*fmt == 'u') {
+            tg3json__utoa(va_arg(ap, unsigned int), digits);
+        } else if (fmt[0] == 'l' && fmt[1] == 'l' && fmt[2] == 'u') {
+            tg3json__utoa(va_arg(ap, unsigned long long), digits);
+            fmt += 2;
+        } else if (*fmt == 's' || (fmt[0] == '.' && fmt[1] == '*' && fmt[2] == 's')) {
+            if (*fmt == '.') {
+                int precision = va_arg(ap, int);
+                if (precision >= 0 && (size_t)precision < limit) limit = (size_t)precision;
+                fmt += 2;
+            }
+            text = va_arg(ap, const char *);
+            if (!text) text = "(null)";
+        } else {
+            /* An unknown conversion has no safe argument type to consume. */
+            break;
+        }
+        ++fmt;
+        while (limit && *text) {
+            buf[n++] = *text++;
+            --limit;
+        }
     }
-    buf[i] = '\0';
-    return (int)i;
-#endif
+    buf[n] = '\0';
+    return (int)n;
 }
 
 #ifndef TINYGLTF3_MEMCPY
@@ -389,8 +420,8 @@ static void tg3__error_record(tg3_error_stack *es, tg3_severity sev,
     es->count += 1u;
 }
 
-/* Verified core of tg3__error_pushf: record the message that a vsnprintf call
- * with result `n` left in buf[0 .. size). */
+/* Verified core of tg3__error_pushf: record the formatted message
+ * of length `n` in buf[0 .. size). */
 static void tg3__error_record_text(tg3_error_stack *es, tg3_severity sev,
                                    tg3_error_code code, const char *json_path,
                                    const char *buf, size_t size, int32_t n) {
@@ -423,7 +454,7 @@ static void tg3__error_pushf(tg3_error_stack *es, tg3_arena *arena,
     (void)arena;
     if (!es) return;
     va_start(ap, fmt);
-    n = tg3__vsnprintf(buf, sizeof(buf), fmt, ap);
+    n = tg3__format_error(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     tg3__error_record_text(es, sev, code, json_path, buf, sizeof(buf), n);
 }
@@ -465,7 +496,7 @@ TINYGLTF3_API void tg3_parse_options_init(tg3_parse_options *options) {
 
 TINYGLTF3_API void tg3_write_options_init(tg3_write_options *options) {
     if (!options) return;
-    TINYGLTF3_MEMSET(options, 0, sizeof(*options));
+    tg3__zero(options, sizeof(*options));
     options->pretty_print = 1;
     options->memory.memory_budget = TINYGLTF3_MAX_MEMORY_BYTES;
     options->memory.arena_block_size = TG3__ARENA_DEFAULT_BLOCK_SIZE;
@@ -3886,142 +3917,188 @@ static int tg3__json_push_take(tg3json_value *arr, tg3json_value *value) {
 
 static int tg3__json_set_int(tg3json_value *obj, const char *key, int64_t value) {
     tg3json_value tmp;
+    int ok;
     tg3json_value_init_int(&tmp, value);
-    return tg3__json_set_take(obj, key, &tmp);
+    ok = tg3__json_set_take(obj, key, &tmp);
+    return ok;
 }
 
 static int tg3__json_set_real(tg3json_value *obj, const char *key, double value) {
     tg3json_value tmp;
+    int ok;
     tg3json_value_init_real(&tmp, value);
-    return tg3__json_set_take(obj, key, &tmp);
+    ok = tg3__json_set_take(obj, key, &tmp);
+    return ok;
 }
 
 static int tg3__json_set_bool(tg3json_value *obj, const char *key, int value) {
     tg3json_value tmp;
+    int ok;
     tg3json_value_init_bool(&tmp, value);
-    return tg3__json_set_take(obj, key, &tmp);
+    ok = tg3__json_set_take(obj, key, &tmp);
+    return ok;
 }
 
 static int tg3__json_set_string_n(tg3json_value *obj, const char *key, const char *str, size_t len) {
     tg3json_value tmp;
-    if (!tg3json_value_init_string_n(&tmp, str, len)) return 0;
-    return tg3__json_set_take(obj, key, &tmp);
+    int ok;
+    ok = tg3json_value_init_string_n(&tmp, str, len);
+    if (!ok) return 0;
+    ok = tg3__json_set_take(obj, key, &tmp);
+    return ok;
 }
 
 static int tg3__json_set_string(tg3json_value *obj, const char *key, const char *str) {
-    return tg3__json_set_string_n(obj, key, str, str ? TINYGLTF3_STRLEN(str) : 0);
+    size_t len;
+    int ok;
+    len = 0;
+    if (str) len = TINYGLTF3_STRLEN(str);
+    ok = tg3__json_set_string_n(obj, key, str, len);
+    return ok;
 }
 
 static int tg3__json_array_append_int(tg3json_value *arr, int64_t value) {
     tg3json_value tmp;
+    int ok;
     tg3json_value_init_int(&tmp, value);
-    return tg3__json_push_take(arr, &tmp);
+    ok = tg3__json_push_take(arr, &tmp);
+    return ok;
 }
 
 static int tg3__json_array_append_real(tg3json_value *arr, double value) {
     tg3json_value tmp;
+    int ok;
     tg3json_value_init_real(&tmp, value);
-    return tg3__json_push_take(arr, &tmp);
+    ok = tg3__json_push_take(arr, &tmp);
+    return ok;
 }
 
-static int tg3__json_ensure_object(tg3json_value *obj, const char *key, tg3json_value **out_child) {
-    tg3json_value *existing = tg3json_object_get_mut(obj, key);
+static tg3json_value *tg3__json_ensure_object(tg3json_value *obj, const char *key) {
+    tg3json_value *existing;
+    int ok;
+    existing = tg3json_object_get_mut(obj, key);
     if (existing) {
-        if (existing->type != TG3JSON_OBJECT) return 0;
-        *out_child = existing;
-        return 1;
+        if (existing->type != TG3JSON_OBJECT) return NULL;
+        return existing;
     }
     {
         tg3json_value tmp;
         tg3json_value_init_object(&tmp);
-        if (!tg3__json_set_take(obj, key, &tmp)) return 0;
+        ok = tg3__json_set_take(obj, key, &tmp);
+        if (!ok) return NULL;
     }
     existing = tg3json_object_get_mut(obj, key);
-    if (!existing || existing->type != TG3JSON_OBJECT) return 0;
-    *out_child = existing;
-    return 1;
+    if (!existing || existing->type != TG3JSON_OBJECT) return NULL;
+    return existing;
 }
 
 /* Child `name` of obj->extensions as an object, created if it is missing. A
  * value of another kind (null after skip_extras_values) is replaced. */
-static int tg3__json_ensure_ext(tg3json_value *obj, const char *name, tg3json_value **out_child) {
-    tg3json_value *exts = NULL;
+static tg3json_value *tg3__json_ensure_ext(tg3json_value *obj, const char *name) {
+    tg3json_value *exts;
     tg3json_value *child;
     tg3json_value tmp;
-    if (!tg3__json_ensure_object(obj, "extensions", &exts)) return 0;
+    int ok;
+    exts = tg3__json_ensure_object(obj, "extensions");
+    if (!exts) return NULL;
     child = tg3json_object_get_mut(exts, name);
     if (!child || child->type != TG3JSON_OBJECT) {
         tg3json_value_init_object(&tmp);
-        if (!tg3__json_set_take(exts, name, &tmp)) return 0;
+        ok = tg3__json_set_take(exts, name, &tmp);
+        if (!ok) return NULL;
     }
-    return tg3__json_ensure_object(exts, name, out_child);
+    exts = tg3__json_ensure_object(exts, name);
+    return exts;
 }
 
-static int tg3__json_ensure_array(tg3json_value *obj, const char *key, tg3json_value **out_child) {
-    tg3json_value *existing = tg3json_object_get_mut(obj, key);
+static tg3json_value *tg3__json_ensure_array(tg3json_value *obj, const char *key) {
+    tg3json_value *existing;
+    int ok;
+    existing = tg3json_object_get_mut(obj, key);
     if (existing) {
-        if (existing->type != TG3JSON_ARRAY) return 0;
-        *out_child = existing;
-        return 1;
+        if (existing->type != TG3JSON_ARRAY) return NULL;
+        return existing;
     }
     {
         tg3json_value tmp;
         tg3json_value_init_array(&tmp);
-        if (!tg3__json_set_take(obj, key, &tmp)) return 0;
+        ok = tg3__json_set_take(obj, key, &tmp);
+        if (!ok) return NULL;
     }
     existing = tg3json_object_get_mut(obj, key);
-    if (!existing || existing->type != TG3JSON_ARRAY) return 0;
-    *out_child = existing;
-    return 1;
+    if (!existing || existing->type != TG3JSON_ARRAY) return NULL;
+    return existing;
 }
 
 static int tg3__serialize_str(tg3json_value *o, const char *key, tg3_str val) {
+    int ok;
     if (!val.data || val.len == 0) return 1;
-    return tg3__json_set_string_n(o, key, val.data, val.len);
+    ok = tg3__json_set_string_n(o, key, val.data, val.len);
+    return ok;
 }
 
 /* A string that the parser requires is written even if it is empty. */
 static int tg3__serialize_req_str(tg3json_value *o, const char *key, tg3_str val) {
-    return tg3__json_set_string_n(o, key, val.data ? val.data : "", val.data ? val.len : 0);
+    const char *p;
+    size_t len;
+    int ok;
+    p = val.data ? val.data : "";
+    len = val.data ? val.len : 0;
+    ok = tg3__json_set_string_n(o, key, p, len);
+    return ok;
 }
 
 static int tg3__serialize_int(tg3json_value *o, const char *key, int32_t val,
                               int32_t default_val, int write_defaults) {
+    int ok;
     if (val == default_val && !write_defaults) return 1;
-    return tg3__json_set_int(o, key, val);
+    ok = tg3__json_set_int(o, key, val);
+    return ok;
 }
 
 static int tg3__serialize_uint64(tg3json_value *o, const char *key, uint64_t val,
                                  uint64_t default_val, int write_defaults) {
+    int ok;
     if (val == default_val && !write_defaults) return 1;
-    return tg3__json_set_int(o, key, (int64_t)val);
+    ok = tg3__json_set_int(o, key, (int64_t)val);
+    return ok;
 }
 
 static int tg3__serialize_double(tg3json_value *o, const char *key, double val,
                                  double default_val, int write_defaults) {
-    if (!(val < default_val) && !(val > default_val) && val - val == 0.0 && !write_defaults) return 1;
-    return tg3__json_set_real(o, key, val);
+    int ok;
+    if (val == default_val && !write_defaults) return 1;
+    ok = tg3__json_set_real(o, key, val);
+    return ok;
 }
 
 /* obj->extensions[name][key] = val, or the array of the `count` integers. The
  * other members of the extension stay. */
 static int tg3__serialize_ext_int(tg3json_value *o, const char *name, const char *key, int32_t val) {
-    tg3json_value *ext = NULL;
+    tg3json_value *ext;
+    int ok;
     if (val < 0) return 1;
-    return tg3__json_ensure_ext(o, name, &ext) && tg3__json_set_int(ext, key, val);
+    ext = tg3__json_ensure_ext(o, name);
+    if (!ext) return 0;
+    ok = tg3__json_set_int(ext, key, val);
+    return ok;
 }
 
 static int tg3__serialize_bool(tg3json_value *o, const char *key, int32_t val,
                                int32_t default_val, int write_defaults) {
+    int ok;
     if (val == default_val && !write_defaults) return 1;
-    return tg3__json_set_bool(o, key, val != 0);
+    ok = tg3__json_set_bool(o, key, val != 0);
+    return ok;
 }
 
 static int tg3__json_from_double_array(const double *arr, uint32_t count, tg3json_value *out) {
     uint32_t i;
+    int ok;
     tg3json_value_init_array(out);
     for (i = 0; i < count; ++i) {
-        if (!tg3__json_array_append_real(out, arr[i])) {
+        ok = tg3__json_array_append_real(out, arr[i]);
+        if (!ok) {
             tg3json_value_free(out);
             return 0;
         }
@@ -4031,9 +4108,11 @@ static int tg3__json_from_double_array(const double *arr, uint32_t count, tg3jso
 
 static int tg3__json_from_int_array(const int32_t *arr, uint32_t count, tg3json_value *out) {
     uint32_t i;
+    int ok;
     tg3json_value_init_array(out);
     for (i = 0; i < count; ++i) {
-        if (!tg3__json_array_append_int(out, arr[i])) {
+        ok = tg3__json_array_append_int(out, arr[i]);
+        if (!ok) {
             tg3json_value_free(out);
             return 0;
         }
@@ -4043,15 +4122,18 @@ static int tg3__json_from_int_array(const int32_t *arr, uint32_t count, tg3json_
 
 static int tg3__json_from_string_array(const tg3_str *arr, uint32_t count, tg3json_value *out) {
     uint32_t i;
+    int ok;
+    tg3json_value tmp;
     tg3json_value_init_array(out);
     for (i = 0; i < count; ++i) {
-        tg3json_value tmp;
         if (!arr[i].data) continue;
-        if (!tg3json_value_init_string_n(&tmp, arr[i].data, arr[i].len)) {
+        ok = tg3json_value_init_string_n(&tmp, arr[i].data, arr[i].len);
+        if (!ok) {
             tg3json_value_free(out);
             return 0;
         }
-        if (!tg3__json_push_take(out, &tmp)) {
+        ok = tg3__json_push_take(out, &tmp);
+        if (!ok) {
             tg3json_value_free(out);
             return 0;
         }
@@ -4062,36 +4144,51 @@ static int tg3__json_from_string_array(const tg3_str *arr, uint32_t count, tg3js
 static int tg3__serialize_double_array(tg3json_value *o, const char *key,
                                        const double *arr, uint32_t count) {
     tg3json_value tmp;
+    int ok;
     if (!arr || count == 0) return 1;
-    if (!tg3__json_from_double_array(arr, count, &tmp)) return 0;
-    return tg3__json_set_take(o, key, &tmp);
+    ok = tg3__json_from_double_array(arr, count, &tmp);
+    if (!ok) return 0;
+    ok = tg3__json_set_take(o, key, &tmp);
+    return ok;
 }
 
 static int tg3__serialize_int_array(tg3json_value *o, const char *key,
                                     const int32_t *arr, uint32_t count) {
     tg3json_value tmp;
+    int ok;
     if (!arr || count == 0) return 1;
-    if (!tg3__json_from_int_array(arr, count, &tmp)) return 0;
-    return tg3__json_set_take(o, key, &tmp);
+    ok = tg3__json_from_int_array(arr, count, &tmp);
+    if (!ok) return 0;
+    ok = tg3__json_set_take(o, key, &tmp);
+    return ok;
 }
 
 static int tg3__serialize_ext_int_array(tg3json_value *o, const char *name, const char *key,
                                         const int32_t *arr, uint32_t count) {
-    tg3json_value *ext = NULL;
+    tg3json_value *ext;
+    int ok;
     if (!arr || count == 0) return 1;
-    return tg3__json_ensure_ext(o, name, &ext) && tg3__serialize_int_array(ext, key, arr, count);
+    ext = tg3__json_ensure_ext(o, name);
+    if (!ext) return 0;
+    ok = tg3__serialize_int_array(ext, key, arr, count);
+    return ok;
 }
 
 static int tg3__serialize_string_array(tg3json_value *o, const char *key,
                                        const tg3_str *arr, uint32_t count) {
     tg3json_value tmp;
+    int ok;
     if (!arr || count == 0) return 1;
-    if (!tg3__json_from_string_array(arr, count, &tmp)) return 0;
-    return tg3__json_set_take(o, key, &tmp);
+    ok = tg3__json_from_string_array(arr, count, &tmp);
+    if (!ok) return 0;
+    ok = tg3__json_set_take(o, key, &tmp);
+    return ok;
 }
 
 static int tg3__value_to_json(const tg3_value *v, tg3json_value *out) {
     uint32_t i;
+    int ok;
+    tg3json_value item;
     tg3json_value_init_null(out);
     if (!v) return 1;
     switch (v->type) {
@@ -4107,18 +4204,20 @@ static int tg3__value_to_json(const tg3_value *v, tg3json_value *out) {
             tg3json_value_init_real(out, v->real_val);
             return 1;
         case TG3_VALUE_STRING:
-            return tg3json_value_init_string_n(out,
+            ok = tg3json_value_init_string_n(out,
                 v->string_val.data ? v->string_val.data : "",
                 v->string_val.data ? v->string_val.len : 0);
+            return ok;
         case TG3_VALUE_ARRAY:
             tg3json_value_init_array(out);
             for (i = 0; i < v->array_count; ++i) {
-                tg3json_value item;
-                if (!tg3__value_to_json(&v->array_data[i], &item)) {
+                ok = tg3__value_to_json(&v->array_data[i], &item);
+                if (!ok) {
                     tg3json_value_free(out);
                     return 0;
                 }
-                if (!tg3__json_push_take(out, &item)) {
+                ok = tg3__json_push_take(out, &item);
+                if (!ok) {
                     tg3json_value_free(out);
                     return 0;
                 }
@@ -4127,15 +4226,16 @@ static int tg3__value_to_json(const tg3_value *v, tg3json_value *out) {
         case TG3_VALUE_OBJECT:
             tg3json_value_init_object(out);
             for (i = 0; i < v->object_count; ++i) {
-                tg3json_value item;
-                if (!tg3__value_to_json(&v->object_data[i].value, &item)) {
+                ok = tg3__value_to_json(&v->object_data[i].value, &item);
+                if (!ok) {
                     tg3json_value_free(out);
                     return 0;
                 }
-                if (!tg3json_object_set_take_n(out,
+                ok = tg3json_object_set_take_n(out,
                                                v->object_data[i].key.data ? v->object_data[i].key.data : "",
                                                v->object_data[i].key.data ? v->object_data[i].key.len : 0,
-                                               &item)) {
+                                               &item);
+                if (!ok) {
                     tg3json_value_free(&item);
                     tg3json_value_free(out);
                     return 0;
@@ -4151,29 +4251,36 @@ static int tg3__value_to_json(const tg3_value *v, tg3json_value *out) {
 
 static int tg3__serialize_extras_ext(tg3json_value *o, const tg3_extras_ext *ee) {
     uint32_t i;
+    int ok;
+    tg3json_value extras;
+    tg3json_value item;
     if (!ee) return 1;
     if (ee->extras) {
-        tg3json_value extras;
-        if (!tg3__value_to_json(ee->extras, &extras)) return 0;
-        if (!tg3__json_set_take(o, "extras", &extras)) return 0;
+        ok = tg3__value_to_json(ee->extras, &extras);
+        if (!ok) return 0;
+        ok = tg3__json_set_take(o, "extras", &extras);
+        if (!ok) return 0;
     }
     if (ee->extensions && ee->extensions_count > 0) {
-        tg3json_value *exts = NULL;
-        if (!tg3__json_ensure_object(o, "extensions", &exts)) return 0;
+        tg3json_value *exts;
+        exts = tg3__json_ensure_object(o, "extensions");
+        if (!exts) return 0;
         for (i = 0; i < ee->extensions_count; ++i) {
-            tg3json_value item;
-            if (!tg3__value_to_json(&ee->extensions[i].value, &item)) return 0;
-            if (!tg3json_object_set_take_n(exts,
+            ok = tg3__value_to_json(&ee->extensions[i].value, &item);
+            if (!ok) return 0;
+            ok = tg3json_object_set_take_n(exts,
                                            ee->extensions[i].name.data ? ee->extensions[i].name.data : "",
                                            ee->extensions[i].name.data ? ee->extensions[i].name.len : 0,
-                                           &item)) {
+                                           &item);
+            if (!ok) {
                 tg3json_value_free(&item);
                 return 0;
             }
         }
     }
     if (ee->id.data && ee->id.len > 0) {
-        if (!tg3__json_set_string_n(o, "id", ee->id.data, ee->id.len)) return 0;
+        ok = tg3__json_set_string_n(o, "id", ee->id.data, ee->id.len);
+        if (!ok) return 0;
     }
     return 1;
 }
@@ -4181,12 +4288,14 @@ static int tg3__serialize_extras_ext(tg3json_value *o, const tg3_extras_ext *ee)
 static int tg3__serialize_texture_info(tg3json_value *parent, const char *key,
                                        const tg3_texture_info *ti, int wd) {
     tg3json_value o;
+    int ok;
     if (ti->index < 0) return 1;
     tg3json_value_init_object(&o);
-    if (!tg3__json_set_int(&o, "index", ti->index) ||
-        !tg3__serialize_int(&o, "texCoord", ti->tex_coord, 0, wd) ||
-        !tg3__serialize_extras_ext(&o, &ti->ext) ||
-        !tg3__json_set_take(parent, key, &o)) {
+    ok = tg3__json_set_int(&o, "index", ti->index);
+    if (ok) ok = tg3__serialize_int(&o, "texCoord", ti->tex_coord, 0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(&o, &ti->ext);
+    if (ok) ok = tg3__json_set_take(parent, key, &o);
+    if (!ok) {
         tg3json_value_free(&o);
         return 0;
     }
@@ -4196,13 +4305,15 @@ static int tg3__serialize_texture_info(tg3json_value *parent, const char *key,
 static int tg3__serialize_normal_texture_info(tg3json_value *parent, const char *key,
                                               const tg3_normal_texture_info *ti, int wd) {
     tg3json_value o;
+    int ok;
     if (ti->index < 0) return 1;
     tg3json_value_init_object(&o);
-    if (!tg3__json_set_int(&o, "index", ti->index) ||
-        !tg3__serialize_int(&o, "texCoord", ti->tex_coord, 0, wd) ||
-        !tg3__serialize_double(&o, "scale", ti->scale, 1.0, wd) ||
-        !tg3__serialize_extras_ext(&o, &ti->ext) ||
-        !tg3__json_set_take(parent, key, &o)) {
+    ok = tg3__json_set_int(&o, "index", ti->index);
+    if (ok) ok = tg3__serialize_int(&o, "texCoord", ti->tex_coord, 0, wd);
+    if (ok) ok = tg3__serialize_double(&o, "scale", ti->scale, 1.0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(&o, &ti->ext);
+    if (ok) ok = tg3__json_set_take(parent, key, &o);
+    if (!ok) {
         tg3json_value_free(&o);
         return 0;
     }
@@ -4212,13 +4323,15 @@ static int tg3__serialize_normal_texture_info(tg3json_value *parent, const char 
 static int tg3__serialize_occlusion_texture_info(tg3json_value *parent, const char *key,
                                                  const tg3_occlusion_texture_info *ti, int wd) {
     tg3json_value o;
+    int ok;
     if (ti->index < 0) return 1;
     tg3json_value_init_object(&o);
-    if (!tg3__json_set_int(&o, "index", ti->index) ||
-        !tg3__serialize_int(&o, "texCoord", ti->tex_coord, 0, wd) ||
-        !tg3__serialize_double(&o, "strength", ti->strength, 1.0, wd) ||
-        !tg3__serialize_extras_ext(&o, &ti->ext) ||
-        !tg3__json_set_take(parent, key, &o)) {
+    ok = tg3__json_set_int(&o, "index", ti->index);
+    if (ok) ok = tg3__serialize_int(&o, "texCoord", ti->tex_coord, 0, wd);
+    if (ok) ok = tg3__serialize_double(&o, "strength", ti->strength, 1.0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(&o, &ti->ext);
+    if (ok) ok = tg3__json_set_take(parent, key, &o);
+    if (!ok) {
         tg3json_value_free(&o);
         return 0;
     }
@@ -4226,61 +4339,70 @@ static int tg3__serialize_occlusion_texture_info(tg3json_value *parent, const ch
 }
 
 static int tg3__serialize_asset(const tg3_asset *a, int wd, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "version", a->version) ||
-        !tg3__serialize_str(out, "generator", a->generator) ||
-        !tg3__serialize_str(out, "minVersion", a->min_version) ||
-        !tg3__serialize_str(out, "copyright", a->copyright) ||
-        !tg3__serialize_extras_ext(out, &a->ext)) {
+    ok = tg3__serialize_str(out, "version", a->version);
+    if (ok) ok = tg3__serialize_str(out, "generator", a->generator);
+    if (ok) ok = tg3__serialize_str(out, "minVersion", a->min_version);
+    if (ok) ok = tg3__serialize_str(out, "copyright", a->copyright);
+    if (ok) ok = tg3__serialize_extras_ext(out, &a->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
     return 1;
 }
 
+#define TG3__BUFFER_URI_PREFIX "data:application/octet-stream;base64,"
+/* The encoded payload and the complete data URI have separate lifetimes.
+ * Copy the encoder's terminator along with its payload. */
+static char *tg3__make_buffer_uri(const uint8_t *data, size_t n, size_t enc_len) {
+    const char *prefix = TG3__BUFFER_URI_PREFIX;
+    size_t prefix_len = sizeof(TG3__BUFFER_URI_PREFIX) - 1u;
+    char *encoded;
+    char *uri;
+    encoded = tg3__b64_encode(data, n, NULL);
+    if (!encoded) return NULL;
+    uri = (char *)tg3__sys_alloc(prefix_len + enc_len + 1u);
+    if (uri) {
+        TINYGLTF3_MEMCPY(uri, prefix, prefix_len);
+        TINYGLTF3_MEMCPY(&uri[prefix_len], encoded, enc_len + 1u);
+    }
+    tg3__sys_free(encoded);
+    return uri;
+}
+
+static int tg3__serialize_embedded_uri(tg3json_value *out, const uint8_t *data, size_t n) {
+    size_t enc_len = ((n + 2u) / 3u) * 4u;
+    size_t prefix_len = sizeof(TG3__BUFFER_URI_PREFIX) - 1u;
+    char *uri;
+    int ok;
+    uri = tg3__make_buffer_uri(data, n, enc_len);
+    if (!uri) return 0;
+    ok = tg3__json_set_string_n(out, "uri", uri, prefix_len + enc_len);
+    tg3__sys_free(uri);
+    return ok;
+}
+
+#undef TG3__BUFFER_URI_PREFIX
+
 static int tg3__serialize_buffer(const tg3_buffer *b, int wd, int embed, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", b->name) ||
-        !tg3__json_set_int(out, "byteLength",
-                           (int64_t)(b->byte_length ? b->byte_length : b->data.count))) {
-        tg3json_value_free(out);
-        return 0;
+    ok = tg3__serialize_str(out, "name", b->name);
+    if (ok) ok = tg3__json_set_int(out, "byteLength",
+                                    (int64_t)(b->byte_length ? b->byte_length : b->data.count));
+    if (ok) {
+        if (b->uri.data && b->uri.len > 0) {
+            ok = tg3__serialize_str(out, "uri", b->uri);
+        } else if (embed && b->data.data && b->data.count > 0) {
+            ok = tg3__serialize_embedded_uri(out, b->data.data, (size_t)b->data.count);
+        }
     }
-    if (b->uri.data && b->uri.len > 0) {
-        if (!tg3__serialize_str(out, "uri", b->uri)) {
-            tg3json_value_free(out);
-            return 0;
-        }
-    } else if (embed && b->data.data && b->data.count > 0) {
-        size_t enc_len = 0;
-        char *encoded = tg3__b64_encode(b->data.data, (size_t)b->data.count, &enc_len);
-        const char prefix[] = "data:application/octet-stream;base64,";
-        size_t prefix_len = sizeof(prefix) - 1u;
-        char *uri;
-        if (!encoded) {
-            tg3json_value_free(out);
-            return 0;
-        }
-        uri = (char *)TINYGLTF3_MALLOC(prefix_len + enc_len + 1u);
-        if (!uri) {
-            TINYGLTF3_FREE(encoded);
-            tg3json_value_free(out);
-            return 0;
-        }
-        TINYGLTF3_MEMCPY(uri, prefix, prefix_len);
-        TINYGLTF3_MEMCPY(uri + prefix_len, encoded, enc_len);
-        uri[prefix_len + enc_len] = '\0';
-        TINYGLTF3_FREE(encoded);
-        if (!tg3__json_set_string_n(out, "uri", uri, prefix_len + enc_len)) {
-            TINYGLTF3_FREE(uri);
-            tg3json_value_free(out);
-            return 0;
-        }
-        TINYGLTF3_FREE(uri);
-    }
-    if (!tg3__serialize_extras_ext(out, &b->ext)) {
+    if (ok) ok = tg3__serialize_extras_ext(out, &b->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4288,20 +4410,60 @@ static int tg3__serialize_buffer(const tg3_buffer *b, int wd, int embed, tg3json
 }
 
 static int tg3__serialize_buffer_view(const tg3_buffer_view *bv, int wd, tg3json_value *out) {
+    int ok;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", bv->name) ||
-        !tg3__json_set_int(out, "buffer", bv->buffer) ||
-        !tg3__json_set_int(out, "byteLength", (int64_t)bv->byte_length) ||
-        !tg3__serialize_uint64(out, "byteOffset", bv->byte_offset, 0, wd)) {
+    ok = tg3__serialize_str(out, "name", bv->name);
+    if (ok) ok = tg3__json_set_int(out, "buffer", bv->buffer);
+    if (ok) ok = tg3__json_set_int(out, "byteLength", (int64_t)bv->byte_length);
+    if (ok) ok = tg3__serialize_uint64(out, "byteOffset", bv->byte_offset, 0, wd);
+    if (ok && bv->byte_stride > 0) ok = tg3__json_set_int(out, "byteStride", bv->byte_stride);
+    if (ok) ok = tg3__serialize_int(out, "target", bv->target, 0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &bv->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
-    if (bv->byte_stride > 0 && !tg3__json_set_int(out, "byteStride", bv->byte_stride)) {
+    return 1;
+}
+
+static int tg3__serialize_sparse_indices(const tg3_accessor *acc, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value_init_object(out);
+    ok = tg3__json_set_int(out, "bufferView", acc->sparse.indices.buffer_view);
+    if (ok) ok = tg3__json_set_int(out, "componentType", acc->sparse.indices.component_type);
+    if (ok) ok = tg3__serialize_uint64(out, "byteOffset", acc->sparse.indices.byte_offset, 0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &acc->sparse.indices.ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
-    if (!tg3__serialize_int(out, "target", bv->target, 0, wd) ||
-        !tg3__serialize_extras_ext(out, &bv->ext)) {
+    return 1;
+}
+
+static int tg3__serialize_sparse_values(const tg3_accessor *acc, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value_init_object(out);
+    ok = tg3__json_set_int(out, "bufferView", acc->sparse.values.buffer_view);
+    if (ok) ok = tg3__serialize_uint64(out, "byteOffset", acc->sparse.values.byte_offset, 0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &acc->sparse.values.ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_sparse(const tg3_accessor *acc, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value item;
+    tg3json_value_init_object(out);
+    ok = tg3__json_set_int(out, "count", acc->sparse.count);
+    if (ok) ok = tg3__serialize_sparse_indices(acc, wd, &item);
+    if (ok) ok = tg3__json_set_take(out, "indices", &item);
+    if (ok) ok = tg3__serialize_sparse_values(acc, wd, &item);
+    if (ok) ok = tg3__json_set_take(out, "values", &item);
+    if (ok) ok = tg3__serialize_extras_ext(out, &acc->sparse.ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4309,47 +4471,24 @@ static int tg3__serialize_buffer_view(const tg3_buffer_view *bv, int wd, tg3json
 }
 
 static int tg3__serialize_accessor(const tg3_accessor *acc, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value sparse;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", acc->name) ||
-        !tg3__serialize_uint64(out, "byteOffset", acc->byte_offset, 0, wd) ||
-        !tg3__json_set_int(out, "componentType", acc->component_type) ||
-        !tg3__json_set_int(out, "count", (int64_t)acc->count) ||
-        !tg3__json_set_string(out, "type", tg3__accessor_type_to_string(acc->type)) ||
-        !tg3__serialize_bool(out, "normalized", acc->normalized, 0, wd) ||
-        !tg3__serialize_double_array(out, "min", acc->min_values, acc->min_values_count) ||
-        !tg3__serialize_double_array(out, "max", acc->max_values, acc->max_values_count)) {
-        tg3json_value_free(out);
-        return 0;
+    ok = tg3__serialize_str(out, "name", acc->name);
+    if (ok) ok = tg3__serialize_uint64(out, "byteOffset", acc->byte_offset, 0, wd);
+    if (ok) ok = tg3__json_set_int(out, "componentType", acc->component_type);
+    if (ok) ok = tg3__json_set_int(out, "count", (int64_t)acc->count);
+    if (ok) ok = tg3__json_set_string(out, "type", tg3__accessor_type_to_string(acc->type));
+    if (ok) ok = tg3__serialize_bool(out, "normalized", acc->normalized, 0, wd);
+    if (ok) ok = tg3__serialize_double_array(out, "min", acc->min_values, acc->min_values_count);
+    if (ok) ok = tg3__serialize_double_array(out, "max", acc->max_values, acc->max_values_count);
+    if (ok && acc->buffer_view >= 0) ok = tg3__json_set_int(out, "bufferView", acc->buffer_view);
+    if (ok && acc->sparse.is_sparse) {
+        ok = tg3__serialize_sparse(acc, wd, &sparse);
+        if (ok) ok = tg3__json_set_take(out, "sparse", &sparse);
     }
-    if (acc->buffer_view >= 0 && !tg3__json_set_int(out, "bufferView", acc->buffer_view)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (acc->sparse.is_sparse) {
-        tg3json_value sparse, indices, values;
-        tg3json_value_init_object(&sparse);
-        tg3json_value_init_object(&indices);
-        tg3json_value_init_object(&values);
-        if (!tg3__json_set_int(&sparse, "count", acc->sparse.count) ||
-            !tg3__json_set_int(&indices, "bufferView", acc->sparse.indices.buffer_view) ||
-            !tg3__json_set_int(&indices, "componentType", acc->sparse.indices.component_type) ||
-            !tg3__serialize_uint64(&indices, "byteOffset", acc->sparse.indices.byte_offset, 0, wd) ||
-            !tg3__serialize_extras_ext(&indices, &acc->sparse.indices.ext) ||
-            !tg3__json_set_take(&sparse, "indices", &indices) ||
-            !tg3__json_set_int(&values, "bufferView", acc->sparse.values.buffer_view) ||
-            !tg3__serialize_uint64(&values, "byteOffset", acc->sparse.values.byte_offset, 0, wd) ||
-            !tg3__serialize_extras_ext(&values, &acc->sparse.values.ext) ||
-            !tg3__json_set_take(&sparse, "values", &values) ||
-            !tg3__serialize_extras_ext(&sparse, &acc->sparse.ext) ||
-            !tg3__json_set_take(out, "sparse", &sparse)) {
-            tg3json_value_free(&indices);
-            tg3json_value_free(&values);
-            tg3json_value_free(&sparse);
-            tg3json_value_free(out);
-            return 0;
-        }
-    }
-    if (!tg3__serialize_extras_ext(out, &acc->ext)) {
+    if (ok) ok = tg3__serialize_extras_ext(out, &acc->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4357,17 +4496,16 @@ static int tg3__serialize_accessor(const tg3_accessor *acc, int wd, tg3json_valu
 }
 
 static int tg3__serialize_image(const tg3_image *img, int wd, int embed, tg3json_value *out) {
+    int ok;
     (void)wd;
     (void)embed;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", img->name) ||
-        !tg3__serialize_str(out, "uri", img->uri) ||
-        !tg3__serialize_str(out, "mimeType", img->mime_type) ||
-        !tg3__serialize_extras_ext(out, &img->ext)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (img->buffer_view >= 0 && !tg3__json_set_int(out, "bufferView", img->buffer_view)) {
+    ok = tg3__serialize_str(out, "name", img->name);
+    if (ok) ok = tg3__serialize_str(out, "uri", img->uri);
+    if (ok) ok = tg3__serialize_str(out, "mimeType", img->mime_type);
+    if (ok) ok = tg3__serialize_extras_ext(out, &img->ext);
+    if (ok && img->buffer_view >= 0) ok = tg3__json_set_int(out, "bufferView", img->buffer_view);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4375,19 +4513,15 @@ static int tg3__serialize_image(const tg3_image *img, int wd, int embed, tg3json
 }
 
 static int tg3__serialize_sampler(const tg3_sampler *s, int wd, tg3json_value *out) {
+    int ok;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", s->name) ||
-        !tg3__serialize_int(out, "wrapS", s->wrap_s, TG3_TEXTURE_WRAP_REPEAT, wd) ||
-        !tg3__serialize_int(out, "wrapT", s->wrap_t, TG3_TEXTURE_WRAP_REPEAT, wd) ||
-        !tg3__serialize_extras_ext(out, &s->ext)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (s->min_filter >= 0 && !tg3__json_set_int(out, "minFilter", s->min_filter)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (s->mag_filter >= 0 && !tg3__json_set_int(out, "magFilter", s->mag_filter)) {
+    ok = tg3__serialize_str(out, "name", s->name);
+    if (ok) ok = tg3__serialize_int(out, "wrapS", s->wrap_s, TG3_TEXTURE_WRAP_REPEAT, wd);
+    if (ok) ok = tg3__serialize_int(out, "wrapT", s->wrap_t, TG3_TEXTURE_WRAP_REPEAT, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &s->ext);
+    if (ok && s->min_filter >= 0) ok = tg3__json_set_int(out, "minFilter", s->min_filter);
+    if (ok && s->mag_filter >= 0) ok = tg3__json_set_int(out, "magFilter", s->mag_filter);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4395,18 +4529,34 @@ static int tg3__serialize_sampler(const tg3_sampler *s, int wd, tg3json_value *o
 }
 
 static int tg3__serialize_texture(const tg3_texture *t, int wd, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", t->name) ||
-        !tg3__serialize_extras_ext(out, &t->ext)) {
+    ok = tg3__serialize_str(out, "name", t->name);
+    if (ok) ok = tg3__serialize_extras_ext(out, &t->ext);
+    if (ok && t->sampler >= 0) ok = tg3__json_set_int(out, "sampler", t->sampler);
+    if (ok && t->source >= 0) ok = tg3__json_set_int(out, "source", t->source);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
-    if (t->sampler >= 0 && !tg3__json_set_int(out, "sampler", t->sampler)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (t->source >= 0 && !tg3__json_set_int(out, "source", t->source)) {
+    return 1;
+}
+
+static int tg3__serialize_pbr(const tg3_pbr_metallic_roughness *p, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value_init_object(out);
+    ok = 1;
+    if (ok && (p->base_color_factor[0] != 1.0 || p->base_color_factor[1] != 1.0 ||
+               p->base_color_factor[2] != 1.0 || p->base_color_factor[3] != 1.0 || wd))
+        ok = tg3__serialize_double_array(out, "baseColorFactor", p->base_color_factor, 4);
+    if (ok) ok = tg3__serialize_double(out, "metallicFactor", p->metallic_factor, 1.0, wd);
+    if (ok) ok = tg3__serialize_double(out, "roughnessFactor", p->roughness_factor, 1.0, wd);
+    if (ok) ok = tg3__serialize_texture_info(out, "baseColorTexture", &p->base_color_texture, wd);
+    if (ok)
+        ok = tg3__serialize_texture_info(out, "metallicRoughnessTexture", &p->metallic_roughness_texture, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &p->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4414,302 +4564,357 @@ static int tg3__serialize_texture(const tg3_texture *t, int wd, tg3json_value *o
 }
 
 static int tg3__serialize_material(const tg3_material *m, int wd, tg3json_value *out) {
-    tg3json_value pbr;
-    const tg3_pbr_metallic_roughness *p = &m->pbr_metallic_roughness;
+    int ok;
+    tg3json_value item;
     tg3json_value_init_object(out);
-    tg3json_value_init_object(&pbr);
-    if (!tg3__serialize_str(out, "name", m->name)) goto fail;
-    if (p->base_color_factor[0] != 1.0 || p->base_color_factor[1] != 1.0 ||
-        p->base_color_factor[2] != 1.0 || p->base_color_factor[3] != 1.0 || wd) {
-        if (!tg3__serialize_double_array(&pbr, "baseColorFactor", p->base_color_factor, 4)) goto fail;
+    ok = tg3__serialize_str(out, "name", m->name);
+    if (ok) ok = tg3__serialize_pbr(&m->pbr_metallic_roughness, wd, &item);
+    if (ok && tg3json_object_size(&item) > 0) ok = tg3__json_set_take(out, "pbrMetallicRoughness", &item);
+    if (ok) ok = tg3__serialize_normal_texture_info(out, "normalTexture", &m->normal_texture, wd);
+    if (ok) ok = tg3__serialize_occlusion_texture_info(out, "occlusionTexture", &m->occlusion_texture, wd);
+    if (ok) ok = tg3__serialize_texture_info(out, "emissiveTexture", &m->emissive_texture, wd);
+    if (ok && (m->emissive_factor[0] != 0.0 || m->emissive_factor[1] != 0.0 || m->emissive_factor[2] != 0.0 || wd))
+        ok = tg3__serialize_double_array(out, "emissiveFactor", m->emissive_factor, 3);
+    if (ok && m->alpha_mode.data && !tg3__str_eq_cstr(&m->alpha_mode, "OPAQUE"))
+        ok = tg3__serialize_str(out, "alphaMode", m->alpha_mode);
+    if (ok) ok = tg3__serialize_double(out, "alphaCutoff", m->alpha_cutoff, 0.5, wd);
+    if (ok) ok = tg3__serialize_bool(out, "doubleSided", m->double_sided, 0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &m->ext);
+    if (ok) ok = tg3__serialize_ext_int_array(out, "MSFT_lod", "ids", m->lods, m->lods_count);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
     }
-    if (!tg3__serialize_double(&pbr, "metallicFactor", p->metallic_factor, 1.0, wd)) goto fail;
-    if (!tg3__serialize_double(&pbr, "roughnessFactor", p->roughness_factor, 1.0, wd)) goto fail;
-    if (!tg3__serialize_texture_info(&pbr, "baseColorTexture", &p->base_color_texture, wd)) goto fail;
-    if (!tg3__serialize_texture_info(&pbr, "metallicRoughnessTexture", &p->metallic_roughness_texture, wd)) goto fail;
-    if (!tg3__serialize_extras_ext(&pbr, &p->ext)) goto fail;
-    if (tg3json_object_size(&pbr) > 0 && !tg3__json_set_take(out, "pbrMetallicRoughness", &pbr)) goto fail;
-    if (!tg3__serialize_normal_texture_info(out, "normalTexture", &m->normal_texture, wd) ||
-        !tg3__serialize_occlusion_texture_info(out, "occlusionTexture", &m->occlusion_texture, wd) ||
-        !tg3__serialize_texture_info(out, "emissiveTexture", &m->emissive_texture, wd)) goto fail;
-    if ((m->emissive_factor[0] != 0.0 || m->emissive_factor[1] != 0.0 ||
-         m->emissive_factor[2] != 0.0 || wd) &&
-        !tg3__serialize_double_array(out, "emissiveFactor", m->emissive_factor, 3)) goto fail;
-    if (m->alpha_mode.data && !tg3__str_eq_cstr(&m->alpha_mode, "OPAQUE") &&
-        !tg3__serialize_str(out, "alphaMode", m->alpha_mode)) goto fail;
-    if (!tg3__serialize_double(out, "alphaCutoff", m->alpha_cutoff, 0.5, wd) ||
-        !tg3__serialize_bool(out, "doubleSided", m->double_sided, 0, wd) ||
-        !tg3__serialize_extras_ext(out, &m->ext) ||
-        !tg3__serialize_ext_int_array(out, "MSFT_lod", "ids", m->lods, m->lods_count)) goto fail;
-    tg3json_value_free(&pbr); /* empty if it was used */
     return 1;
-fail:
-    tg3json_value_free(&pbr);
-    tg3json_value_free(out);
-    return 0;
+}
+
+static int tg3__serialize_attributes(const tg3_str_int_pair *pairs, uint32_t count,
+                                     tg3json_value *out) {
+    tg3json_value item;
+    uint32_t i;
+    int ok;
+    tg3json_value_init_object(out);
+    for (i = 0; i < count; ++i) {
+        tg3json_value_init_int(&item, pairs[i].value);
+        ok = tg3json_object_set_take_n(out, pairs[i].key.data ? pairs[i].key.data : "",
+                                       pairs[i].key.data ? pairs[i].key.len : 0, &item);
+        if (!ok) {
+            tg3json_value_free(&item);
+            tg3json_value_free(out);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int tg3__serialize_targets(const tg3_primitive *p, tg3json_value *out) {
+    tg3json_value item;
+    uint32_t i;
+    int ok;
+    tg3json_value_init_array(out);
+    for (i = 0; i < p->targets_count; ++i) {
+        ok = tg3__serialize_attributes(p->targets[i],
+                                       p->target_attribute_counts ? p->target_attribute_counts[i] : 0, &item);
+        if (ok) ok = tg3__json_push_take(out, &item);
+        if (!ok) {
+            tg3json_value_free(out);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int tg3__serialize_primitive(const tg3_primitive *p, int wd, tg3json_value *out) {
-    tg3json_value attrs, targets;
-    uint32_t i;
+    int ok;
+    tg3json_value item;
     tg3json_value_init_object(out);
+    ok = 1;
     if (p->attributes && p->attributes_count > 0) {
-        tg3json_value_init_object(&attrs);
-        for (i = 0; i < p->attributes_count; ++i) {
-            tg3json_value item;
-            tg3json_value_init_int(&item, p->attributes[i].value);
-            if (!tg3json_object_set_take_n(&attrs,
-                                           p->attributes[i].key.data ? p->attributes[i].key.data : "",
-                                           p->attributes[i].key.data ? p->attributes[i].key.len : 0,
-                                           &item)) {
-                tg3json_value_free(&item);
-                tg3json_value_free(&attrs);
-                goto fail;
-            }
-        }
-        if (!tg3__json_set_take(out, "attributes", &attrs)) {
-            tg3json_value_free(&attrs);
-            goto fail;
-        }
+        ok = tg3__serialize_attributes(p->attributes, p->attributes_count, &item);
+        if (ok) ok = tg3__json_set_take(out, "attributes", &item);
     }
-    if (p->indices >= 0 && !tg3__json_set_int(out, "indices", p->indices)) goto fail;
-    if (p->material >= 0 && !tg3__json_set_int(out, "material", p->material)) goto fail;
-    if (!tg3__serialize_int(out, "mode", p->mode, TG3_MODE_TRIANGLES, wd)) goto fail;
-    if (p->targets && p->targets_count > 0) {
-        uint32_t t;
-        tg3json_value_init_array(&targets);
-        for (t = 0; t < p->targets_count; ++t) {
-            tg3json_value tgt;
-            uint32_t acount = p->target_attribute_counts ? p->target_attribute_counts[t] : 0;
-            tg3json_value_init_object(&tgt);
-            for (i = 0; i < acount; ++i) {
-                tg3json_value item;
-                tg3json_value_init_int(&item, p->targets[t][i].value);
-                if (!tg3json_object_set_take_n(&tgt,
-                                               p->targets[t][i].key.data ? p->targets[t][i].key.data : "",
-                                               p->targets[t][i].key.data ? p->targets[t][i].key.len : 0,
-                                               &item)) {
-                    tg3json_value_free(&item);
-                    tg3json_value_free(&tgt);
-                    tg3json_value_free(&targets);
-                    goto fail;
-                }
-            }
-            if (!tg3__json_push_take(&targets, &tgt)) {
-                tg3json_value_free(&tgt);
-                tg3json_value_free(&targets);
-                goto fail;
-            }
-        }
-        if (!tg3__json_set_take(out, "targets", &targets)) {
-            tg3json_value_free(&targets);
-            goto fail;
-        }
+    if (ok && p->indices >= 0) ok = tg3__json_set_int(out, "indices", p->indices);
+    if (ok && p->material >= 0) ok = tg3__json_set_int(out, "material", p->material);
+    if (ok) ok = tg3__serialize_int(out, "mode", p->mode, TG3_MODE_TRIANGLES, wd);
+    if (ok && p->targets && p->targets_count > 0) {
+        ok = tg3__serialize_targets(p, &item);
+        if (ok) ok = tg3__json_set_take(out, "targets", &item);
     }
-    if (!tg3__serialize_extras_ext(out, &p->ext)) goto fail;
+    if (ok) ok = tg3__serialize_extras_ext(out, &p->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
+}
+
+static int tg3__serialize_primitives(tg3json_value *out, const tg3_primitive *items,
+                                    uint32_t count, int wd) {
+    tg3json_value arr, item;
+    uint32_t i;
+    int ok;
+    if (!items || count == 0) return 1;
+    tg3json_value_init_array(&arr);
+    for (i = 0; i < count; ++i) {
+        ok = tg3__serialize_primitive(&items[i], wd, &item);
+        if (ok) ok = tg3__json_push_take(&arr, &item);
+        if (!ok) {
+            tg3json_value_free(&arr);
+            return 0;
+        }
+    }
+    ok = tg3__json_set_take(out, "primitives", &arr);
+    return ok;
 }
 
 static int tg3__serialize_mesh(const tg3_mesh *m, int wd, tg3json_value *out) {
-    uint32_t i;
-    tg3json_value prims;
+    int ok;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", m->name)) goto fail;
-    if (m->primitives && m->primitives_count > 0) {
-        tg3json_value_init_array(&prims);
-        for (i = 0; i < m->primitives_count; ++i) {
-            tg3json_value prim;
-            if (!tg3__serialize_primitive(&m->primitives[i], wd, &prim) ||
-                !tg3__json_push_take(&prims, &prim)) {
-                tg3json_value_free(&prim);
-                tg3json_value_free(&prims);
-                goto fail;
-            }
-        }
-        if (!tg3__json_set_take(out, "primitives", &prims)) {
-            tg3json_value_free(&prims);
-            goto fail;
-        }
+    ok = tg3__serialize_str(out, "name", m->name);
+    if (ok) ok = tg3__serialize_primitives(out, m->primitives, m->primitives_count, wd);
+    if (ok) ok = tg3__serialize_double_array(out, "weights", m->weights, m->weights_count);
+    if (ok) ok = tg3__serialize_extras_ext(out, &m->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
     }
-    if (!tg3__serialize_double_array(out, "weights", m->weights, m->weights_count) ||
-        !tg3__serialize_extras_ext(out, &m->ext)) goto fail;
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
 }
 
 static int tg3__serialize_node(const tg3_node *n, int wd, tg3json_value *out) {
-    int has_t, has_r, has_s;
+    int ok;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", n->name) ||
-        !tg3__serialize_int_array(out, "children", n->children, n->children_count)) goto fail;
-    if (n->camera >= 0 && !tg3__json_set_int(out, "camera", n->camera)) goto fail;
-    if (n->skin >= 0 && !tg3__json_set_int(out, "skin", n->skin)) goto fail;
-    if (n->mesh >= 0 && !tg3__json_set_int(out, "mesh", n->mesh)) goto fail;
-    if (n->has_matrix) {
-        if (!tg3__serialize_double_array(out, "matrix", n->matrix, 16)) goto fail;
-    } else {
-        has_t = (n->translation[0] != 0.0 || n->translation[1] != 0.0 || n->translation[2] != 0.0);
-        has_r = (n->rotation[0] != 0.0 || n->rotation[1] != 0.0 || n->rotation[2] != 0.0 || n->rotation[3] != 1.0);
-        has_s = (n->scale[0] != 1.0 || n->scale[1] != 1.0 || n->scale[2] != 1.0);
-        if ((has_t || wd) && !tg3__serialize_double_array(out, "translation", n->translation, 3)) goto fail;
-        if ((has_r || wd) && !tg3__serialize_double_array(out, "rotation", n->rotation, 4)) goto fail;
-        if ((has_s || wd) && !tg3__serialize_double_array(out, "scale", n->scale, 3)) goto fail;
+    ok = tg3__serialize_str(out, "name", n->name);
+    if (ok) ok = tg3__serialize_int_array(out, "children", n->children, n->children_count);
+    if (ok && n->camera >= 0) ok = tg3__json_set_int(out, "camera", n->camera);
+    if (ok && n->skin >= 0) ok = tg3__json_set_int(out, "skin", n->skin);
+    if (ok && n->mesh >= 0) ok = tg3__json_set_int(out, "mesh", n->mesh);
+    if (ok && n->has_matrix) ok = tg3__serialize_double_array(out, "matrix", n->matrix, 16);
+    if (ok && !n->has_matrix && (n->translation[0] != 0.0 || n->translation[1] != 0.0 ||
+               n->translation[2] != 0.0 || wd))
+        ok = tg3__serialize_double_array(out, "translation", n->translation, 3);
+    if (ok && !n->has_matrix && (n->rotation[0] != 0.0 || n->rotation[1] != 0.0 ||
+               n->rotation[2] != 0.0 || n->rotation[3] != 1.0 || wd))
+        ok = tg3__serialize_double_array(out, "rotation", n->rotation, 4);
+    if (ok && !n->has_matrix && (n->scale[0] != 1.0 || n->scale[1] != 1.0 || n->scale[2] != 1.0 || wd))
+        ok = tg3__serialize_double_array(out, "scale", n->scale, 3);
+    if (ok) ok = tg3__serialize_double_array(out, "weights", n->weights, n->weights_count);
+    if (ok) ok = tg3__serialize_extras_ext(out, &n->ext);
+    if (ok) ok = tg3__serialize_ext_int(out, "KHR_lights_punctual", "light", n->light);
+    if (ok) ok = tg3__serialize_ext_int(out, "KHR_audio", "emitter", n->emitter);
+    if (ok) ok = tg3__serialize_ext_int_array(out, "MSFT_lod", "ids", n->lods, n->lods_count);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
     }
-    if (!tg3__serialize_double_array(out, "weights", n->weights, n->weights_count) ||
-        !tg3__serialize_extras_ext(out, &n->ext)) goto fail;
-    if (!tg3__serialize_ext_int(out, "KHR_lights_punctual", "light", n->light) ||
-        !tg3__serialize_ext_int(out, "KHR_audio", "emitter", n->emitter) ||
-        !tg3__serialize_ext_int_array(out, "MSFT_lod", "ids", n->lods, n->lods_count)) goto fail;
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
+}
+
+/* A skin always has a joints array, even when the source is empty. */
+static int tg3__serialize_joints(const tg3_skin *s, int wd, tg3json_value *out) {
+    int ok;
+    (void)wd;
+    if (!s->joints) {
+        tg3json_value_init_array(out);
+        return 1;
+    }
+    ok = tg3__json_from_int_array(s->joints, s->joints_count, out);
+    return ok;
 }
 
 static int tg3__serialize_skin(const tg3_skin *s, int wd, tg3json_value *out) {
+    int ok;
     tg3json_value joints;
-    (void)wd;
     tg3json_value_init_object(out);
-    /* required, so written even if it is empty */
-    if (!tg3__json_from_int_array(s->joints, s->joints ? s->joints_count : 0, &joints)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (!tg3__serialize_str(out, "name", s->name)) {
-        tg3json_value_free(&joints);
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (!tg3__json_set_take(out, "joints", &joints) ||
-        !tg3__serialize_extras_ext(out, &s->ext)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (s->inverse_bind_matrices >= 0 &&
-        !tg3__json_set_int(out, "inverseBindMatrices", s->inverse_bind_matrices)) {
-        tg3json_value_free(out);
-        return 0;
-    }
-    if (s->skeleton >= 0 && !tg3__json_set_int(out, "skeleton", s->skeleton)) {
+    ok = tg3__serialize_str(out, "name", s->name);
+    if (ok) ok = tg3__serialize_joints(s, wd, &joints);
+    if (ok) ok = tg3__json_set_take(out, "joints", &joints);
+    if (ok) ok = tg3__serialize_extras_ext(out, &s->ext);
+    if (ok && s->inverse_bind_matrices >= 0)
+        ok = tg3__json_set_int(out, "inverseBindMatrices", s->inverse_bind_matrices);
+    if (ok && s->skeleton >= 0) ok = tg3__json_set_int(out, "skeleton", s->skeleton);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
     return 1;
+}
+
+static int tg3__serialize_channel_target(const tg3_animation_channel *c, int wd, tg3json_value *out) {
+    int ok;
+    (void)wd;
+    tg3json_value_init_object(out);
+    ok = 1;
+    if (ok && c->target.node >= 0) ok = tg3__json_set_int(out, "node", c->target.node);
+    if (ok) ok = tg3__serialize_req_str(out, "path", c->target.path);
+    if (ok) ok = tg3__serialize_extras_ext(out, &c->target.ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_channel(const tg3_animation_channel *c, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value target;
+    tg3json_value_init_object(out);
+    ok = tg3__json_set_int(out, "sampler", c->sampler);
+    if (ok) ok = tg3__serialize_channel_target(c, wd, &target);
+    if (ok) ok = tg3__json_set_take(out, "target", &target);
+    if (ok) ok = tg3__serialize_extras_ext(out, &c->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_anim_sampler(const tg3_animation_sampler *s, int wd, tg3json_value *out) {
+    int ok;
+    (void)wd;
+    tg3json_value_init_object(out);
+    ok = tg3__json_set_int(out, "input", s->input);
+    if (ok) ok = tg3__json_set_int(out, "output", s->output);
+    if (ok) ok = tg3__serialize_str(out, "interpolation", s->interpolation);
+    if (ok) ok = tg3__serialize_extras_ext(out, &s->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_channels(tg3json_value *out, const tg3_animation_channel *items,
+                                    uint32_t count, int wd) {
+    tg3json_value arr, item;
+    uint32_t i;
+    int ok;
+    if (!items || count == 0) return 1;
+    tg3json_value_init_array(&arr);
+    for (i = 0; i < count; ++i) {
+        ok = tg3__serialize_channel(&items[i], wd, &item);
+        if (ok) ok = tg3__json_push_take(&arr, &item);
+        if (!ok) {
+            tg3json_value_free(&arr);
+            return 0;
+        }
+    }
+    ok = tg3__json_set_take(out, "channels", &arr);
+    return ok;
+}
+
+static int tg3__serialize_anim_samplers(tg3json_value *out, const tg3_animation_sampler *items,
+                                    uint32_t count, int wd) {
+    tg3json_value arr, item;
+    uint32_t i;
+    int ok;
+    if (!items || count == 0) return 1;
+    tg3json_value_init_array(&arr);
+    for (i = 0; i < count; ++i) {
+        ok = tg3__serialize_anim_sampler(&items[i], wd, &item);
+        if (ok) ok = tg3__json_push_take(&arr, &item);
+        if (!ok) {
+            tg3json_value_free(&arr);
+            return 0;
+        }
+    }
+    ok = tg3__json_set_take(out, "samplers", &arr);
+    return ok;
 }
 
 static int tg3__serialize_animation(const tg3_animation *a, int wd, tg3json_value *out) {
-    uint32_t i;
-    tg3json_value channels, samplers;
+    int ok;
+    tg3json_value_init_object(out);
+    ok = tg3__serialize_str(out, "name", a->name);
+    if (ok) ok = tg3__serialize_channels(out, a->channels, a->channels_count, wd);
+    if (ok) ok = tg3__serialize_anim_samplers(out, a->samplers, a->samplers_count, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &a->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_perspective(const tg3_camera *c, int wd, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", a->name)) goto fail;
-    if (a->channels && a->channels_count > 0) {
-        tg3json_value_init_array(&channels);
-        for (i = 0; i < a->channels_count; ++i) {
-            tg3json_value ch, tgt;
-            tg3json_value_init_object(&ch);
-            tg3json_value_init_object(&tgt);
-            if (a->channels[i].target.node >= 0 &&
-                !tg3__json_set_int(&tgt, "node", a->channels[i].target.node)) {
-                tg3json_value_free(&tgt);
-                tg3json_value_free(&ch);
-                tg3json_value_free(&channels);
-                goto fail;
-            }
-            if (!tg3__json_set_int(&ch, "sampler", a->channels[i].sampler) ||
-                !tg3__serialize_req_str(&tgt, "path", a->channels[i].target.path) ||
-                !tg3__serialize_extras_ext(&tgt, &a->channels[i].target.ext) ||
-                !tg3__json_set_take(&ch, "target", &tgt) ||
-                !tg3__serialize_extras_ext(&ch, &a->channels[i].ext) ||
-                !tg3__json_push_take(&channels, &ch)) {
-                tg3json_value_free(&tgt);
-                tg3json_value_free(&ch);
-                tg3json_value_free(&channels);
-                goto fail;
-            }
-        }
-        if (!tg3__json_set_take(out, "channels", &channels)) {
-            tg3json_value_free(&channels);
-            goto fail;
-        }
+    ok = 1;
+    if (ok && c->perspective.aspect_ratio > 0.0)
+        ok = tg3__json_set_real(out, "aspectRatio", c->perspective.aspect_ratio);
+    if (ok) ok = tg3__json_set_real(out, "yfov", c->perspective.yfov);
+    if (ok && c->perspective.zfar > 0.0) ok = tg3__json_set_real(out, "zfar", c->perspective.zfar);
+    if (ok) ok = tg3__json_set_real(out, "znear", c->perspective.znear);
+    if (ok) ok = tg3__serialize_extras_ext(out, &c->perspective.ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
     }
-    if (a->samplers && a->samplers_count > 0) {
-        tg3json_value_init_array(&samplers);
-        for (i = 0; i < a->samplers_count; ++i) {
-            tg3json_value s;
-            tg3json_value_init_object(&s);
-            if (!tg3__json_set_int(&s, "input", a->samplers[i].input) ||
-                !tg3__json_set_int(&s, "output", a->samplers[i].output) ||
-                !tg3__serialize_str(&s, "interpolation", a->samplers[i].interpolation) ||
-                !tg3__serialize_extras_ext(&s, &a->samplers[i].ext) ||
-                !tg3__json_push_take(&samplers, &s)) {
-                tg3json_value_free(&s);
-                tg3json_value_free(&samplers);
-                goto fail;
-            }
-        }
-        if (!tg3__json_set_take(out, "samplers", &samplers)) {
-            tg3json_value_free(&samplers);
-            goto fail;
-        }
-    }
-    if (!tg3__serialize_extras_ext(out, &a->ext)) goto fail;
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
+}
+
+static int tg3__serialize_orthographic(const tg3_camera *c, int wd, tg3json_value *out) {
+    int ok;
+    (void)wd;
+    tg3json_value_init_object(out);
+    ok = tg3__json_set_real(out, "xmag", c->orthographic.xmag);
+    if (ok) ok = tg3__json_set_real(out, "ymag", c->orthographic.ymag);
+    if (ok) ok = tg3__json_set_real(out, "zfar", c->orthographic.zfar);
+    if (ok) ok = tg3__json_set_real(out, "znear", c->orthographic.znear);
+    if (ok) ok = tg3__serialize_extras_ext(out, &c->orthographic.ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
 }
 
 static int tg3__serialize_camera(const tg3_camera *c, int wd, tg3json_value *out) {
-    tg3json_value tmp;
-    (void)wd;
+    int ok;
+    tg3json_value item;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", c->name) ||
-        !tg3__serialize_req_str(out, "type", c->type)) goto fail;
-    if (c->type.data && tg3_str_equals_cstr(c->type, "perspective")) {
-        tg3json_value_init_object(&tmp);
-        if ((c->perspective.aspect_ratio > 0.0 &&
-             !tg3__json_set_real(&tmp, "aspectRatio", c->perspective.aspect_ratio)) ||
-            !tg3__json_set_real(&tmp, "yfov", c->perspective.yfov) ||
-            (c->perspective.zfar > 0.0 &&
-             !tg3__json_set_real(&tmp, "zfar", c->perspective.zfar)) ||
-            !tg3__json_set_real(&tmp, "znear", c->perspective.znear) ||
-            !tg3__serialize_extras_ext(&tmp, &c->perspective.ext) ||
-            !tg3__json_set_take(out, "perspective", &tmp)) {
-            tg3json_value_free(&tmp);
-            goto fail;
-        }
-    } else if (c->type.data && tg3_str_equals_cstr(c->type, "orthographic")) {
-        tg3json_value_init_object(&tmp);
-        if (!tg3__json_set_real(&tmp, "xmag", c->orthographic.xmag) ||
-            !tg3__json_set_real(&tmp, "ymag", c->orthographic.ymag) ||
-            !tg3__json_set_real(&tmp, "zfar", c->orthographic.zfar) ||
-            !tg3__json_set_real(&tmp, "znear", c->orthographic.znear) ||
-            !tg3__serialize_extras_ext(&tmp, &c->orthographic.ext) ||
-            !tg3__json_set_take(out, "orthographic", &tmp)) {
-            tg3json_value_free(&tmp);
-            goto fail;
-        }
+    ok = tg3__serialize_str(out, "name", c->name);
+    if (ok) ok = tg3__serialize_req_str(out, "type", c->type);
+    if (ok && c->type.data && tg3__str_eq_cstr(&c->type, "perspective")) {
+        ok = tg3__serialize_perspective(c, wd, &item);
+        if (ok) ok = tg3__json_set_take(out, "perspective", &item);
+    } else if (ok && c->type.data && tg3__str_eq_cstr(&c->type, "orthographic")) {
+        ok = tg3__serialize_orthographic(c, wd, &item);
+        if (ok) ok = tg3__json_set_take(out, "orthographic", &item);
     }
-    if (!tg3__serialize_extras_ext(out, &c->ext)) goto fail;
+    if (ok) ok = tg3__serialize_extras_ext(out, &c->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
 }
 
 static int tg3__serialize_scene(const tg3_scene *s, int wd, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", s->name) ||
-        !tg3__serialize_int_array(out, "nodes", s->nodes, s->nodes_count) ||
-        !tg3__serialize_extras_ext(out, &s->ext) ||
-        !tg3__serialize_ext_int_array(out, "KHR_audio", "emitters", s->audio_emitters, s->audio_emitters_count)) {
+    ok = tg3__serialize_str(out, "name", s->name);
+    if (ok) ok = tg3__serialize_int_array(out, "nodes", s->nodes, s->nodes_count);
+    if (ok) ok = tg3__serialize_extras_ext(out, &s->ext);
+    if (ok)
+        ok = tg3__serialize_ext_int_array(out, "KHR_audio", "emitters", s->audio_emitters, s->audio_emitters_count);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_spot(const tg3_light *l, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value_init_object(out);
+    ok = tg3__serialize_double(out, "innerConeAngle", l->spot.inner_cone_angle, 0.0, wd);
+    if (ok) ok = tg3__serialize_double(out, "outerConeAngle", l->spot.outer_cone_angle, 0.7853981634, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &l->spot.ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4717,39 +4922,54 @@ static int tg3__serialize_scene(const tg3_scene *s, int wd, tg3json_value *out) 
 }
 
 static int tg3__serialize_light(const tg3_light *l, int wd, tg3json_value *out) {
-    tg3json_value spot;
+    int ok;
+    tg3json_value item;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", l->name) ||
-        !tg3__serialize_req_str(out, "type", l->type) ||
-        !tg3__serialize_double(out, "intensity", l->intensity, 1.0, wd) ||
-        !tg3__serialize_double(out, "range", l->range, 0.0, wd)) goto fail;
-    if ((l->color[0] != 1.0 || l->color[1] != 1.0 || l->color[2] != 1.0 || wd) &&
-        !tg3__serialize_double_array(out, "color", l->color, 3)) goto fail;
-    if (l->type.data && tg3_str_equals_cstr(l->type, "spot")) {
-        tg3json_value_init_object(&spot);
-        if (!tg3__serialize_double(&spot, "innerConeAngle", l->spot.inner_cone_angle, 0.0, wd) ||
-            !tg3__serialize_double(&spot, "outerConeAngle", l->spot.outer_cone_angle, 0.7853981634, wd) ||
-            !tg3__serialize_extras_ext(&spot, &l->spot.ext) ||
-            !tg3__json_set_take(out, "spot", &spot)) {
-            tg3json_value_free(&spot);
-            goto fail;
-        }
+    ok = tg3__serialize_str(out, "name", l->name);
+    if (ok) ok = tg3__serialize_req_str(out, "type", l->type);
+    if (ok) ok = tg3__serialize_double(out, "intensity", l->intensity, 1.0, wd);
+    if (ok) ok = tg3__serialize_double(out, "range", l->range, 0.0, wd);
+    if (ok && (l->color[0] != 1.0 || l->color[1] != 1.0 || l->color[2] != 1.0 || wd))
+        ok = tg3__serialize_double_array(out, "color", l->color, 3);
+    if (ok && l->type.data && tg3__str_eq_cstr(&l->type, "spot")) {
+        ok = tg3__serialize_spot(l, wd, &item);
+        if (ok) ok = tg3__json_set_take(out, "spot", &item);
     }
-    if (!tg3__serialize_extras_ext(out, &l->ext)) goto fail;
+    if (ok) ok = tg3__serialize_extras_ext(out, &l->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
 }
 
 static int tg3__serialize_audio_source(const tg3_audio_source *a, int wd, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "name", a->name) ||
-        !tg3__serialize_str(out, "uri", a->uri) ||
-        (a->buffer_view >= 0 && !tg3__json_set_int(out, "bufferView", a->buffer_view)) ||
-        !tg3__serialize_str(out, "mimeType", a->mime_type) ||
-        !tg3__serialize_extras_ext(out, &a->ext)) {
+    ok = tg3__serialize_str(out, "name", a->name);
+    if (ok) ok = tg3__serialize_str(out, "uri", a->uri);
+    if (ok && a->buffer_view >= 0) ok = tg3__json_set_int(out, "bufferView", a->buffer_view);
+    if (ok) ok = tg3__serialize_str(out, "mimeType", a->mime_type);
+    if (ok) ok = tg3__serialize_extras_ext(out, &a->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+static int tg3__serialize_positional(const tg3_positional_emitter *p, int wd, tg3json_value *out) {
+    int ok;
+    tg3json_value_init_object(out);
+    ok = tg3__serialize_double(out, "coneInnerAngle", p->cone_inner_angle, 6.283185307179586, wd);
+    if (ok) ok = tg3__serialize_double(out, "coneOuterAngle", p->cone_outer_angle, 6.283185307179586, wd);
+    if (ok) ok = tg3__serialize_double(out, "coneOuterGain", p->cone_outer_gain, 0.0, wd);
+    if (ok) ok = tg3__serialize_double(out, "maxDistance", p->max_distance, 100.0, wd);
+    if (ok) ok = tg3__serialize_double(out, "refDistance", p->ref_distance, 1.0, wd);
+    if (ok) ok = tg3__serialize_double(out, "rolloffFactor", p->rolloff_factor, 1.0, wd);
+    if (ok) ok = tg3__serialize_extras_ext(out, &p->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
@@ -4757,75 +4977,69 @@ static int tg3__serialize_audio_source(const tg3_audio_source *a, int wd, tg3jso
 }
 
 static int tg3__serialize_audio_emitter(const tg3_audio_emitter *e, int wd, tg3json_value *out) {
-    const tg3_positional_emitter *p = &e->positional;
-    tg3json_value pos;
+    int ok;
+    tg3json_value item;
     tg3json_value_init_object(out);
-    tg3json_value_init_object(&pos);
-    if (!tg3__serialize_str(out, "name", e->name) ||
-        !tg3__serialize_double(out, "gain", e->gain, 1.0, wd) ||
-        !tg3__serialize_bool(out, "loop", e->loop, 0, wd) ||
-        !tg3__serialize_bool(out, "playing", e->playing, 0, wd) ||
-        !tg3__serialize_str(out, "type", e->type) ||
-        !tg3__serialize_str(out, "distanceModel", e->distance_model) ||
-        (e->source >= 0 && !tg3__json_set_int(out, "source", e->source)) ||
-        !tg3__serialize_double(&pos, "coneInnerAngle", p->cone_inner_angle, 6.283185307179586, wd) ||
-        !tg3__serialize_double(&pos, "coneOuterAngle", p->cone_outer_angle, 6.283185307179586, wd) ||
-        !tg3__serialize_double(&pos, "coneOuterGain", p->cone_outer_gain, 0.0, wd) ||
-        !tg3__serialize_double(&pos, "maxDistance", p->max_distance, 100.0, wd) ||
-        !tg3__serialize_double(&pos, "refDistance", p->ref_distance, 1.0, wd) ||
-        !tg3__serialize_double(&pos, "rolloffFactor", p->rolloff_factor, 1.0, wd) ||
-        !tg3__serialize_extras_ext(&pos, &p->ext) ||
-        (tg3json_object_size(&pos) > 0 && !tg3__json_set_take(out, "positional", &pos)) ||
-        !tg3__serialize_extras_ext(out, &e->ext)) {
-        tg3json_value_free(&pos);
+    ok = tg3__serialize_str(out, "name", e->name);
+    if (ok) ok = tg3__serialize_double(out, "gain", e->gain, 1.0, wd);
+    if (ok) ok = tg3__serialize_bool(out, "loop", e->loop, 0, wd);
+    if (ok) ok = tg3__serialize_bool(out, "playing", e->playing, 0, wd);
+    if (ok) ok = tg3__serialize_str(out, "type", e->type);
+    if (ok) ok = tg3__serialize_str(out, "distanceModel", e->distance_model);
+    if (ok && e->source >= 0) ok = tg3__json_set_int(out, "source", e->source);
+    if (ok) ok = tg3__serialize_positional(&e->positional, wd, &item);
+    if (ok && tg3json_object_size(&item) > 0) ok = tg3__json_set_take(out, "positional", &item);
+    if (ok) ok = tg3__serialize_extras_ext(out, &e->ext);
+    if (!ok) {
         tg3json_value_free(out);
         return 0;
     }
-    tg3json_value_free(&pos); /* empty if it was used */
     return 1;
 }
 
 static int tg3__serialize_file(const tg3_file *f, int wd, tg3json_value *out) {
+    int ok;
     (void)wd;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_str(out, "uri", f->uri) ||
-        !tg3__serialize_str(out, "mimeType", f->mime_type) ||
-        !tg3__serialize_extras_ext(out, &f->ext)) goto fail;
+    ok = tg3__serialize_str(out, "uri", f->uri);
+    if (ok) ok = tg3__serialize_str(out, "mimeType", f->mime_type);
+    if (ok) ok = tg3__serialize_extras_ext(out, &f->ext);
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
 }
 
 static int tg3__serialize_model(const tg3_model *model, int wd,
                                 int embed_images, int embed_buffers,
                                 tg3json_value *out) {
+    int ok;
     tg3json_value asset, arr, item, *ext;
     uint32_t i;
     tg3json_value_init_object(out);
-    if (!tg3__serialize_asset(&model->asset, wd, &asset) ||
-        !tg3__json_set_take(out, "asset", &asset)) goto fail;
-    if (model->default_scene >= 0 && !tg3__json_set_int(out, "scene", model->default_scene)) goto fail;
-    if (!tg3__serialize_string_array(out, "extensionsUsed", model->extensions_used, model->extensions_used_count) ||
-        !tg3__serialize_string_array(out, "extensionsRequired", model->extensions_required, model->extensions_required_count) ||
-        !tg3__serialize_int_array(out, "thumbnails", model->thumbnails, model->thumbnails_count)) goto fail;
+    ok = tg3__serialize_asset(&model->asset, wd, &asset);
+    if (ok) ok = tg3__json_set_take(out, "asset", &asset);
+    if (ok && model->default_scene >= 0) ok = tg3__json_set_int(out, "scene", model->default_scene);
+    if (ok)
+        ok = tg3__serialize_string_array(out, "extensionsUsed", model->extensions_used, model->extensions_used_count);
+    if (ok)
+        ok = tg3__serialize_string_array(out, "extensionsRequired", model->extensions_required, model->extensions_required_count);
+    if (ok) ok = tg3__serialize_int_array(out, "thumbnails", model->thumbnails, model->thumbnails_count);
 
+/* Each record writer releases a partial item on failure. The take helpers
+ * consume their argument on both paths. Only an unfinished array remains. */
 #define TG3__SERIALIZE_ARRAY_INTO(obj, json_key, arr_ptr, arr_count, fn, ...) \
     do { \
-        if ((arr_ptr) && (arr_count) > 0) { \
+        if (ok && (arr_ptr) && (arr_count) > 0) { \
             tg3json_value_init_array(&arr); \
             for (i = 0; i < (arr_count); ++i) { \
-                tg3json_value_init_null(&item); \
-                if (!fn(&(arr_ptr)[i], __VA_ARGS__, &item) || !tg3__json_push_take(&arr, &item)) { \
-                    tg3json_value_free(&item); \
-                    tg3json_value_free(&arr); \
-                    goto fail; \
-                } \
+                ok = fn(&(arr_ptr)[i], __VA_ARGS__, &item); \
+                if (ok) ok = tg3__json_push_take(&arr, &item); \
+                if (!ok) break; \
             } \
-            if (!tg3__json_set_take(obj, json_key, &arr)) { \
-                tg3json_value_free(&arr); \
-                goto fail; \
-            } \
+            if (ok) ok = tg3__json_set_take(obj, json_key, &arr); \
+            else tg3json_value_free(&arr); \
         } \
     } while (0)
 
@@ -4847,15 +5061,16 @@ static int tg3__serialize_model(const tg3_model *model, int wd,
     TG3__SERIALIZE_ARRAY_FIELD("scenes", model->scenes, model->scenes_count, tg3__serialize_scene, wd);
     TG3__SERIALIZE_ARRAY_FIELD("files", model->files, model->files_count, tg3__serialize_file, wd);
 
-    if (!tg3__serialize_extras_ext(out, &model->ext)) goto fail;
+    if (ok) ok = tg3__serialize_extras_ext(out, &model->ext);
 
     /* Sections inside extensions. A parsed model has their source text in
      * model->ext, with members that the structs do not have, so that is kept. */
 #define TG3__SERIALIZE_EXT_FIELD(ext_name, json_key, arr_ptr, arr_count, fn) \
     do { \
-        if ((arr_ptr) && (arr_count) > 0) { \
-            if (!tg3__json_ensure_ext(out, ext_name, &ext)) goto fail; \
-            if (!tg3json_object_get(ext, json_key)) \
+        if (ok && (arr_ptr) && (arr_count) > 0) { \
+            ext = tg3__json_ensure_ext(out, ext_name); \
+            if (!ext) ok = 0; \
+            else if (!tg3json_object_get(ext, json_key)) \
                 TG3__SERIALIZE_ARRAY_INTO(ext, json_key, arr_ptr, arr_count, fn, wd); \
         } \
     } while (0)
@@ -4867,10 +5082,11 @@ static int tg3__serialize_model(const tg3_model *model, int wd,
 #undef TG3__SERIALIZE_EXT_FIELD
 #undef TG3__SERIALIZE_ARRAY_FIELD
 #undef TG3__SERIALIZE_ARRAY_INTO
+    if (!ok) {
+        tg3json_value_free(out);
+        return 0;
+    }
     return 1;
-fail:
-    tg3json_value_free(out);
-    return 0;
 }
 
 /* JSON has no NaN/Infinity literal: the stringifier would emit `null`, which
@@ -4907,7 +5123,10 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
     tg3_write_options default_opts;
     tg3json_value root;
     char *json_str;
+    /* Addressable slots for the lengths written by the two helpers. */
+    size_t json_size[1];
     size_t json_len;
+    int ok;
     if (out_data) *out_data = NULL;
     if (out_size) *out_size = 0;
     if (!model || !out_data || !out_size) return TG3_ERR_WRITE_FAILED;
@@ -4915,8 +5134,9 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
         tg3_write_options_init(&default_opts);
         options = &default_opts;
     }
-    if (!tg3__serialize_model(model, options->serialize_defaults,
-                              options->embed_images, options->embed_buffers, &root)) {
+    ok = tg3__serialize_model(model, options->serialize_defaults,
+                              options->embed_images, options->embed_buffers, &root);
+    if (!ok) {
         tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
                         "Failed to serialize model to JSON tree", NULL, -1);
         return TG3_ERR_OUT_OF_MEMORY;
@@ -4928,18 +5148,19 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
                         NULL, -1);
         return TG3_ERR_SERIALIZE_FAILED;
     }
-    json_str = options->pretty_print
-        ? tg3json_stringify_pretty(&root, 2, &json_len)
-        : tg3json_stringify(&root, &json_len);
+    if (options->pretty_print) json_str = tg3json_stringify_pretty(&root, 2, json_size);
+    else json_str = tg3json_stringify(&root, json_size);
     tg3json_value_free(&root);
     if (!json_str) {
         tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
                         "Failed to stringify JSON output", NULL, -1);
         return TG3_ERR_OUT_OF_MEMORY;
     }
+    json_len = json_size[0];
     if (options->write_binary) {
         tg3__glb_frame f;
-        uint64_t total = 0;
+        uint64_t layout_size[1];
+        uint64_t total;
         uint64_t i;
         const uint8_t *bin_data = NULL;
         uint64_t bin_len = 0;
@@ -4948,10 +5169,12 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
             bin_data = model->buffers[0].data.data;
             bin_len = model->buffers[0].data.count;
         }
-        if (!tg3__glb_layout((uint64_t)json_len, bin_len, options->write_glb_64bit ? 1 : 0,
-                             &f, &total) ||
-            (uint64_t)(size_t)total != total) {
-            TINYGLTF3_FREE(json_str);
+        layout_size[0] = 0;
+        ok = tg3__glb_layout((uint64_t)json_len, bin_len, options->write_glb_64bit ? 1 : 0,
+                             &f, layout_size);
+        total = layout_size[0];
+        if (!ok || (uint64_t)(size_t)total != total) {
+            tg3__sys_free(json_str);
             tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_WRITE_FAILED,
                             options->write_glb_64bit
                                 ? "GLB output size overflows"
@@ -4959,34 +5182,35 @@ TINYGLTF3_API tg3_error_code tg3_write_to_memory(const tg3_model *model, tg3_err
                             NULL, -1);
             return TG3_ERR_WRITE_FAILED;
         }
-        glb = (uint8_t *)TINYGLTF3_MALLOC((size_t)total);
+        glb = (uint8_t *)tg3__sys_alloc((size_t)total);
         if (!glb) {
-            TINYGLTF3_FREE(json_str);
+            tg3__sys_free(json_str);
             tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
                             "OOM allocating GLB output", NULL, -1);
             return TG3_ERR_OUT_OF_MEMORY;
         }
         tg3__glb_write_headers(glb, &f, total);
-        TINYGLTF3_MEMCPY(glb + f.json_off, json_str, json_len);
+        TINYGLTF3_MEMCPY(&glb[f.json_off], json_str, json_len);
         for (i = (uint64_t)json_len; i < f.json_len; ++i) glb[f.json_off + i] = ' ';
         if (f.has_bin) {
-            TINYGLTF3_MEMCPY(glb + f.bin_off, bin_data, (size_t)bin_len);
+            TINYGLTF3_MEMCPY(&glb[f.bin_off], bin_data, (size_t)bin_len);
             for (i = bin_len; i < f.bin_len; ++i) glb[f.bin_off + i] = 0;
         }
-        TINYGLTF3_FREE(json_str);
+        tg3__sys_free(json_str);
         *out_data = glb;
         *out_size = total;
         return TG3_OK;
     } else {
-        uint8_t *data = (uint8_t *)TINYGLTF3_MALLOC(json_len);
+        uint8_t *data;
+        data = (uint8_t *)tg3__sys_alloc(json_len);
         if (!data) {
-            TINYGLTF3_FREE(json_str);
+            tg3__sys_free(json_str);
             tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
                             "OOM allocating JSON output", NULL, -1);
             return TG3_ERR_OUT_OF_MEMORY;
         }
         TINYGLTF3_MEMCPY(data, json_str, json_len);
-        TINYGLTF3_FREE(json_str);
+        tg3__sys_free(json_str);
         *out_data = data;
         *out_size = (uint64_t)json_len;
         return TG3_OK;
@@ -5055,10 +5279,10 @@ TINYGLTF3_API tg3_error_code tg3_writer_begin(tg3_writer *w, const tg3_asset *as
 }
 
 static tg3_error_code tg3__writer_add_item(tg3_writer *w, const char *json_key, const tg3json_value *item) {
-    tg3json_value *arr = NULL;
+    tg3json_value *arr;
     if (!w || !w->begun) return TG3_ERR_WRITE_FAILED;
-    if (!tg3__json_ensure_array(&w->root, json_key, &arr) ||
-        !tg3json_array_append_copy(arr, item)) {
+    arr = tg3__json_ensure_array(&w->root, json_key);
+    if (!arr || !tg3json_array_append_copy(arr, item)) {
         return TG3_ERR_OUT_OF_MEMORY;
     }
     return TG3_OK;

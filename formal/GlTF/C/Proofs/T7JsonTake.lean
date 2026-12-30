@@ -64,7 +64,9 @@ theorem json_set_take_correct {b o s so kb ko : Nat} {blk src : Block} {ptr : Va
     ∃ lc' out r, ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3__json_set_take.body
       (.ret (some r)) ⟨lc', out, false⟩ ∧
       ((r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds) ∨
+        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+          ((es.find? fun e => e.1 == key) = none → kb ≠ b → kb ≠ s → out kb = m kb) ∧
+          ObjectEffect m out b s (reserveOldIds ptr ++ (ids ++ children)) outIds) ∨
        (r = .int IntTy.i32 0 ∧
         ∃ out1, ObjFieldsAt out1 b o es ∧ VFreePost out1 out s so children)) := by
   have hargs1 : EvArgs Gen.prog ⟨lc, m, false⟩ [(.var 0), (.var 1), (.var 2)] [.ptr b o, kp, .ptr s so] :=
@@ -124,7 +126,7 @@ theorem json_push_take_correct {b o s so : Nat} {blk src : Block} {ptr : Val}
     ∃ lc' out r, ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3__json_push_take.body
       (.ret (some r)) ⟨lc', out, false⟩ ∧
       ((r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ d, m d = none ∧ ValAt out b o (.array (vs ++ [v])) (d :: (ids ++ children)) ∧
+        ∃ d, m d = none ∧ d < stackBlockBase ∧ ValAt out b o (.array (vs ++ [v])) (d :: (ids ++ children)) ∧
         (∀ a ∈ reserveOldIds ptr, out a = none) ∧
         (∀ x, x ≠ b → x ≠ s → x ≠ d → x ∉ reserveOldIds ptr → x ≠ allocMetaBlockId →
           out x = m x)) ∨
@@ -197,7 +199,9 @@ theorem json_set_take_call_dst {b o s so kb ko d : Nat} {blk src : Block} {ptr :
       ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 293 [a0, a1, a2]) .normal
         ⟨lc.upd d r, out, false⟩ ∧
       ((r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds) ∨
+        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+          ((es.find? fun e => e.1 == key) = none → kb ≠ b → kb ≠ s → out kb = m kb) ∧
+          ObjectEffect m out b s (reserveOldIds ptr ++ (ids ++ children)) outIds) ∨
        (r = .int IntTy.i32 0 ∧
         ∃ out1, ObjFieldsAt out1 b o es ∧ VFreePost out1 out s so children)) := by
   have hargs : EvArgs Gen.prog ⟨lc, m, false⟩ [a0, a1, a2] [.ptr b o, kp, .ptr s so] :=
@@ -229,7 +233,7 @@ theorem json_push_take_call_dst {b o s so d : Nat} {blk src : Block} {ptr : Val}
       ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 294 [a0, a1]) .normal
         ⟨lc.upd d r, out, false⟩ ∧
       ((r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ d, m d = none ∧ ValAt out b o (.array (vs ++ [v])) (d :: (ids ++ children)) ∧
+        ∃ d, m d = none ∧ d < stackBlockBase ∧ ValAt out b o (.array (vs ++ [v])) (d :: (ids ++ children)) ∧
         (∀ a ∈ reserveOldIds ptr, out a = none) ∧
         (∀ x, x ≠ b → x ≠ s → x ≠ d → x ∉ reserveOldIds ptr → x ≠ allocMetaBlockId →
           out x = m x)) ∨

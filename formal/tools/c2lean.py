@@ -354,6 +354,80 @@ FUNCTIONS = [
     "tg3json_stringify",
     "tg3json_stringify_pretty",
     "tg3json__stringify_result",
+    # T7: model serializer helpers
+    "tg3__json_set_int",
+    "tg3__json_set_real",
+    "tg3__json_set_bool",
+    "tg3__json_set_string_n",
+    "tg3__json_set_string",
+    "tg3__json_array_append_int",
+    "tg3__json_array_append_real",
+    "tg3__json_ensure_object",
+    "tg3__json_ensure_ext",
+    "tg3__json_ensure_array",
+    "tg3__serialize_str",
+    "tg3__serialize_req_str",
+    "tg3__serialize_int",
+    "tg3__serialize_uint64",
+    "tg3__serialize_double",
+    "tg3__serialize_ext_int",
+    "tg3__serialize_bool",
+    "tg3__json_from_double_array",
+    "tg3__json_from_int_array",
+    "tg3__json_from_string_array",
+    "tg3__serialize_double_array",
+    "tg3__serialize_int_array",
+    "tg3__serialize_ext_int_array",
+    "tg3__serialize_string_array",
+    "tg3__value_to_json",
+    "tg3__serialize_extras_ext",
+    "tg3__serialize_texture_info",
+    "tg3__serialize_normal_texture_info",
+    "tg3__serialize_occlusion_texture_info",
+    "tg3_write_options_init",
+    "tg3__serialize_asset",
+    "tg3__serialize_buffer",
+    "tg3__serialize_buffer_view",
+    "tg3__serialize_accessor",
+    "tg3__serialize_sparse_indices",
+    "tg3__serialize_sparse_values",
+    "tg3__serialize_sparse",
+    "tg3__accessor_type_to_string",
+    "tg3__make_buffer_uri",
+    "tg3__serialize_embedded_uri",
+    "tg3__serialize_image",
+    "tg3__serialize_sampler",
+    "tg3__serialize_texture",
+    "tg3__serialize_audio_source",
+    "tg3__serialize_file",
+    "tg3__serialize_pbr",
+    "tg3__serialize_material",
+    "tg3__serialize_attributes",
+    "tg3__serialize_targets",
+    "tg3__serialize_primitive",
+    "tg3__serialize_primitives",
+    "tg3__serialize_mesh",
+    "tg3__serialize_node",
+    "tg3__serialize_skin",
+    "tg3__serialize_channel",
+    "tg3__serialize_anim_sampler",
+    "tg3__serialize_channels",
+    "tg3__serialize_anim_samplers",
+    "tg3__serialize_animation",
+    "tg3__serialize_perspective",
+    "tg3__serialize_orthographic",
+    "tg3__serialize_camera",
+    "tg3__serialize_scene",
+    "tg3__serialize_spot",
+    "tg3__serialize_light",
+    "tg3__serialize_positional",
+    "tg3__serialize_audio_emitter",
+    "tg3__serialize_model",
+    "tg3_write_to_memory",
+    "tg3__serialize_channel_target",
+    "tg3__serialize_joints",
+    "tg3json__bn_scale10",
+    "tg3json__dtoa_c",
 ]
 
 # Functions outside the proof: the JSON writer. They get ids that are not in `Gen.prog`, and calling an unknown
@@ -366,11 +440,14 @@ EXTERNAL = {"tg3__store_original_json": 1000000}
 # translated is still rejected.
 SINKS = ("tg3__error_push", "tg3__error_pushf")
 
-# The allocator wrappers of the JSON lexer and the error stack: MiniC `.alloc` / `.free` primitives
-# (their bodies are the trust boundary, like the arena's user callbacks).
+# The allocator wrappers of the JSON lexer and the error stack, plus the libc
+# `malloc`/`free` used by the writer's output buffers: MiniC `.alloc` /
+# `.freeAny` primitives (their bodies are the trust boundary, like the arena's
+# user callbacks).
 JSON_ALLOC = {"tg3json__mem_alloc": "alloc", "tg3json__mem_free": "free",
               "tg3json__mem_free_any": "freeAny",
-              "tg3__sys_alloc": "alloc", "tg3__sys_free": "freeAny"}
+              "tg3__sys_alloc": "alloc", "tg3__sys_free": "freeAny",
+              "malloc": "alloc", "free": "freeAny"}
 
 # String literals live in one read-only block at this index.
 LIT_BLOCK = 4096
@@ -508,10 +585,11 @@ def scalar_ty(t, node=None):
 
 
 class FnTranslator:
-    def __init__(self, ctx, fn, fids):
+    def __init__(self, ctx, fn, fids, stack_fns=frozenset()):
         self.ctx = ctx
         self.fn = fn
         self.fids = fids
+        self.stack_fns = frozenset(stack_fns)
         self.vars = {}  # decl name+id -> int
         self.names = []
         self.loops = []  # hoisted loop statements (name, lean term)
@@ -704,6 +782,8 @@ class FnTranslator:
             if builtin is not None:
                 return builtin
             fid, args = self.call_parts(n)
+            if fid in self.stack_fns:
+                die("call to a stack-using function inside an expression", n)
             return f"(.call {fid} [{', '.join(args)}])"
         if k in ("MemberExpr", "ArraySubscriptExpr"):
             lv = self.lvalue(n)
@@ -766,6 +846,8 @@ class FnTranslator:
         if callee["kind"] != "DeclRefExpr":
             return None
         name = callee["referencedDecl"].get("name")
+        if name in ("tg3__serialize_str", "tg3__serialize_req_str"):  # call_parts handles the struct argument
+            return None
         args = [self.rvalue(x) for x in n["inner"][1:]]
         if name in ("memcmp", "__builtin_memcmp", "tg3__memcmp"):
             if len(args) != 3:
@@ -833,18 +915,10 @@ class FnTranslator:
         (`extStep`).  The function pointer is passed as the first argument,
         so that a null one is UB.  `user_data`, and the index of a stream
         element, are only passed through, so they are left out.
-        `tg3json__dtoa_c(value, buf)` (host `snprintf`/float conversion, not
-        translated) is modelled by the `.dtoa` oracle external call taking
-        `[value, buf]` and returning the end pointer.  Returns
-        (kind, args) or None."""
+        Returns (kind, args) or None."""
         callee = n["inner"][0]
         while callee["kind"] in ("ImplicitCastExpr", "ParenExpr"):
             callee = callee["inner"][0]
-        if callee["kind"] == "DeclRefExpr" and callee.get("referencedDecl", {}).get("name") == "tg3json__dtoa_c":
-            params = n["inner"][1:]
-            if len(params) != 2:
-                die("dtoa_c arity", n)
-            return ".dtoa", [self.rvalue(x) for x in params]
         if callee["kind"] != "MemberExpr":
             return None
         name = callee.get("name")
@@ -898,7 +972,19 @@ class FnTranslator:
             return EXTERNAL[name], [self.rvalue(x) for x in n["inner"][1:]]
         if name not in self.fids:
             die(f"call to untranslated function {name}", n)
-        return self.fids[name], [self.rvalue(x) for x in n["inner"][1:]]
+        args = n["inner"][1:]
+        # Functions 310 and 311 read both fields of the by-value tg3_str before
+        # any write. The MiniC parameter denotes the input field's address.
+        # Keep this lowering specific to this read-only use.
+        if name in ("tg3__serialize_str", "tg3__serialize_req_str"):
+            value = args[2]
+            if (value["kind"] != "ImplicitCastExpr" or value["castKind"] != "LValueToRValue"
+                    or strip_quals(ctype(value)) != "struct tg3_str"
+                    or value["inner"][0]["kind"] != "MemberExpr"):
+                die(f"expected a tg3_str member for {name}", value)
+            field = self.lvalue(value["inner"][0])
+            return self.fids[name], [self.rvalue(args[0]), self.rvalue(args[1]), field[1]]
+        return self.fids[name], [self.rvalue(x) for x in args]
 
     # ---- statements ----------------------------------------------------
     def assign(self, lv, rhs_lean, n):
@@ -1003,7 +1089,8 @@ class FnTranslator:
                 # pointer-to-pointer casts are no-ops on MiniC pointers, so
                 # `p = (T *)f(...)` is still a statement-level call
                 fid, args = self.call_parts(rr)
-                return f"(.call (some {lv[1]}) {fid} [{', '.join(args)}])"
+                kind = "callS" if fid in self.stack_fns else "call"
+                return f"(.{kind} (some {lv[1]}) {fid} [{', '.join(args)}])"
             return self.assign(lv, self.rvalue(rhs), n)
         if k == "CompoundAssignOperator":
             lhs, rhs = n["inner"]
@@ -1049,7 +1136,8 @@ class FnTranslator:
             if xc is not None:
                 return f"(.ext {xc[0]} none [{', '.join(xc[1])}])"
             fid, args = self.call_parts(n)
-            return f"(.call none {fid} [{', '.join(args)}])"
+            kind = "callS" if fid in self.stack_fns else "call"
+            return f"(.{kind} none {fid} [{', '.join(args)}])"
         if k in ("CStyleCastExpr",) and n["castKind"] == "ToVoid":
             inner = n["inner"][0]
             while inner["kind"] in ("ParenExpr",):
@@ -1296,6 +1384,24 @@ def collect_records(ast):
     walk(ast)
 
 
+def stack_using_fns(out):
+    """Functions that allocate local stack blocks, directly or transitively."""
+    texts = [" ".join([body] + [t for _, t in loops]) for _, _, body, _, loops in out]
+    direct = re.compile(r"\(\.ext \(\.stack ")
+    call_any = re.compile(r"\(\.(?:call|callS) (?:none |\(some \d+\) )?(\d+) \[")
+    stack = {i for i, t in enumerate(texts) if direct.search(t)}
+    # `tg3json__dtoa_c` (372) is called through `.callS`, so it cleans its
+    # own stack blocks.  A function whose only stack-using callee is 372
+    # therefore does not itself need the cleaning call form.
+    while True:
+        more = {i for i, t in enumerate(texts) if i not in stack
+                and any(int(c) in stack and int(c) != 372 for c in call_any.findall(t))}
+        if not more:
+            break
+        stack |= more
+    return stack
+
+
 def check_expr_calls(out):
     """Expression-level calls run read-only in MiniC (a write is UB there), so
     a call to a function that writes, allocates or frees must be a statement
@@ -1303,7 +1409,7 @@ def check_expr_calls(out):
     term that is always UB."""
     texts = [" ".join([body] + [t for _, t in loops]) for _, _, body, _, loops in out]
     write_op = re.compile(r"\(\.(?:store|alloc|free|freeAny|memcpy|sink|ext)\b")
-    callee = re.compile(r"\(\.call (?:none |\(some \d+\) )?(\d+) \[")
+    callee = re.compile(r"\(\.(?:call|callS) (?:none |\(some \d+\) )?(\d+) \[")
     expr_call = re.compile(r"\(\.call (\d+) \[")
     writers = {i for i, t in enumerate(texts) if write_op.search(t)}
     while True:
@@ -1337,15 +1443,24 @@ def generate():
     fids = {name: i for i, name in enumerate(FUNCTIONS)}
     layout = Layout()
     ctx = Ctx(enums, layout)
-    # Two passes: collect layout queries, probe, then emit with real numbers.
-    for _ in range(2):
+    # First collect layout queries, probe, then emit with real numbers and the
+    # transitive set of functions that own local stack blocks (calls to those
+    # use the cleaning `.callS` form).
+    stack_fns = set()
+    for _ in range(6):
         out = []
         for name in FUNCTIONS:
-            tr = FnTranslator(ctx, fns[name], fids)
+            tr = FnTranslator(ctx, fns[name], fids, stack_fns)
             pids, body = tr.translate()
             out.append((name, pids, body, tr.names, tr.loops))
         if layout.results is None:
             layout.probe()
+        new_stack = stack_using_fns(out)
+        if layout.results is not None and new_stack == stack_fns:
+            break
+        stack_fns = new_stack
+    else:
+        die("stack-using call set did not converge")
     check_expr_calls(out)
     lines = [
         "/-",

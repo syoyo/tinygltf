@@ -111,6 +111,10 @@ theorem evalCast_u64_one : evalCast IntTy.u64 (.int IntTy.i32 1) = .ok (.int Int
 theorem evalCast_i8_zero : evalCast IntTy.i8 (.int IntTy.i32 0) = .ok (.int IntTy.i8 0) := by
   rfl
 
+theorem ptrLow {x : Nat} (h : x < stackBlockBase) : x < 4294967296 := by
+  unfold stackBlockBase at h
+  omega
+
 theorem alloc1_ex {lc : Locals} {m : Mem} :
     ∃ (oid : Option Nat) (m1 : Mem),
       ExS Gen.prog ⟨lc, m, false⟩
@@ -124,7 +128,7 @@ theorem alloc1_ex {lc : Locals} {m : Mem} :
     | some q =>
       simp only
       by_cases hcond : 1 > q.2 ∨ 4294967296 ≤ q.1 ∨
-          q.1 = allocMetaBlockId ∨ (m q.1).isSome = true
+          q.1 = allocMetaBlockId ∨ stackBlockBase ≤ q.1 ∨ (m q.1).isSome = true
       · exact ⟨(none, m), by rw [ite_eq_left hcond]⟩
       · exact ⟨_, by rw [ite_eq_right hcond]⟩
   obtain ⟨oid, m1⟩ := p
@@ -177,7 +181,7 @@ theorem ser299_fail_body {b : Nat} {S : Nat → Prop} {ol : Option (Nat × Nat)}
     rw [body299_eq]
     exact ExS.seq_ret hg
   · subst hp_eq
-    have hpu : ptrUnpack (ptrPack (Val.ptr db 0)) = .ptr db 0 := ptrUnpack_pack0' (by omega)
+    have hpu : ptrUnpack (ptrPack (Val.ptr db 0)) = .ptr db 0 := ptrUnpack_pack0' (ptrLow hdb_lt)
     rw [hpu] at ldData
     have hfre : ExS Gen.prog ⟨lc, m, false⟩ (.freeAny (.load .ptr (.field (.var 2) 8))) .normal
         ⟨lc, m.erase db, false⟩ := ExS.freeAny ldData rfl hd_meta hmdb
@@ -221,7 +225,8 @@ theorem ser299_ok_body {b : Nat} {S : Nat → Prop} {ol : Option (Nat × Nat)}
       ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__stringify_result.body (.ret (some r)) ⟨lcf, out, false⟩ ∧
       (∀ x, S x → out x = m x) ∧
       ((r = .null ∧ OLenVal out ol 0) ∨
-        (∃ d dblk, r = .ptr d 0 ∧ out d = some dblk ∧ dblk.take text.length = text) ∧
+        (∃ d dblk, r = .ptr d 0 ∧ out d = some dblk ∧ dblk.take text.length = text ∧
+          d < stackBlockBase ∧ ¬ S d) ∧
         OLenVal out ol text.length) := by
   have hmol_s : ∀ l o, ol = some (l, o) → ∃ olblk, m l = some olblk ∧ o + 8 ≤ olblk.length :=
     fun l o hlo => by
@@ -290,6 +295,12 @@ theorem ser299_ok_body {b : Nat} {S : Nat → Prop} {ol : Option (Nat × Nat)}
         exact hoframe x (fun l o hlo => (hS x hx).2.2.1 l o hlo)
     | some nd =>
       obtain ⟨hfresh, hnd_lt, hm1_nd0⟩ := allocStep_success_block hal
+      have hnd_low : nd < stackBlockBase := (GlTF.C.Alloc.allocStep_success hal).2.1
+      have hnotS_nd : ¬ S nd := by
+        intro hs
+        obtain ⟨xb, hxb⟩ := (hS nd hs).2.2.2.2
+        rw [hfresh] at hxb
+        cases hxb
       have hne_bn : b ≠ nd := by
         intro hEq; subst nd; rw [hfresh] at hmemb; cases hmemb
       have hm1b : m1 b = some blk := by
@@ -392,7 +403,7 @@ theorem ser299_ok_body {b : Nat} {S : Nat → Prop} {ol : Option (Nat × Nat)}
         exact hl
       have hret4 : ExS Gen.prog ⟨lcs, m4, false⟩ (.ret (some s299_finalPtrExpr))
           (.ret (some (.ptr nd 0))) ⟨lcs, m4, false⟩ := ExS.ret ldPtr4
-      refine ⟨.ptr nd 0, lcs, m4, ?_, hSframe, Or.inr ⟨⟨nd, [0], rfl, ?_, ?_⟩, by simpa using holen4⟩⟩
+      refine ⟨.ptr nd 0, lcs, m4, ?_, hSframe, Or.inr ⟨⟨nd, [0], rfl, ?_, ?_, hnd_low, hnotS_nd⟩, by simpa using holen4⟩⟩
       · rw [body299_eq]
         exact ExS.seq hg0 (ExS.seq hgDN (ExS.seq hValEx hret4))
       · rw [hoframe4 nd (fun l o hlo => (hl_ne_nd l o hlo).symm)]
@@ -401,7 +412,7 @@ theorem ser299_ok_body {b : Nat} {S : Nat → Prop} {ol : Option (Nat × Nat)}
         simp [m3, m2, Mem.upd, hne_bn, Ne.symm hne_bn, hsp0, hsp1]
       · simp [htext0]
   · subst hp_eq
-    have hpu : ptrUnpack (ptrPack (Val.ptr db0 0)) = .ptr db0 0 := ptrUnpack_pack0' (by omega)
+    have hpu : ptrUnpack (ptrPack (Val.ptr db0 0)) = .ptr db0 0 := ptrUnpack_pack0' (ptrLow hdb_lt)
     have haddr8 : EvE Gen.prog ⟨lc, m, false⟩ (.field (.var 2) 8) (.ptr b 8) :=
       evField0 h2 hmemb (by omega)
     have ldData : EvE Gen.prog ⟨lc, m, false⟩ (.load .ptr (.field (.var 2) 8)) (.ptr db0 0) := by
@@ -434,7 +445,11 @@ theorem ser299_ok_body {b : Nat} {S : Nat → Prop} {ol : Option (Nat × Nat)}
     · simp at hpn
     · have hdb_eq : d' = db0 := by cases hptr'; rfl
       subst d'
-      refine ⟨.ptr db0 0, lc, m2, ?_, ?_, Or.inr ⟨⟨db0, bytes', rfl, ?_, htk'⟩, holen2⟩⟩
+      have hnotS_db0 : ¬ S db0 := by
+        intro hs
+        obtain ⟨_, _, _, hne, _⟩ := hS db0 hs
+        exact hne db0 hptr' rfl
+      refine ⟨.ptr db0 0, lc, m2, ?_, ?_, Or.inr ⟨⟨db0, bytes', rfl, ?_, htk', hdb_lt, hnotS_db0⟩, holen2⟩⟩
       · rw [body299_eq]
         exact ExS.seq hg0 (ExS.seq hgDN (ExS.seq hValEx hret2))
       · intro x hx
@@ -460,7 +475,8 @@ theorem stringify_result_call {b d : Nat} {S : Nat → Prop} {ol : Option (Nat �
         ⟨lc.upd d r, out, false⟩ ∧
       (∀ x, S x → out x = m x) ∧
       ((r = .null ∧ OLenVal out ol 0) ∨
-        (okv = 1 ∧ ∃ d' dblk, r = .ptr d' 0 ∧ out d' = some dblk ∧ dblk.take text.length = text) ∧
+        (okv = 1 ∧ ∃ d' dblk, r = .ptr d' 0 ∧ out d' = some dblk ∧ dblk.take text.length = text ∧
+          d' < stackBlockBase ∧ ¬ S d') ∧
         OLenVal out ol text.length) := by
   have hargs : EvArgs Gen.prog ⟨lc, m, false⟩ [a0, a1, a2]
       [.int IntTy.i32 okv, olPtrS ol, .ptr b 0] :=

@@ -5,7 +5,7 @@
 
   The text of a double is not specified digit by digit: `FmtOk` says that it
   is a number literal that reads as the same double. That `tg3json__dtoa_c`
-  has this property is an assumption (it checks its digits by parsing them),
+  has this property is an assumption about the integer digit generator,
   which cdiff tests.
 -/
 import GlTF.Write

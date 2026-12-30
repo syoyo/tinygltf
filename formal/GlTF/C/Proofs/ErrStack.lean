@@ -1,7 +1,7 @@
 /-
   The error stack, public side: formatted messages
   (`tg3__error_record_text`), `tg3_error_stack_init`, `tg3_error_stack_free`
-  and the queries. What is not covered is `vsnprintf` itself: the theorem about
+  and the queries. What is not covered is `tg3__format_error` itself: the theorem about
   formatted messages holds for every buffer content and every return value.
 -/
 import GlTF.C.Proofs.ErrOps
@@ -18,7 +18,7 @@ variable {m m' m1 m2 : Mem} {q d n k v b o : Nat} {lc : Locals} {args : List Exp
 
 /-! ### Formatted messages -/
 
-/-- Bytes kept of a formatted message: `n` is what `vsnprintf` returned (as an
+/-- Bytes kept of a formatted message: `n` is what `tg3__format_error` returned (as an
     `int`, so 2^31 and up are negative), `size` is the buffer size. -/
 def textLen (size n : Nat) : Nat := min (if n < 2147483648 then n else 0) (size - 1)
 

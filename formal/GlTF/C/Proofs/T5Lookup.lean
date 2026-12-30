@@ -537,11 +537,29 @@ theorem object_get_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val
   exact ⟨r, EvE.call (fn := Gen.tg3json_object_get) (EvArgs.cons ha (EvArgs.cons hk EvArgs.nil))
     rfl rfl hb, hrv⟩
 
+/-- Mutable lookup only needs the ownership predicate on descendants.
+    The root itself may be a caller-local stack cell. -/
+def OptChildren (F : Nat → Prop) (m : Mem) (p : Val) : Option Value → Prop
+  | none => p = .null
+  | some v => ∃ b o ids, p = .ptr b o ∧ ValAt m b o v ids ∧ ∀ x ∈ ids, F x
+
+theorem OptValIn.children {F : Nat → Prop} {m : Mem} {p : Val} {ov : Option Value}
+    (h : OptValIn F m p ov) : OptChildren F m p ov := by
+  cases ov with
+  | none => exact h
+  | some v => obtain ⟨b,o,ids,e,hv,_,hi⟩ := h; exact ⟨b,o,ids,e,hv,hi⟩
+
+theorem OptChildren.at {F : Nat → Prop} {m : Mem} {p : Val} {ov : Option Value}
+    (h : OptChildren F m p ov) : OptValAt m p ov := by
+  cases ov with
+  | none => exact h
+  | some v => obtain ⟨b,o,ids,e,hv,_⟩ := h; exact ⟨b,o,ids,e,hv⟩
+
 /-- The same lookup, returning a mutable pointer (`tg3json_object_get_mut_n`). -/
-theorem object_get_mut_n_in_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {p : Val} {ov : Option Value}
+theorem object_get_mut_n_children_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {p : Val} {ov : Option Value}
     {kb ko : Nat} {kblk : Block} {key : Bytes}
     (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke (.ptr kb ko))
-    (hn : EvE Gen.prog s ne (.int IntTy.u64 key.length)) (h : OptValIn F s.mem p ov)
+    (hn : EvE Gen.prog s ne (.int IntTy.u64 key.length)) (h : OptChildren F s.mem p ov)
     (hkb : s.mem kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
     (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
     (hk64 : key.length < 18446744073709551616) :
@@ -563,7 +581,7 @@ theorem object_get_mut_n_in_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {
     · cases ov with
       | none => simp at hobj
       | some v =>
-        obtain ⟨b, o, ids, rfl, hv, _, hF⟩ := h
+        obtain ⟨b, o, ids, rfl, hv, hF⟩ := h
         cases v with
         | object es =>
           obtain ⟨blk, hm, hlen, h16, h8⟩ := valAt_object hv
@@ -605,6 +623,17 @@ theorem object_get_mut_n_in_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {
   obtain ⟨r, s', hs, hr⟩ := hbod
   exact ⟨r, EvE.call (fn := Gen.tg3json_object_get_mut_n)
     (EvArgs.cons ha (EvArgs.cons hk (EvArgs.cons hn EvArgs.nil))) rfl rfl hs, hr⟩
+
+/-- The same lookup, returning a mutable pointer (`tg3json_object_get_mut_n`). -/
+theorem object_get_mut_n_in_ev {F : Nat → Prop} {s : State} {a ke ne : Expr} {p : Val} {ov : Option Value}
+    {kb ko : Nat} {kblk : Block} {key : Bytes}
+    (ha : EvE Gen.prog s a p) (hk : EvE Gen.prog s ke (.ptr kb ko))
+    (hn : EvE Gen.prog s ne (.int IntTy.u64 key.length)) (h : OptValIn F s.mem p ov)
+    (hkb : s.mem kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
+    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
+    (hk64 : key.length < 18446744073709551616) :
+    ∃ r, EvE Gen.prog s (.call 265 [a, ke, ne]) r ∧ OptValIn F s.mem r (ov.bind (get? · key)) :=
+  object_get_mut_n_children_ev ha hk hn h.children hkb hkl hkt hne hk64
 
 /-- **`tg3json_object_get_mut`** lookup by a non-empty NUL-terminated key. -/
 theorem object_get_mut_in_ev {F : Nat → Prop} {s : State} {a ke : Expr} {p k : Val} {ov : Option Value} {key : Bytes}

@@ -79,7 +79,7 @@ theorem array_append_take_raw (lc : Locals) (m : Mem) (b o s so n : Nat)
     ((r = .int IntTy.i32 0 ∧ out = m) ∨
      (r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
       ∃ mid d data nc, ReservePost m mid b (o+8) ptr (24*n) (24*nc) r ∧
-        m d = none ∧ mid d = some data ∧ n+1 ≤ nc ∧ d < 4294967295 ∧
+        m d = none ∧ mid d = some data ∧ n+1 ≤ nc ∧ d < stackBlockBase ∧
         data.length = 24*nc ∧
         (∀ a old, ptr = .ptr a 0 → m a = some old → 24*n ≤ old.length →
           mid a = none ∧ data.take (24*n) = old.take (24*n)) ∧
@@ -108,11 +108,12 @@ theorem array_append_take_raw (lc : Locals) (m : Mem) (b o s so n : Nat)
   have call := ExS.call_dst (d := 2) (f := 254) (fn := Gen.tg3json__reserve_bytes)
     ha rfl rfl hx
   have post := hp
-  rcases hp with ⟨rfl,rfl⟩ | ⟨d,data,rfl,hfresh,hdb,_,hd,hl,_,hcopy,⟨t,hm',_,ht'⟩,hframe⟩
+  rcases hp with ⟨rfl,rfl⟩ | ⟨d,data,rfl,hfresh,low,_,hd,hl,_,hcopy,⟨t,hm',_,ht'⟩,hframe⟩
   · have h2 : (lc.upd 2 (.int IntTy.i32 0)) 2 = some (.int IntTy.i32 0) := by simp
     exact ⟨_,_,_,ExS.seq hg (ExS.seq call (ExS.seq_ret (ExS.ite (bc := true)
       (EvE.un (EvE.var h2) rfl) (truthy_boolVal true) (ExS.ret (EvE.const _))))),
       Or.inl ⟨rfl,rfl⟩⟩
+  have hdb : d < 4294967295 := Nat.lt_trans low (by decide)
   rw [hm] at hm'
   cases hm'
   have hbd : b ≠ d := by intro e; subst d; rw [hm] at hfresh; contradiction
@@ -131,7 +132,7 @@ theorem array_append_take_raw (lc : Locals) (m : Mem) (b o s so n : Nat)
     hsrc (by omega) ht8 ht16 hdb hn
   refine ⟨_,_,_,ExS.seq hg (ExS.seq call (ExS.seq (ExS.ite (bc := false)
     (EvE.un (EvE.var k2) rfl) (truthy_boolVal false) ExS.skip) hmove)),
-    Or.inr ⟨rfl,hnull,mid,d,data,nc,post,hfresh,hd,hnc,hdb,hl,?_,hframe,rfl⟩⟩
+    Or.inr ⟨rfl,hnull,mid,d,data,nc,post,hfresh,hd,hnc,low,hl,?_,hframe,rfl⟩⟩
   intro a old hp ha hfit
   obtain ⟨hf,he⟩ := hcopy a old hp ha hfit
   refine ⟨hf,?_⟩
@@ -207,7 +208,7 @@ theorem array_append_take_correct {b o s so : Nat} {blk src : Block} {ptr : Val}
       (.ret (some r)) ⟨lf,out,false⟩ ∧
       ((r = .int IntTy.i32 0 ∧ out = m) ∨
        (r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ d, m d = none ∧ ValAt out b o (.array (vs ++ [v])) (d :: (ids ++ children)) ∧
+        ∃ d, m d = none ∧ d < stackBlockBase ∧ ValAt out b o (.array (vs ++ [v])) (d :: (ids ++ children)) ∧
         (∀ a ∈ reserveOldIds ptr, out a = none) ∧
         (∀ x, x ≠ b → x ≠ s → x ≠ d → x ∉ reserveOldIds ptr → x ≠ allocMetaBlockId →
           out x = m x))) := by
@@ -219,9 +220,10 @@ theorem array_append_take_correct {b o s so : Nat} {blk src : Block} {ptr : Val}
         exact Or.inr ⟨a,old,hp,ha,hm',hl,by simpa [reserveOldIds] using hbo,
           by unfold allocMetaBlockId; omega⟩) hso
   refine ⟨lf,r,out,hx,?_⟩
-  rcases hpost with hf | ⟨hr,hnull,mid,d,data,nc,_,hfresh,hd,hnc,hdb,hl,hcopy,hframe,heq⟩
+  rcases hpost with hf | ⟨hr,hnull,mid,d,data,nc,_,hfresh,hd,hnc,low,hl,hcopy,hframe,heq⟩
   · exact Or.inl hf
-  refine Or.inr ⟨hr,hnull,d,hfresh,?_,?_,?_⟩
+  have hdb : d < 4294967295 := Nat.lt_trans low (by decide)
+  refine Or.inr ⟨hr,hnull,d,hfresh,low,?_,?_,?_⟩
   all_goals
     have hbd : b ≠ d := by intro e; subst d; rw [hm] at hfresh; contradiction
     have hsd : s ≠ d := by intro e; subst d; rw [hs] at hfresh; contradiction

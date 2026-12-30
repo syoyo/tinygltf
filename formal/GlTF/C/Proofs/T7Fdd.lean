@@ -1110,19 +1110,19 @@ private theorem fdd_branch_le0 {lc : Locals} {m : Mem} {ob oo dob doo kB ndN e32
     simp only [Nat.add_zero]
 
 
-private def fddSciRetDelta (u8 : Nat) : Nat :=
+def fddSciRetDelta (u8 : Nat) : Nat :=
   (if IntTy.toInt IntTy.i32 u8 < 0 then 2 else 1) +
     (decDigits (if IntTy.toInt IntTy.i32 u8 < 0 then 4294967296 - u8 else u8)).length
 
-private def fddSciPre (dblk : Block) (doo ndN : Nat) (hdoo : doo + 0 < dblk.length) : Block :=
+def fddSciPre (dblk : Block) (doo ndN : Nat) (hdoo : doo + 0 < dblk.length) : Block :=
   [dblk[doo + 0]] ++
     (if 1 < ndN then ([46] : Block) ++ (dblk.drop (doo + 1)).take (ndN - 1) else [])
 
-private def fddWeBlock (u8 : Nat) : Block :=
+def fddWeBlock (u8 : Nat) : Block :=
   ([101] : Block) ++ (if IntTy.toInt IntTy.i32 u8 < 0 then ([45] : Block) else []) ++
     decDigits (if IntTy.toInt IntTy.i32 u8 < 0 then 4294967296 - u8 else u8) ++ [0]
 
-private def fddSpec (dblk : Block) (doo ndN u8 : Nat) (hdoo : doo + 0 < dblk.length)
+def fddSpec (dblk : Block) (doo ndN u8 : Nat) (hdoo : doo + 0 < dblk.length)
     (de : Int) (kB : Nat) : Block × Nat :=
   let oe := IntTy.toInt IntTy.i32 u8
   if oe < -4 ∨ oe ≥ 16 then
@@ -1220,7 +1220,7 @@ private theorem fdd_branch_sci {lc : Locals} {m : Mem} {ob oo dob doo kB ndN u8 
     (hsci : oe < -4 ∨ oe ≥ 16)
     (hdlen : doo + ndN ≤ dblk.length) (hd : m dob = some dblk)
     (hsep : ob ≠ dob) (hm : m ob = some blkB) (hL : blkB.length = L)
-    (hroom : oo + (kB + ndN) + 64 ≤ L) :
+    (hroom : oo + (kB + ndN) + 31 ≤ L) :
     ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ fddSciBlock
       (.ret (some (.ptr ob
         (oo + (kB + (fddSciPre dblk doo ndN hdoo).length + fddSciRetDelta u8)))))
@@ -1434,7 +1434,7 @@ private theorem fdd_branch_sci {lc : Locals} {m : Mem} {ob oo dob doo kB ndN u8 
 
 
 
-private def fddOutputExpBits (deInt : Int) (ndN : Nat) : Nat :=
+def fddOutputExpBits (deInt : Int) (ndN : Nat) : Nat :=
   IntTy.i32.wrap (deInt + (ndN : Int) - 1)
 
 private def fddRestBlock : Stmt :=
@@ -1459,7 +1459,7 @@ private theorem fdd_after_sign {lc : Locals} {m : Mem} {ob oo dob doo kB ndN u8 
     (hnd1 : 1 ≤ ndN) (hndmax : ndN ≤ 1024)
     (hdlen : doo + ndN ≤ dblk.length) (hd : m dob = some dblk)
     (hsep : ob ≠ dob) (hm : m ob = some blkB) (hL : blkB.length = L)
-    (hroom : oo + (kB + ndN) + 100200 ≤ L) :
+    (hroom : oo + (kB + ndN) + 31 ≤ L) :
     ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ fddRestBlock
       (.ret (some (.ptr ob (oo + (fddSpec dblk doo ndN u8 (by omega) deInt kB).2))))
       ⟨lc', m', false⟩ ∧
@@ -1620,11 +1620,12 @@ private theorem fdd_after_sign {lc : Locals} {m : Mem} {ob oo dob doo kB ndN u8 
           rw [if_neg (show ¬ 0 < deInt + (ndN : Int) from by omega)]
 
 
-private theorem fddSpec_bytes_len_le (dblk : Block) (doo ndN u8 : Nat)
+theorem fddSpec_bytes_len_le (dblk : Block) (doo ndN u8 : Nat)
     (hdoo : doo + 0 < dblk.length) (hdlen : doo + ndN ≤ dblk.length) (hnd1 : 1 ≤ ndN)
-    (deInt : Int) (kB : Nat) (hu8lt : u8 < 4294967296) (hu8min : u8 ≠ 2147483648) :
+    (deInt : Int) (kB : Nat) (hu8lt : u8 < 4294967296) (hu8min : u8 ≠ 2147483648)
+    (hoe : IntTy.toInt IntTy.i32 u8 = deInt + (ndN : Int) - 1) :
     (fddSpec dblk doo ndN u8 hdoo deInt kB).1.length ≤
-      ndN + deInt.toNat + (-(deInt + (ndN : Int))).toNat + 32 := by
+      ndN + 31 := by
   have hwe := fddWeBlock_len_le u8 hu8lt hu8min
   unfold fddSpec
   dsimp only
@@ -1668,7 +1669,7 @@ theorem format_decimal_digits_correct {lc : Locals} {m : Mem} {ob oo dob doo ndN
     (hnd1 : 1 ≤ ndN) (hndmax : ndN ≤ 1024)
     (hdlen : doo + ndN ≤ dblk.length) (hd : m dob = some dblk)
     (hsep : ob ≠ dob) (hm : m ob = some blk) (hL : blk.length = L)
-    (hroom : oo + ndN + 100201 ≤ L) :
+    (hroom : oo + ndN + 32 ≤ L) :
     ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__format_decimal_digits.body
       (.ret (some (.ptr ob (oo + (fddSpec dblk doo ndN (fddOutputExpBits deInt ndN) (by omega)
         deInt (if neg = 0 then 0 else 1)).2))))
@@ -1773,7 +1774,7 @@ theorem format_decimal_digits_correct {lc : Locals} {m : Mem} {ob oo dob doo ndN
     have h8N : (((lc.upd 5 (.int IntTy.u64 0)).upd 8
         (.int IntTy.i32 (fddOutputExpBits deInt ndN))).upd 5 (.int IntTy.u64 (0 + 1))) 8 =
         some (.int IntTy.i32 (fddOutputExpBits deInt ndN)) := by simp [Locals.upd]
-    have hroomN : oo + (1 + ndN) + 100200 ≤ L := by omega
+    have hroomN : oo + (1 + ndN) + 31 ≤ L := by omega
     obtain ⟨lcB, mB, hB, hmB⟩ := fdd_after_sign
       (lc := ((lc.upd 5 (.int IntTy.u64 0)).upd 8 (.int IntTy.i32 (fddOutputExpBits deInt ndN))).upd 5 (.int IntTy.u64 (0 + 1)))
       (m := m.upd ob (splice blk (oo + 0) [45]))
@@ -1790,7 +1791,7 @@ theorem format_decimal_digits_correct {lc : Locals} {m : Mem} {ob oo dob doo ndN
     rw [hmB, Mem.upd_upd]
     congr 1
     have hbl := fddSpec_bytes_len_le dblk doo ndN (fddOutputExpBits deInt ndN) hdoo hdlen hnd1
-      deInt 1 hu8lt hu8min
+      deInt 1 hu8lt hu8min hu8to
     have hs := splice_at blk ([45] : Block)
       (fddSpec dblk doo ndN (fddOutputExpBits deInt ndN) (by omega) deInt 1).1
       (oo + 0) (oo + 1)
@@ -1810,7 +1811,7 @@ theorem format_decimal_digits_call_dst {lc : Locals} {m : Mem} {ob oo dob doo nd
     (hnd1 : 1 ≤ ndN) (hndmax : ndN ≤ 1024)
     (hdlen : doo + ndN ≤ dblk.length) (hd : m dob = some dblk)
     (hsep : ob ≠ dob) (hm : m ob = some blk)
-    (hroom : oo + ndN + 100201 ≤ blk.length) :
+    (hroom : oo + ndN + 32 ≤ blk.length) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩
       (.call (some d) 275 [a0, a1, a2, a3, a4]) .normal
       ⟨lc.upd d (.ptr ob (oo + (fddSpec dblk doo ndN (fddOutputExpBits deInt ndN) (by omega)

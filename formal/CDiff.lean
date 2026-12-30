@@ -1,3 +1,4 @@
+import GlTF.C.Proofs.T7DtoaReference
 /-
   Differential-testing driver: runs the MiniC semantics of the translated
   C code (GlTF.C.Gen) and the Lean specification (GlTF.Glb) on inputs read
@@ -20,9 +21,11 @@ import GlTF.JsonTree
 import GlTF.FromJson
 import GlTF.FromJsonModel
 import GlTF.Write
+import GlTF.C.Proofs.T7DtoaRun
 import Std.Data.HashMap
 import GlTF.C.Semantics
 import GlTF.C.Gen
+import GlTF.C.WriteOptions
 import GlTF.C.Push
 
 open GlTF GlTF.C
@@ -123,7 +126,7 @@ def hexOf (bs : List UInt8) : String :=
   String.ofList (bs.flatMap (fun b => [d (b.toNat / 16), d (b.toNat % 16)]))
 
 /-- One operation on the error stack: severity, code, and for a formatted
-    message the `vsnprintf` result and the buffer. -/
+    message the `tg3__format_error` result and the buffer. -/
 abbrev ErrOp := Nat × Nat × Option (Int × List UInt8)
 
 /-- The operations on a stack at offset 8 of block 1, the buffer in block 2. -/
@@ -589,7 +592,7 @@ def extState (m : Mem) : String :=
 
 /-- The same run with real error reporting (`execP`): result, then the error
     stack. Literal messages are shown; of a formatted one only that it is one,
-    since `vsnprintf` is not modelled. -/
+    since `tg3__format_error` is not modelled. -/
 def entryPush (kind : String) (opt : Option (List Nat)) (bs : List UInt8) (cb : CbArg := {}) : String :=
   let (m0, f, vs) := entrySetup kind opt bs (.ptr errBlockId 0) cb
   let h0 : Mem := fun b => if b = errBlockId then some (List.replicate 32 0)
@@ -895,6 +898,54 @@ def serOracle (xs : Array (Option Json.Binary64)) (ls : Array (List UInt8)) : Bl
       if l.length < 64 then acc ++ encodeLE 8 x.toBits ++ [l.length.toUInt8] ++ l else acc
     | _, _ => acc) []
 
+/-- Match the optional extension removal in run_writer. The arrays are
+    arena slices, so update each entry in its original block. -/
+private def stripWriterExts (m : Mem) : Mem := Id.run do
+  let clear (mem : Mem) (b off : Nat) : Mem :=
+    let buf := (mem b).getD []
+    mem.upd b (buf.take (off+8) ++ List.replicate 12 0 ++ buf.drop (off+20))
+  let mut mem := clear m 5 464
+  for (field,stride,ext) in [(104,376,304),(72,696,624),(200,120,48)] do
+    if let .ptr b off := ptrUnpack (decodeLE (docRead m 5 field 8)) then
+      for i in [:decodeLE (docRead m 5 (field+8) 4)] do
+        mem := clear mem b (off+stride*i+ext)
+  return mem
+
+/-- Independently parse and write through the translated public entry.
+    Only the decimal token table comes from the reference output. -/
+private def writerPass (o : Write.Options) (strip : Bool) (bs ref : Block) :
+    String × Block := Id.run do
+  let (m0,parse,args) := entrySetup "a" (some [1,0,0,0,0,1073741824]) bs .null
+  let .ok (some (.int _ code),parsed) := callFunc Gen.prog 5000000 parse args m0
+    | return ("PARSE_EXECFAIL",[])
+  if code != 0 then return ("P",[])
+  let model := if strip then stripWriterExts parsed else parsed
+  let some (first,_) := readAllocMeta model | return ("META",[])
+  let sentinel := List.replicate 8 (0xa5 : UInt8)
+  let m := ((model.upd 12 (WriteOptions.bytes o)).upd 13 sentinel).upd 14 sentinel
+  let .ok (some (.int _ r),out) := callFunc Gen.prog 200000000 Gen.fid_tg3_write_to_memory
+      [.ptr 5 0,.null,.ptr 13 0,.ptr 14 0,.ptr 12 0] m | return ("WRITE_EXECFAIL",[])
+  let some (last,_) := readAllocMeta out | return ("META",[])
+  let live := (List.range (last-first)).map (first+·) |>.filter (fun x => (out x).isSome)
+  let ptr := ptrUnpack (decodeLE (docRead out 13 0 8))
+  let len := decodeLE (docRead out 14 0 8)
+  if r != 0 then
+    if ptr != .null || len != 0 || live != [] then return ("DIRTY",[])
+    return ("W",[])
+  let .ptr b 0 := ptr | return ("BADPTR",[])
+  let some data := out b | return ("DEAD",[])
+  if live != [b] || data.length != len then return ("OWNERSHIP",[])
+  return (hexOf data,data)
+
+def writerMiniC (flags : Nat) (bs ref : Block) : String := Id.run do
+  let bit := fun k => flags / 2 ^ k % 2 = 1
+  let o : Write.Options := ⟨bit 0,bit 1,bit 2,bit 3,bit 4⟩
+  let (s,first) := writerPass o (bit 5) bs ref
+  if first == [] then return s
+  let (t,second) := writerPass o false first ref
+  if second == [] then return s ++ " " ++ t
+  return s ++ (if first == second then " =" else " ~")
+
 def serRun (budget : Nat) (mode : Nat) (indRaw : Nat) (bs oblk : Block) : String := Id.run do
   let m0 : Mem := fun b =>
     if b = 0 then some bs
@@ -913,7 +964,7 @@ def serRun (budget : Nat) (mode : Nat) (indRaw : Nat) (bs oblk : Block) : String
   let some (next, _) := readAllocMeta m1 | return "META"
   let next0 := next
   let outB := 3000000000
-  let m1' := ((m1.upd allocMetaBlockId (encodeLE 8 next0 ++ encodeLE 8 budget)).upd dtoaBlockId oblk).upd 4
+  let m1' := (m1.upd allocMetaBlockId (encodeLE 8 next0 ++ encodeLE 8 budget)).upd 4
     (List.replicate 8 0) |>.upd outB (List.replicate 8 0)
   let (fid, args) := if mode = 0 then (Gen.fid_tg3json_stringify, [Val.ptr 2 0, .ptr outB 0])
     else (Gen.fid_tg3json_stringify_pretty, [Val.ptr 2 0, .int IntTy.i32 indRaw, .ptr outB 0])
@@ -947,8 +998,290 @@ def serSpec (budget : Nat) (mode : Nat) (indRaw : Nat) (oblk : Block) (v : Json.
   else
     (if minic.contains "LEAK" || minic.contains "BAD" then "FLAGBAD" else minic)
 
+/-- The caller owns the output cell. Each translated append must release
+    its own temporary, including when the allocator fails mid-loop. -/
+def stackArrayLine (budget count : Nat) : String :=
+  let xs := (List.range count).map (fun i => Int.ofNat i - 7)
+  let src := xs.flatMap (fun x => encodeLE 4 (IntTy.i32.wrap x))
+  let mem : Mem := fun b =>
+    if b = 1 then some src
+    else if b = stackBlockBase then some (List.replicate 24 0)
+    else if b = allocMetaBlockId then some (encodeLE 8 100 ++ encodeLE 8 budget)
+    else none
+  let args := [Val.ptr 1 0, .int IntTy.u32 count, .ptr stackBlockBase 0]
+  let cost := if count = 0 then 0 else 192 + 24 * count * (count - 1)
+  let spec := if budget < cost then "0" else "1 " ++ docShow (.array (xs.map Json.Value.int))
+  -- Observe the raw outer frame so its own cleanup cannot hide a leak
+  -- in one of the nested callS statements.
+  let actual := match callFunc Gen.prog fuel Gen.fid_tg3__json_from_int_array args mem with
+    | .ok (ret, out) =>
+      let live := ((List.range count).filter fun i => (out (100+i)).isSome).length
+      if (out stackBlockBase).isNone || (out (stackBlockBase+1)).isSome ||
+          out 1 != some src then "FRAME"
+      else match ret with
+        | some (.int _ 0) => if live = 0 then "0" else "LEAK"
+        | some (.int _ 1) =>
+          if live = min 1 count then "1 " ++ docWalk 3 out stackBlockBase 0 else "LEAK"
+        | _ => "BADRETURN"
+    | _ => "EXECFAIL"
+  s!"{actual} | {spec}"
+
+namespace MemberTest
+open Json
+
+private def word (x : Nat) := encodeLE 8 x
+private def ptr (b : Nat) := word (ptrPack (.ptr b 0))
+private def zeros (n : Nat) : Block := List.replicate n 0
+private def stringField (b : Nat) := ptr b ++ word 1
+private def leaf (tag bits : Nat) := word tag ++ word bits ++ zeros 64
+private def halfBits := 4602678819172646912
+private def oneBits := 4607182418800017408
+
+private def dataSize (mode : Nat) := if mode = 0 then 0 else if mode ≥ 4 then mode-4 else 4
+private def typeCode (mode : Nat) : Int32 := [65,3,2,4,-1,34,35,36].getD (mode%8) 0
+private def record (id mode : Nat) : Block := Id.run do
+  let u := encodeLE 4
+  let name := stringField 1
+  let ex := zeros 56 ++ stringField 2
+  let noneExt := zeros 72
+  let active := if mode = 1 then name else zeros 16
+  let uri := if mode = 0 then zeros 16 else stringField 2
+  let ext := if mode = 1 then ex else noneExt
+  let idx (n : Nat) := u (if mode = 1 then n else 4294967295)
+  if id = 340 then
+    return active ++ zeros 40 ++ idx 3 ++ zeros 4 ++ active ++ uri ++ zeros 8 ++ ext
+  if id = 341 then
+    return active ++ idx 9729 ++ idx 9728 ++
+      (if mode = 1 then u 33071 ++ u 33648 else u 10497 ++ u 10497) ++ ext
+  if id = 342 then
+    return active ++ idx 0 ++ u (if mode = 0 then 4294967295 else 2) ++ ext
+  if id = 343 then return active ++ uri ++ idx 0 ++ zeros 4 ++ active ++ ext
+  if id = 344 then return uri ++ active ++ ext
+  if id = 331 then
+    return (if mode = 1 then name else zeros 16) ++ word (if mode = 2 ∨ mode = 3 then 17 else 0) ++
+      (if mode = 0 then zeros 8 else ptr 13) ++ word (dataSize mode) ++
+      (if mode = 2 then stringField 2 else zeros 16) ++ noneExt
+  if id = 332 then
+    return (if mode = 1 then name else zeros 16) ++ word 2 ++ word (if mode = 1 then 8 else 0) ++
+      word (if mode = 3 then 2^64-1 else 12) ++
+      (if mode = 1 then u 4 ++ u 34962 ++ zeros 8 ++ ex else zeros 16 ++ noneExt)
+  let sparse := if mode = 1 ∨ mode = 2 then
+      u 1 ++ u 1 ++ word 0 ++ u 2 ++ u 5123 ++ (if mode = 2 then ex else noneExt) ++
+      word 3 ++ word 0 ++ noneExt ++ noneExt
+    else zeros 256
+  return (if mode = 3 then name ++ word 4 ++ word 8 ++ u 1 else
+      zeros 16 ++ word 4294967295 ++ zeros 12) ++ u 5126 ++ word 3 ++ word (wrap32 (typeCode mode)) ++
+    (if mode = 3 then ptr 14 ++ word 1 ++ ptr 14 ++ word 2 else zeros 32) ++ sparse ++ noneExt
+
+private def memory (id mode budget : Nat) : Mem :=
+  let values := leaf 0 0 ++ leaf 1 4294967294 ++ leaf 2 (IntTy.i64.wrap (-9)) ++
+    leaf 3 halfBits ++ word 4 ++ zeros 8 ++ stringField 1 ++ zeros 48 ++
+    leaf 5 0 ++ leaf 6 0 ++ leaf 7 0
+  let kv := stringField 1 ++ leaf 1 4294967294 ++ stringField 1 ++
+    word 5 ++ zeros 24 ++ ptr 3 ++ word 8 ++ zeros 32 ++
+    (if mode = 4 then zeros 16 else stringField 2) ++ leaf 4 0
+  let root := if id >= 326 then leaf 2 (IntTy.i64.wrap (-9)) else
+    word (if mode = 5 then 8 else 7) ++ zeros 40 ++ ptr 4 ++ word 3 ++ zeros 16
+  let ex := stringField 2 ++ word 4 ++ zeros 8 ++ stringField 1 ++ zeros 48 ++
+    stringField 2 ++ leaf 2 (IntTy.i64.wrap (-9))
+  let ee := ptr 5 ++ ptr 6 ++ word 2 ++ zeros 32 ++ stringField 1
+  let asset := (if mode = 1 || mode = 2 then
+      stringField 1 ++ (if mode = 1 then ptr 11 else zeros 8) ++ word 3 ++
+      ptr 2 ++ word (if mode = 1 then 1 else 0) ++ stringField 1 else zeros 64) ++
+    (if mode = 1 || mode = 3 then ee else zeros 72)
+  let ti := word (if mode = 0 then 4294967295 else 3) ++
+    (if id = 326 then [] else word (if mode = 3 then halfBits else oneBits)) ++ ee
+  fun b => match b with
+    | 1 => some [107,0]
+    | 2 => some [88,0]
+    | 3 => some values
+    | 4 => some kv
+    | 5 => some root
+    | 6 => some ex
+    | 7 => some ee
+    | 8 => some ti
+    | 9 => some (encodeLE 4 4 ++ encodeLE 4 (IntTy.i32.wrap (-7)))
+    | 10 => some asset
+    | 11 => some [65,0,66,0]
+    | 12 => some (record id mode)
+    | 13 => some [0,255,1,2]
+    | 14 => some (word halfBits ++ word oneBits)
+    | 4096 => some Gen.literals
+    | _ => if b = stackBlockBase then some (word (if id = 330 then 0 else 6) ++ zeros 16)
+           else if b = allocMetaBlockId then some (word 100 ++ word budget) else none
+
+private def arguments (id mode : Nat) : List Val :=
+  let root := Val.ptr stackBlockBase 0
+  let input (b : Nat) : Val := if mode = 0 then .null else .ptr b 0
+  match id with
+  | 315 => [root,.ptr 2 0,.ptr 1 0,.int IntTy.i32 (if mode = 0 then 4294967295 else 3)]
+  | 322 => [root,.ptr 2 0,.ptr 1 0,input 9,.int IntTy.u32 (if mode = 2 then 0 else 2)]
+  | 324 => [input 5,root]
+  | 325 => [root,input 7]
+  | 331 => [.ptr 12 0,.int IntTy.i32 (if mode = 2 then 1 else 0),
+      .int IntTy.i32 (if mode = 3 then 0 else 1),root]
+  | 340 => [.ptr 12 0,.int IntTy.i32 (if mode = 2 then 1 else 0),
+      .int IntTy.i32 (if mode = 2 then 1 else 0),root]
+  | 332 | 333 | 341 | 342 | 343 | 344 => [.ptr 12 0,.int IntTy.i32 (if mode = 2 then 1 else 0),root]
+  | 330 => [.ptr 10 0,.int IntTy.i32 (if mode = 2 then 1 else 0),root]
+  | _ => [root,.ptr 1 0,.ptr 8 0,.int IntTy.i32 (if mode = 2 then 1 else 0)]
+
+-- Cumulative allocation budget, without refunds. Each new member grows
+-- storage, copies a terminated key and allocates a 24-byte value cell.
+private def grow (n : Nat) := if n = 0 then 192 else 48*n
+private def cost (es : List (Json.Bytes × Value)) : Nat :=
+  (es.zipIdx.map fun ((k,_),i) => grow i + k.length + 1 + 24).sum
+
+-- These fixtures have no duplicate keys, so sum the allocation sizes
+-- directly from the output tree, including nested arrays and objects.
+private def treeCost : Nat → Value → Nat
+  | 0, _ => 0
+  | f+1, .object es => cost es + (es.map fun e => treeCost f e.2).sum
+  | f+1, .array vs => ((List.range vs.length).map grow).sum + (vs.map (treeCost f)).sum
+  | _+1, .string bs => bs.length + 1
+  | _, _ => 0
+
+private def expectedRecord (id mode : Nat) : Value × Nat := Id.run do
+  let key := str "k"
+  let ext : Write.Ext := {id := str "X"}
+  let wd := mode == 2
+  let active := if mode = 1 then key else []
+  let uri := if mode = 0 then [] else str "X"
+  let extra : Write.Ext := if mode = 1 then ext else {}
+  let idx (n : Int32) := if mode = 1 then n else -1
+  if id = 340 then
+    let doc := Write.wImage {name := active, uri, mimeType := active, bufferView := idx 3, ext := extra}
+    return (doc,treeCost 8 doc)
+  if id = 341 then
+    let doc := Write.wSampler wd {name := active, ext := extra, core := {
+      minFilter := idx 9729, magFilter := idx 9728,
+      wrapS := if mode = 1 then 33071 else 10497, wrapT := if mode = 1 then 33648 else 10497}}
+    return (doc,treeCost 8 doc)
+  if id = 342 then
+    let doc := Write.wTexture {name := active, ext := extra, core := {
+      sampler := idx 0, source := if mode = 0 then -1 else 2}}
+    return (doc,treeCost 8 doc)
+  if id = 343 then
+    let doc := Write.wAudioSource {name := active, uri, mimeType := active, bufferView := idx 0, ext := extra}
+    return (doc,treeCost 8 doc)
+  if id = 344 then
+    let doc := Write.wFile {uri, mimeType := active, ext := extra}
+    return (doc,treeCost 8 doc)
+  if id = 331 then
+    let n := dataSize mode
+    let buf : Write.WBuffer := {name := if mode = 1 then key else []
+                                uri := if mode = 2 then str "X" else []
+                                core := {byteLength := if mode = 2 ∨ mode = 3 then 17 else 0
+                                         dataCount := n.toUInt64
+                                         data := .bytes ([0,255,1,2].take n)}}
+    let doc := Write.wBuffer (mode != 3) buf
+    let tmp := if mode ≠ 2 ∧ mode ≠ 3 ∧ n > 0 then 37 + 2*(4*((n+2)/3)+1) else 0
+    return (doc,treeCost 8 doc + tmp)
+  if id = 332 then
+    let bv : Write.WBufferView := {
+      name := if mode = 1 then key else []
+      core := {buffer := 2, byteLength := if mode = 3 then UInt64.ofNat (2^64-1) else 12
+               byteOffset := if mode = 1 then 8 else 0
+               byteStride := if mode = 1 then 4 else 0
+               target := if mode = 1 then 34962 else 0}
+      ext := if mode = 1 then ext else {} }
+    let doc := Write.wBufferView wd bv
+    return (doc,treeCost 8 doc)
+  let acc : Write.WAccessor := {
+    name := if mode = 3 then key else []
+    core := {componentType := 5126, count := 3, type := typeCode mode
+             bufferView := if mode = 3 then 4 else -1
+             byteOffset := if mode = 3 then 8 else 0
+             normalized := if mode = 3 then 1 else 0
+             minValues := if mode = 3 then [F64.half] else []
+             maxValues := if mode = 3 then [F64.half,F64.one] else []
+             sparse := if mode = 1 ∨ mode = 2 then
+               {isSparse := 1, count := 1, indices := {bufferView := 2, componentType := 5123},
+                values := {bufferView := 3}} else {}}
+    indicesExt := if mode = 2 then ext else {} }
+  let doc := Write.wAccessor wd acc
+  return (doc,treeCost 8 doc)
+
+private def expected (id mode : Nat) : Value × Nat := Id.run do
+  if id ≥ 331 then return expectedRecord id mode
+  let key := str "k"
+  let name := str "X"
+  if mode = 0 || (id = 322 && mode = 2) then
+    return (if id = 324 then .null else .object [],0)
+  if id = 315 || id = 322 then
+    let value := if id = 315 then Value.int 3 else .array [.int 4,.int (-7)]
+    let field := [(key,value)]
+    let ex := [(name,Value.object field)]
+    let root := [(str "extensions",Value.object ex)]
+    return (.object root,cost root + cost ex + cost field + (if id = 322 then grow 0 + grow 1 else 0))
+  let arr := Value.array [.null,.bool true,.int (-9),.real (Binary64.ofBits halfBits),
+      .string key,.array [],.null,.object []]
+  let fields := [(key,Value.bool true),(key,arr),(if mode = 4 then [] else name,Value.string [])]
+  let root := if id >= 326 then Value.int (-9) else Write.dedup (.object fields)
+  let treeCost := if id >= 326 then 0 else cost [(key,arr),(if mode = 4 then [] else name,Value.string [])] +
+    ((List.range 8).map grow).sum + 2 + 1
+  if id = 324 then return (root,treeCost)
+  let ext := [(name,Value.int (-9))]
+  let ee := [(str "extras",root),(str "extensions",Value.object ext),(str "id",Value.string key)]
+  let payload := treeCost + cost ext + 2 + 2
+  if id = 325 then return (.object ee,cost ee + payload)
+  if id = 330 then
+    let base := mode == 1 || mode == 2
+    let extras := mode == 1 || mode == 3
+    let a : Write.WAsset := {
+      version := if base then key else []
+      generator := if mode == 1 then [65,0,66] else []
+      minVersion := if mode == 1 then name else []
+      copyright := if base then key else []
+      ext := if extras then {extras := some root, exts := ext, id := key} else {} }
+    let doc := Write.wAsset a
+    let fields := match doc with | .object es => es | _ => []
+    let strings := (if base then 4 else 0) + (if mode == 1 then 6 else 0)
+    return (doc,cost fields + strings + (if extras then payload else 0))
+  let inner := [(str "index",Value.int 3)] ++
+    (if mode = 2 then [(str "texCoord",Value.int 0)] else []) ++
+    (if id != 326 && (mode = 2 || mode = 3) then
+      [(str (if id = 327 then "scale" else "strength"),Value.real (Binary64.ofBits
+        (if mode = 3 then halfBits else oneBits)))] else []) ++ ee
+  let outer := [(key,Value.object inner)]
+  return (.object outer,cost outer + cost inner + payload)
+
+def line (id mode budget : Nat) : String :=
+  let m := memory id mode budget
+  let (value,needed) := expected id mode
+  let spec := if (id = 324 && mode = 5) || budget < needed then "0" else "1 " ++ docShow value
+  let actual := match callFunc Gen.prog fuel id (arguments id mode) m with
+    | .ok (some (.int _ r),raw) =>
+      let out := restoreStack m raw
+      let text := if r = 0 then
+          if id >= 330 && docWalk 1 out stackBlockBase 0 != "N" then "DIRTY" else "0"
+        else if r = 1 then "1 " ++ docWalk 16 out stackBlockBase 0 else "BAD"
+      match callFunc Gen.prog fuel 110 [.ptr stackBlockBase 0] out with
+      | .ok (_,last) =>
+        if ((List.range 14).any fun i => last (i+1) != m (i+1)) || last 4096 != m 4096 then "FRAME"
+        else if (List.range 80).any (fun i => (last (100+i)).isSome) then "LEAK"
+        else text
+      | _ => "FREEFAIL"
+    | _ => "EXECFAIL"
+  s!"{actual} | {spec}"
+end MemberTest
+
+/-- Compare the entire options struct, including padding and both guards. -/
+def writeOptionsLine (present fill : Nat) : String :=
+  let buf := List.replicate 176 fill.toUInt8
+  let m : Mem := fun b => if b = 1 then some buf else none
+  let ptr := if present = 0 then Val.null else .ptr 1 8
+  let spec := if present = 0 then buf else buf.take 8 ++ WriteOptions.bytes {} ++ buf.drop 168
+  let actual := match callFunc Gen.prog fuel Gen.fid_tg3_write_options_init [ptr] m with
+    | .ok (none,out) => hexOf ((out 1).getD [])
+    | _ => "EXECFAIL"
+  s!"{actual} | {hexOf spec}"
+
 def runLine (line : String) : String :=
   match line.trimAscii.toString.splitOn " " with
+  | ["wopts", present, fill] => writeOptionsLine present.toNat! fill.toNat!
+  | ["member", id, mode, budget] => MemberTest.line id.toNat! mode.toNat! budget.toNat!
+  | ["stackarr", budget, count] => stackArrayLine budget.toNat! count.toNat!
   | ["frame", hex] =>
     let d := parseHex hex
     let mem : Mem := fun b => if b = 0 then some d else if b = 1 then some (List.replicate 48 0) else none
@@ -1214,6 +1547,21 @@ def runLine (line : String) : String :=
   | ["entryspec", kind, opt, hex] =>
     let spec := entrySpec kind (entryOpts opt) (if hex = "." then [] else parseHex hex)
     s!"{spec} | {spec}"
+  | ["dtoaref", hex] =>
+    let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
+    let x := Json.Binary64.ofBits bits
+    if x.exp = 2047 then "special" else
+      String.ofList ((Proofs.DtoaDigits.reference x).map (fun b => Char.ofNat b.toNat))
+  | ["dtoatable", hex] =>
+    if Proofs.Dtoa.tableOK Proofs.Dtoa.renderToken fuel (parseHex hex) then "1" else "0"
+  | ["dtoa", hex] =>
+    let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
+    match Proofs.Dtoa.run fuel bits with
+    | some token =>
+      let x := Json.Binary64.ofBits bits
+      if x.exp < 2047 && !Write.checkToken token x then "INVALID_ROUNDTRIP"
+      else String.ofList (token.map (fun b => Char.ofNat b.toNat))
+    | none => "UB"
   | ["unit", hex] =>
     let bits := (parseHex hex).foldl (fun acc b => acc * 256 + b.toNat) 0
     let r := callFunc Gen.prog fuel Gen.fid_tg3__unit_interval
@@ -1375,9 +1723,12 @@ def runLine (line : String) : String :=
       | none => s!"0 {epos}"
       | some (dec, rest) => s!"1 {if dec = [] then "-" else hexOf dec} {bs.length - rest.length}"
     s!"{minic} | {spec}"
+  | ["wrspec", flags, hex, out] =>
+    writerLine flags.toNat! (parseHex hex) (if out = "." then [] else parseHex out)
   | ["wr", flags, hex, out] =>
-    let s := writerLine flags.toNat! (parseHex hex) (if out = "." then [] else parseHex out)
-    s!"{s} | {s}"
+    let bs := parseHex hex
+    let ref := if out = "." then [] else parseHex out
+    s!"{writerMiniC flags.toNat! bs ref} | {writerLine flags.toNat! bs ref}"
   | ["doc", fstr, hex] =>
     let bs := if hex = "." then [] else parseHex hex
     let f32 := fstr == "1"

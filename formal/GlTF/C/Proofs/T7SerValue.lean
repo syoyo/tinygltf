@@ -4,6 +4,8 @@
   `tg3json__stringify_result` (299) on the MiniC AST of `Gen.lean`.
 -/
 import GlTF.C.Proofs.T7SerLeaf
+import GlTF.C.Proofs.T7Stack
+import GlTF.C.Proofs.T7DtoaTotal
 
 namespace GlTF.C.Proofs
 
@@ -161,6 +163,8 @@ def realOutBytes (t : Block) : Block :=
   if realTokenNonfiniteByte (realTokenByte (byteAtNat t 0) (byteAtNat t 1)) then
     [110, 117, 108, 108] else t
 
+theorem realOutBytes_eq_renderToken (t : Block) : realOutBytes t = Dtoa.renderToken t := rfl
+
 theorem realOut_of_splice (nblk t : Block) (hpos : 0 < t.length)
     (hroom : t.length + 1 ≤ nblk.length) :
     realTokSuffix (splice (splice nblk 0 t) t.length [(0 : UInt8)]) 0 t.length =
@@ -190,8 +194,19 @@ theorem realOut_of_splice (nblk t : Block) (hpos : 0 < t.length)
     exact splice_prefix_bytes nblk t j hroom hj
   · simp [hj, List.getElem?_eq_none (by omega : t.length ≤ j)]
 
+def realCovered (table : Block) (x : Binary64) : Bool :=
+  decide (x.exp < 2048 ∧ x.mant < 2^52) && (dtoaFind table (b64Bits x)).isSome
+
 def RealOracle (oblk : Block) (fmt : Binary64 → Block) : Prop :=
   ∀ x : Binary64, ∃ t : Block,
+    dtoaFind oblk (b64Bits x) = some t ∧
+    b64Bits x < 18446744073709551616 ∧
+    0 < t.length ∧ t.length + 1 ≤ 64 ∧
+    (∀ k (hk : k < t.length), t[k]'hk ≠ 0) ∧
+    realOutBytes t = fmt x
+
+def RealOracleCovered (oblk : Block) (fmt : Binary64 → Block) : Prop :=
+  ∀ x : Binary64, realCovered oblk x → ∃ t : Block,
     dtoaFind oblk (b64Bits x) = some t ∧
     b64Bits x < 18446744073709551616 ∧
     0 < t.length ∧ t.length + 1 ≤ 64 ∧
@@ -201,6 +216,7 @@ def RealOracle (oblk : Block) (fmt : Binary64 → Block) : Prop :=
 mutual
 def IntFit : Value → Bool
   | .int n => decide (-9223372036854775808 ≤ n ∧ n < 9223372036854775808)
+  | .real x => decide (x.exp < 2048 ∧ x.mant < 2 ^ 52)
   | .array vs => IntFitList vs
   | .object es => IntFitEntries es
   | _ => true
@@ -215,6 +231,16 @@ end
 theorem intFit_int {n : Int} (h : IntFit (.int n) = true) :
     -9223372036854775808 ≤ n ∧ n < 9223372036854775808 := by
   simpa [IntFit] using h
+
+theorem intFit_real {x : Binary64} (h : IntFit (.real x) = true) :
+    x.exp < 2048 ∧ x.mant < 2 ^ 52 := by
+  simpa [IntFit] using h
+
+theorem b64Bits_lt_of_fits {x : Binary64} (h : x.exp < 2048 ∧ x.mant < 2 ^ 52) :
+    b64Bits x < 18446744073709551616 := by
+  obtain ⟨he, hm⟩ := h
+  unfold b64Bits
+  cases x.sign <;> simp <;> omega
 
 theorem intFitList_get {vs : List Value} (h : IntFitList vs = true)
     (i : Nat) (hi : i < vs.length) : IntFit vs[i] = true := by
@@ -329,14 +355,46 @@ theorem obj_cons_bytes (fmt : Binary64 → Block) (ind d : Nat) (k : Block) (v :
 /-! ### Fixed serializer context -/
 
 structure SerCtx (m0 : Mem) (b nn : Nat) (S : Nat → Prop) : Type where
-  oblk : Block
   fmt : Binary64 → Block
   frame : SerFrame m0 b nn S
   lit0 : m0 4096 = some Gen.literals
   litS : S 4096
-  dtoa0 : m0 dtoaBlockId = some oblk
-  dtoaS : S dtoaBlockId
-  real : RealOracle oblk fmt
+  fmt_canon : fmt = Dtoa.canonicalFmt
+  depth : Nat
+  stack0 : StackPrefix m0 depth
+  slot_b : b = stackSlot depth
+  slot_nn : nn = stackSlot (depth + 1)
+  room : depth + 7 ≤ 65536
+
+theorem SerCtx.stack_prefix {m0 m : Mem} {b nn : Nat} {S : Nat → Prop} {text : Block}
+    (ctx : SerCtx m0 b nn S) (hs : BufState m0 m b nn S text) :
+    StackPrefix m (ctx.depth + 2) := by
+  refine ⟨by have := ctx.room; omega, ?_, ?_⟩
+  · intro i hi
+    by_cases hlt : i < ctx.depth
+    · have hsome := ctx.stack0.used i hlt
+      have hsb : stackSlot i ≠ b := by rw [ctx.slot_b]; unfold stackSlot; omega
+      have hsn : stackSlot i ≠ nn := by rw [ctx.slot_nn]; unfold stackSlot; omega
+      have hb := stackSlot_bounds (i := i) (by have := ctx.room; omega)
+      have heq := hs.stack_eq (stackSlot i) hb.1 hb.2.1 hsb hsn
+      rw [heq]; exact hsome
+    · have hcases : i = ctx.depth ∨ i = ctx.depth + 1 := by omega
+      rcases hcases with rfl | rfl
+      · obtain ⟨blk, ptr, cap, hw, ht, hxo⟩ := hs.holds
+        have hmlive : m (stackSlot ctx.depth) = some blk :=
+          (congrArg m ctx.slot_b).symm.trans hw.live
+        simp [hmlive]
+      · obtain ⟨nb, hnb, hlen⟩ := hs.nn_blk
+        have hmn : m (stackSlot (ctx.depth + 1)) = some nb :=
+          (congrArg m ctx.slot_nn).symm.trans hnb
+        simp [hmn]
+  · intro i hi hi65536
+    have hsb : stackSlot i ≠ b := by rw [ctx.slot_b]; unfold stackSlot; omega
+    have hsn : stackSlot i ≠ nn := by rw [ctx.slot_nn]; unfold stackSlot; omega
+    have hb := stackSlot_bounds hi65536
+    have heq := hs.stack_eq (stackSlot i) hb.1 hb.2.1 hsb hsn
+    rw [heq]
+    exact ctx.stack0.free i (by omega) hi65536
 
 theorem SerCtx.lit_at {m0 m : Mem} {b nn : Nat} {S : Nat → Prop} {text : Block}
     (ctx : SerCtx m0 b nn S) (hs : BufState m0 m b nn S text) :
@@ -345,11 +403,6 @@ theorem SerCtx.lit_at {m0 m : Mem} {b nn : Nat} {S : Nat → Prop} {text : Block
 
 theorem SerCtx.litS_or_nn {m0 : Mem} {b nn : Nat} {S : Nat → Prop}
     (ctx : SerCtx m0 b nn S) : S 4096 ∨ 4096 = nn := Or.inl ctx.litS
-
-theorem SerCtx.dtoa_at {m0 m : Mem} {b nn : Nat} {S : Nat → Prop} {text : Block}
-    (ctx : SerCtx m0 b nn S) (hs : BufState m0 m b nn S text) :
-    m dtoaBlockId = some ctx.oblk := by
-  rw [hs.frame dtoaBlockId ctx.dtoaS]; exact ctx.dtoa0
 
 theorem write_sep_indent_call {lc : Locals} {m m0 : Mem} {b nn i ind depth d : Nat}
     {S : Nat → Prop} {text : Block} {a0 a1 a2 a3 : Expr}
@@ -459,27 +512,6 @@ theorem evDtoaLen {lc : Locals} {m : Mem} {nn tlen : Nat}
   simp [evalCast, IntTy.u64, IntTy.i64, IntTy.toInt, IntTy.modulus, IntTy.wrap,
     show ¬ (tlen ≥ 2 ^ 63) by omega,
     Int.emod_eq_of_lt (by omega : (0:Int) ≤ tlen) (by omega : (tlen:Int) < 18446744073709551616)]
-
-theorem dtoaExt {lc : Locals} {m : Mem} {oblk nblk : Block} {nn : Nat}
-    (x : Binary64) (t : Block) (hbits : b64Bits x < 18446744073709551616)
-    (hmnn : m nn = some nblk)
-    (hmob : m dtoaBlockId = some oblk)
-    (htlen : t.length + 1 ≤ nblk.length)
-    (hfind : dtoaFind oblk (b64Bits x) = some t)
-    (h4 : lc 4 = some (.ptr nn 0))
-    (ha0 : EvE Gen.prog ⟨lc, m, false⟩
-      (.load .f64 (.field (.field (.var 1) 8) 0)) (.f64 (b64Bits x))) :
-    ExS Gen.prog ⟨lc, m, false⟩
-      (.ext .dtoa (some 7) [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)]) .normal
-      ⟨lc.upd 7 (.ptr nn (0 + t.length)), m.upd nn (splice nblk 0 t), false⟩ := by
-  have hargs : EvArgs Gen.prog ⟨lc, m, false⟩
-      [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)] [.f64 (b64Bits x), .ptr nn 0] :=
-    EvArgs.cons ha0 (EvArgs.cons (evVarAt h4) EvArgs.nil)
-  have hx : extStep .dtoa m [.f64 (b64Bits x), .ptr nn 0] =
-      .ok (.ptr nn (0 + t.length), m.upd nn (splice nblk 0 t)) := by
-    simp [extStep, hbits, hmob, hfind, writeBytes, hmnn, splice,
-      show t.length ≤ nblk.length by omega]
-  exact ExS.ext hargs rfl hx
 
 theorem ptrUnpack_zero : ptrUnpack 0 = .null := rfl
 
@@ -1293,55 +1325,193 @@ theorem ser296_int_branch {m0 : Mem} {b nn vb o ind depth : Nat} {S : Nat → Pr
   exact ⟨r, lc.upd 6 r, out, ExS.seq hcall (serRetVar (by simp)), hp⟩
 
 
+private theorem splice_extra_prefix (nblk t extra : Block) (j : Nat)
+    (hroom : (t ++ extra).length + 1 ≤ nblk.length) (hj : j < t.length) :
+    (splice (splice nblk 0 (t ++ extra)) t.length [(0 : UInt8)])[j]? = t[j]? := by
+  have hroom' : t.length + extra.length + 1 ≤ nblk.length := by simp at hroom; exact hroom
+  have h1 : (splice nblk 0 (t ++ extra)).length = nblk.length :=
+    splice_length nblk 0 (t ++ extra) (by omega)
+  have hq : 0 + (t ++ extra).length ≤ (splice nblk 0 (t ++ extra)).length := by
+    rw [h1]; omega
+  have houter : t.length + [(0 : UInt8)].length ≤ (splice nblk 0 (t ++ extra)).length := by
+    rw [h1]; simp; omega
+  rw [splice_getElem? _ t.length _ houter j]
+  rw [ite_eq_left hj]
+  rw [splice_getElem? nblk 0 (t ++ extra) (by omega) j]
+  have hjq : j < (t ++ extra).length := by simp; omega
+  simp only [Nat.not_lt_zero, if_false, Nat.zero_add, hjq, if_true, Nat.sub_zero]
+  rw [List.getElem?_append_left hj]
+
+theorem realOut_of_splice_extra (nblk t extra : Block) (hpos : 0 < t.length)
+    (hroom : (t ++ extra).length + 1 ≤ nblk.length) :
+    realTokSuffix (splice (splice nblk 0 (t ++ extra)) t.length [(0 : UInt8)]) 0 t.length =
+      realOutBytes t := by
+  unfold realTokSuffix realOutBytes
+  have hb0 : byteAtNat (splice (splice nblk 0 (t ++ extra)) t.length [(0 : UInt8)]) 0 =
+      byteAtNat t 0 := by
+    unfold byteAtNat
+    rw [splice_extra_prefix nblk t extra 0 hroom hpos]
+  have hb1 : byteAtNat (splice (splice nblk 0 (t ++ extra)) t.length [(0 : UInt8)]) 1 =
+      byteAtNat t 1 := by
+    unfold byteAtNat
+    by_cases h1 : 1 < t.length
+    · rw [splice_extra_prefix nblk t extra 1 hroom h1]
+    · have ht1 : t.length = 1 := by omega
+      have h1s : (splice nblk 0 (t ++ extra)).length = nblk.length := by
+        apply splice_length
+        have hh := hroom
+        simp only [List.length_append] at hh
+        omega
+      have houter : t.length + [(0 : UInt8)].length ≤ (splice nblk 0 (t ++ extra)).length := by
+        rw [h1s]
+        have hh := hroom
+        simp only [List.length_append] at hh
+        simp
+        omega
+      rw [splice_getElem? _ t.length _ houter 1]
+      simp [h1, ht1, byteAtNat]
+  rw [hb0, hb1]
+  congr 1
+  simp only [List.drop_zero]
+  apply List.ext_getElem?
+  intro j
+  simp only [List.getElem?_take]
+  by_cases hj : j < t.length
+  · simp only [hj, ↓reduceIte]
+    rw [splice_extra_prefix nblk t extra j hroom hj]
+  · simp [hj]
+
+theorem callFunc_ret_exs {p : Prog} {f : Nat} {fn : Func} {args : List Val}
+    {m mem : Mem} {v : Val} {K : Nat}
+    (hf : p f = some fn) (hlen : fn.params.length = args.length)
+    (call : ∀ n, K ≤ n → callFunc p n f args m = .ok (some v, mem)) :
+    ∃ s', ExS p ⟨frameLocals fn.params args, m, false⟩ fn.body (.ret (some v)) s' ∧ s'.mem = mem := by
+  let s : State := ⟨frameLocals fn.params args, m, false⟩
+  have h := call K (Nat.le_refl K)
+  unfold callFunc at h
+  simp only [hf, hlen, ite_true] at h
+  cases hstep : execStmt p K s fn.body with
+  | ub => rw [hstep] at h; cases h
+  | timeout => rw [hstep] at h; cases h
+  | ok res =>
+    rcases res with ⟨out, st⟩
+    rw [hstep] at h
+    cases out with
+    | ret val =>
+      cases val with
+      | none =>
+        simp only [Option.some.injEq] at h
+        cases h
+      | some w =>
+        injection h with hpair
+        injection hpair with hopt hmem
+        injection hopt with hw
+        subst hw
+        exact ⟨st, ExS.of_ok hstep, hmem⟩
+    | normal => simp only [Option.some.injEq] at h; cases h
+    | brk => simp only [Option.some.injEq] at h; cases h
+    | cont => simp only [Option.some.injEq] at h; cases h
+
 theorem ser296_real_branch {m0 : Mem} {b nn vb o ind depth : Nat} {S : Nat → Prop} {ctx : SerCtx m0 b nn S}
     {lc : Locals} {m : Mem} {blk text : Block} {x : Binary64}
     (h0 : lc 0 = some (.ptr b 0)) (h1 : lc 1 = some (.ptr vb o)) (h4 : lc 4 = some (.ptr nn 0))
     (hSvb : S vb) (hs : BufState m0 m b nn S text)
     (hm0 : m0 vb = some blk) (hlen : o + 24 ≤ blk.length)
-    (hf8 : Fld blk (o + 8) (b64Bits x))
+    (hf8 : Fld blk (o + 8) (b64Bits x)) (hfit : IntFit (.real x) = true)
     (hroom : (text ++ Write.dump ctx.fmt ind depth (.real x)).length + 1048576 < 18446744073709551616) :
     ∃ (r : Val) (lcb : Locals) (out : Mem),
       ExS Gen.prog ⟨lc, m, false⟩
-        (.seq (.ext .dtoa (some 7) [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)])
+        (.seq (.callS (some 7) 372 [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)])
           (.seq (.call (some 6) 291 [(.var 0), (.var 4), (.cast IntTy.u64 (.bin .sub none (.var 7) (.var 4)))]) (.ret (some (.var 6)))))
         (.ret (some r)) ⟨lcb, out, false⟩ ∧
       LeafPost m0 out b nn S text (Write.dump ctx.fmt ind depth (.real x)) r := by
   have hm : m vb = some blk := by rw [hs.frame vb hSvb]; exact hm0
-  obtain ⟨t, hfind, hbits, hpos, hroom64, hbytes, hout⟩ := ctx.real x
+  have hfitx := intFit_real hfit
+  have hbits : b64Bits x < 18446744073709551616 := b64Bits_lt_of_fits hfitx
   obtain ⟨nblk0, hmnn0, hn64_0⟩ := hs.nn_blk
   have hmnn : m nn = some nblk0 := hmnn0
-  have hext := dtoaExt (lc := lc) (m := m) (oblk := ctx.oblk) (nblk := nblk0) (nn := nn)
-    x t hbits hmnn (ctx.dtoa_at hs) (by rw [hn64_0]; exact hroom64) hfind h4
-    (loadF64Fld (evSerU8FieldPtr h1 hm hlen) hm hf8)
-  rw [Nat.zero_add] at hext
-  let lc1 := lc.upd 7 (.ptr nn t.length)
-  let m1 := m.upd nn (splice nblk0 0 t)
-  have hs1 : BufState m0 m1 b nn S text := hs.upd_nn ctx.frame hmnn (splice_length nblk0 0 t (by omega))
-  have hm1nn : m1 nn = some (splice nblk0 0 t) := by simp [m1, Mem.upd]
-  have hn64 : (splice nblk0 0 t).length = 64 := by
-    rw [splice_length nblk0 0 t (by omega), hn64_0]
-  have hno : ∀ k (hk : k < t.length), (splice nblk0 0 t)[k]'(by rw [hn64]; omega) ≠ 0 := by
+  have st : StackPrefix m (ctx.depth + 2) := ctx.stack_prefix hs
+  have slots : ctx.depth + 2 + 5 ≤ 65536 := by have hroomC : ctx.depth + 7 ≤ 65536 := ctx.room; omega
+  obtain ⟨mem, extra, K, htok, hsz, hwritten, hrestored, hcall⟩ :=
+    Dtoa.call_correct (bits := b64Bits x) (ob := nn) (oo := 0) (m := m)
+      (depth := ctx.depth + 2) hbits hmnn (by rw [hn64_0]; omega) st slots
+  let tok : Block := Dtoa.bitsToken (b64Bits x)
+  have hsz' : tok.length + extra.length ≤ 49 := hsz
+  have hfld : EvE Gen.prog ⟨lc, m, false⟩
+      (.load .f64 (.field (.field (.var 1) 8) 0)) (.f64 (b64Bits x)) :=
+    loadF64Fld (evSerU8FieldPtr h1 hm hlen) hm hf8
+  have hargs : EvArgs Gen.prog ⟨lc, m, false⟩
+      [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)]
+      [.f64 (b64Bits x), .ptr nn 0] :=
+    EvArgs.cons hfld (EvArgs.cons (evVarAt h4) EvArgs.nil)
+  obtain ⟨s', hbody, hsmem⟩ := callFunc_ret_exs (p := Gen.prog) (f := 372)
+      (fn := Gen.tg3json__dtoa_c) (args := [.f64 (b64Bits x), .ptr nn 0])
+      (m := m) (v := .ptr nn tok.length) (mem := mem) (K := K) rfl rfl
+      (by intro n hn; simpa only [tok, Nat.zero_add] using hcall n hn)
+  subst mem
+  have hcallS := ExS.callS_dst (p := Gen.prog) (d := 7) (f := 372)
+    (fn := Gen.tg3json__dtoa_c) (args := [.load .f64 (.field (.field (.var 1) 8) 0), .var 4])
+    hargs rfl rfl hbody
+  let lc1 := lc.upd 7 (.ptr nn tok.length)
+  let nblk1 := splice nblk0 0 (tok ++ extra)
+  let m1 := m.upd nn nblk1
+  have hext : ExS Gen.prog ⟨lc, m, false⟩
+      (.callS (some 7) 372 [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)]) .normal
+      ⟨lc1, m1, false⟩ := by
+    have hr : restoreStack m s'.mem = m1 := by
+      rw [hrestored]
+    rw [hr] at hcallS
+    simpa only [lc1] using hcallS
+  have hs1 : BufState m0 m1 b nn S text :=
+    hs.upd_nn ctx.frame hmnn (by
+      show (splice nblk0 0 (tok ++ extra)).length = nblk0.length
+      rw [splice_length nblk0 0 (tok ++ extra) (by rw [hn64_0]; simp only [List.length_append]; omega)])
+  have hm1nn : m1 nn = some nblk1 := by simp [m1, Mem.upd]
+  have hn64 : nblk1.length = 64 := by
+    unfold nblk1
+    rw [splice_length nblk0 0 (tok ++ extra) (by rw [hn64_0]; simp only [List.length_append]; omega), hn64_0]
+  have hno : ∀ k (hk : k < tok.length), nblk1[k]'(by rw [hn64]; omega) ≠ 0 := by
     intro k hk
-    have hopt : (splice nblk0 0 t)[k]? = some (t[k]'hk) := by
-      rw [splice_getElem? nblk0 0 t (by omega) k]
-      simp [hk]
+    have hopt : nblk1[k]? = some (tok[k]'hk) := by
+      unfold nblk1
+      rw [splice_getElem? nblk0 0 (tok ++ extra) (by rw [hn64_0]; simp only [List.length_append]; omega) k]
+      simp only [Nat.not_lt_zero, if_false, Nat.zero_add]
+      rw [if_pos (by simp only [List.length_append]; omega)]
+      simp only [Nat.sub_zero]
+      rw [List.getElem?_append_left hk]
+      exact List.getElem?_eq_getElem hk
     obtain ⟨hk', heq⟩ := List.getElem?_eq_some_iff.mp hopt
     rw [heq]
-    exact hbytes k hk
+    intro hzero
+    have hmem : tok[k]'hk ∈ tok := List.getElem_mem hk
+    exact htok.clean (hzero ▸ hmem)
   have hlit1 : m1 4096 = some Gen.literals := ctx.lit_at hs1
-
-  have hcall291 := write_real_token_at_call (d := 6) (nblk := splice nblk0 0 t) ctx.frame
+  have houtEq : realOutBytes tok = ctx.fmt x := by
+    rw [ctx.fmt_canon]
+    unfold Dtoa.canonicalFmt Dtoa.canonicalToken
+    rw [dif_pos hbits]
+    exact realOutBytes_eq_renderToken tok
+  have hroom291 : text.length + tok.length + 32 < 18446744073709551616 := by
+    have houtLen : (realOutBytes tok).length ≤ 49 := by
+      unfold realOutBytes
+      split
+      · decide
+      · omega
+    have hr : (text ++ ctx.fmt x).length + 1048576 < 18446744073709551616 := hroom
+    rw [← houtEq] at hr
+    simp only [List.length_append] at hr
+    omega
+  have hcall291 := write_real_token_at_call (d := 6) (nblk := nblk1) ctx.frame
     (lc := lc1) (m := m1) (evVarAt (show lc1 0 = some (.ptr b 0) by simp [lc1, h0]))
     (evVarAt (show lc1 4 = some (.ptr nn 0) by simp [lc1, h4]))
-    (evDtoaLen (show lc1 7 = some (.ptr nn t.length) by simp [lc1])
+    (evDtoaLen (show lc1 7 = some (.ptr nn tok.length) by simp [lc1])
       (show lc1 4 = some (.ptr nn 0) by simp [lc1, h4]) (by omega)) hs1 hm1nn hn64
-    (by omega : 0 < t.length) (by rw [hn64]; omega) hno hlit1 (Or.inl ctx.litS) (by
-      simp only [List.length_append] at hroom
-      omega)
-  obtain ⟨r, out, hcall, hp⟩ := hcall291
-  rw [realOut_of_splice nblk0 t hpos (by omega), hout] at hp
-  exact ⟨r, lc1.upd 6 r, out, ExS.seq hext (ExS.seq hcall (serRetVar (by simp [lc1]))), hp⟩
-
+    htok.pos (by rw [hn64]; omega) hno hlit1 (Or.inl ctx.litS) (by
+      exact hroom291)
+  obtain ⟨r, out, hcall6, hp⟩ := hcall291
+  rw [realOut_of_splice_extra nblk0 tok extra htok.pos (by rw [hn64_0]; simp only [List.length_append]; omega),
+    houtEq] at hp
+  exact ⟨r, lc1.upd 6 r, out, ExS.seq hext (ExS.seq hcall6 (serRetVar (by simp [lc1]))), hp⟩
 
 theorem ser296_str_branch {m0 : Mem} {b nn vb o ind depth : Nat} {S : Nat → Prop} {ctx : SerCtx m0 b nn S}
     {lc : Locals} {m : Mem} {blk text : Block} {s : Bytes} {p : Nat} {ids : List Nat}
@@ -1784,7 +1954,7 @@ def b296_1 : Stmt :=
 def b296_2 : Stmt :=
   (.seq (.call (some 6) 286 [(.var 0), (.load (.int IntTy.i64) (.field (.field (.var 1) 8) 0)), (.var 4)]) (.ret (some (.var 6))))
 def b296_3 : Stmt :=
-  (.seq (.ext .dtoa (some 7) [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)])
+  (.seq (.callS (some 7) 372 [(.load .f64 (.field (.field (.var 1) 8) 0)), (.var 4)])
     (.seq (.call (some 6) 291 [(.var 0), (.var 4), (.cast IntTy.u64 (.bin .sub none (.var 7) (.var 4)))]) (.ret (some (.var 6)))))
 def b296_4 : Stmt :=
   (.seq (.call (some 6) 289 [(.var 0), (.load .ptr (.field (.field (.field (.var 1) 8) 0) 0)), (.load (.int IntTy.u64) (.field (.field (.field (.var 1) 8) 0) 8)), (.var 4)]) (.ret (some (.var 6))))
@@ -1879,7 +2049,7 @@ theorem serBody296_of_ih {m0 : Mem} {b nn : Nat} {S : Nat → Prop} {ctx : SerCt
       · omega
   | real hm0 _ hlen htag hf8 =>
     obtain ⟨r, lcb, out, hbT, hp⟩ := ser296_real_branch (ctx := ctx) (ind := ind) (depth := depth)
-      h0 h1 h4 hSvb hs hm0 hlen hf8 hroom
+      h0 h1 h4 hSvb hs hm0 hlen hf8 hfit hroom
     refine ⟨r, lcb, out, hwrap ?_, hp⟩
     rw [chain7_eq_serChain]
     apply serChain_nth (k := 3) (by decide)

@@ -19,6 +19,172 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-31** — Direct DTOA integration completed. The translator now
+  emits a stack-cleaning `.callS ... 372` for `tg3json__dtoa_c`, so the
+  serializer invokes the verified total formatter instead of the external
+  `.dtoa` token-table operation. `T7SerValue` proves the real branch against
+  `Dtoa.call_correct` and `Dtoa.bitsToken`; `SerCtx` carries a
+  `StackPrefix`, and the serializer stack requirements were updated from
+  two to seven slots. `Printable` and the serializer/round-trip proofs no
+  longer assume a token table or `RealOracle`; `NumberFit` was replaced by
+  `IntFit` (now validating real bit fields as well). `T7RoundTrip` exposes
+  `Matches.readCanonical` and `Matches.parsedCanonical` using
+  `Dtoa.canonicalFmt_ok`. `CDiff` no longer injects a token table into
+  serializer memory. Build and axiom audit passed (23,292 theorems across
+  298 modules); translator check, all four C testers, focused differential
+  suites and crafted direct-DTOA writer comparisons passed.
+
+- **2026-12-31** — Restored the public writer assembly. `T7WriteRefines`
+  now defines `Matches` (invalid 80/none, failure 50/81, success 0 with the
+  delivered block), `valFits`, the `Write.finite`/`valNonfinite` bridge
+  (`finite_eq_valNonfinite`), and proves `PublicWrite.refines` from
+  `write_json` and `write_glb`. `T7SerResult` and `T7SerTop` were brought
+  in line with the 4,000,000,000 heap/stack guard and now publish the
+  output block's stack bound and freshness. (Superseded by the direct-DTOA checkpoint above.) `T7RoundTrip` imports
+  `T7DtoaTable` for the checked formatter, and `GlTF.lean` imports
+  `T7DtoaTotal` so `check_axioms` covers all 298 modules. Build and axiom
+  audit passed (23,211 theorems across 298 modules); all four C testers,
+  translator check, `--members-only` (806 cases), `--stack-only` (194),
+  and `--dtoa-only --n 200000` (226,780 + 56 probes) passed.
+
+- **2026-12-30** — Added `Dtoa.canonicalFmt` / `Dtoa.canonicalFmt_ok`
+  (`T7DtoaTotal.lean`): a deterministic, table-free formatter defined
+  from the verified isolated `run_total` result, with `Write.FmtOk` for
+  every finite `Binary64`. The serializer proof still models `dtoa_c`
+  through the external `.dtoa` token-table step; direct serializer
+  integration remains follow-up work. Build and axiom audit passed
+  (23,183 theorems, 298 modules).
+
+- **2026-12-30** — `Dtoa.call_correct` proves total correctness of
+  translated function 372 for every binary64 bit pattern. Finite values
+  round-trip through the specification parser, including negative zero.
+  The theorem also covers nonfinite spellings, the returned pointer,
+  the output bound and the frame after stack restoration. The build
+  and audit passed for 23,176 theorems in 298 modules.
+
+- **2026-12-30** — The writer proof now covers nonempty typed extension
+  fields on materials, nodes, scenes and the model root. Model arrays
+  preserve an existing raw member. Other typed fields replace its value.
+  The proofs cover both branches and disposal after allocation failure.
+  `T7RoundTrip` connects the delivered bytes to the reader proofs.
+  The build passed and the audit checked 22,194 theorems in 265 modules.
+  The differential suite passed 59,695 cases, including 1,716 three-way
+  writer comparisons and 3,002 large C/spec writer comparisons.
+
+- **2026-12-30** — `Model.callFunc_model` and `PublicWrite.refines` now
+  cover 367 and 368 on the input domain in the T7 table. Stringification
+  supports a caller stack prefix. GLB layout preserves unrelated memory
+  and clears the total on overflow. The real-token assumption now ranges
+  over covered binary64 values. Its previous universal bound on unbounded
+  Lean exponent and mantissa fields was impossible to satisfy.
+
+- **2026-12-30** — Translated the rest of the model and memory writers.
+  * IDs 340–366 cover object writers and their helpers. ID 367 builds the
+    model tree, and 368 writes the JSON or GLB file to memory. The channel
+    target and required joints array use helpers 369 and 370. Their parent
+    writers now allocate the sampler or name before the child object.
+  * The object proofs cover nested ownership transfer, default suppression,
+    and disposal on allocation failure. See the table below for the input
+    conditions. `PublicWrite.invalid_args` in `T7Public` covers argument rejection.
+  * `restoredState_eq` proves the executable stack cache agrees with
+    `restoreStack`. It caches the first 16 stack slots after a call.
+    Higher addresses use the original lookup.
+  * `wr` executes the public MiniC writer, including the second write after
+    reading back the output. The previous test repeated the specification
+    result in the MiniC column. The large-document cases now have an
+    explicit two-way comparison named `wrspec`.
+
+- **2026-12-30** — Locale-independent JSON numbers.
+  * All builds use the parser's fixed-size integer operations to generate
+    decimal digits from binary64 rounding intervals. The writer emits
+    ASCII digits, a dot and an optional exponent. The later formatter
+    verification entry describes the MiniC coverage.
+  * The JSON tests reject calls to `snprintf` and `strtod` at compile time
+    and check bitwise round trips for every normal power of two and its
+    two neighbors. The tests require no installed locales.
+  * Hosted and freestanding diagnostics share a bounded formatter for
+    strings and integers. It uses the JSON integer writers. The formal
+    model still treats the resulting bytes and length as external inputs.
+
+- **2026-12-30** — Buffer, buffer view and accessor writers (331–339).
+  * `T7ModelBuffer`, `T7BufferView` and `T7Accessor` prove the translated
+    functions against `Write.wBuffer`, `Write.wBufferView` and
+    `Write.wAccessor`. Each has a body proof, a nested call theorem
+    preserving the stack prefix and a top-level `callFunc` theorem.
+  * `T7Record` and `T7Fields` compose guarded writes and clean up a
+    partially built object on failure. `T7Child` and `T7Sparse` cover
+    the sparse object and its two children (334–336). `T7Type` proves
+    the type-name lookup (337), including the empty fallback.
+    `T7DataUri` and `T7Embedded` cover both temporary allocations and
+    their cleanup (338–339).
+  * The build and axiom audit passed (21,265 theorems in 217 modules).
+    All 59,497 differential cases passed, including 608 focused cases.
+    The 238 new cases exercise base64 padding, URI precedence, optional
+    fields, numeric bounds, sparse records and allocation failures.
+
+- **2026-12-30** — Asset serialization (330).
+  * `T7Asset` proves `tg3__serialize_asset` against `Write.wAsset`.
+    The four optional strings precede extras, extensions and ID.
+    The first failed write stops subsequent writes and frees the partial
+    object. `Asset.call` also restores the caller's stack prefix.
+  * The focused differential suite includes 68 asset cases. They cover
+    all-omitted and mixed fields, an embedded NUL, a null pointer with
+    a nonzero length, both settings of the defaults flag and failures
+    at allocation boundaries.
+  * The full build and audit passed (21,054 theorems in 205 modules).
+    All 59,259 differential cases passed, including 370 focused cases.
+
+- **2026-12-30** — Writer option defaults (329).
+  * `T7Options` covers both the null return and initialization of a
+    160-byte region at any valid offset. `WriterOptions.callFunc_init`
+    relates the entire region to `WriteOptions.bytes {}` and proves that
+    bytes outside it are unchanged. The default LP64 build enables
+    pretty printing, sets a 1 GiB budget and uses 256 KiB arena blocks.
+    The other flags, callbacks and padding are zero.
+  * Six `wopts` differential cases compare compiled C, MiniC and the
+    specification on zero and nonzero input bytes, including guards
+    on both sides of the structure.
+  * The full build and audit passed (21,017 theorems in 204 modules).
+    The 1,000-sample differential run passed all 59,191 cases, including
+    the 302 focused writer helper and options cases.
+
+- **2026-12-30** — T7 proofs for the seven remaining translated helpers.
+  * `T7ExtFields` uses the stronger `Extension.call_frame` to write
+    an integer (315) or integer array (322) into an extension object.
+  * `T7Convert` proves recursive model value conversion (324), including
+    tag 6, the unsupported-tag return, nested arrays and objects, and
+    replacement of duplicate nonempty keys. `T7Owned` and `T7ValueLoop`
+    track ownership and cleanup as sibling calls reuse a stack slot.
+  * `T7Members`, `T7Nested` and `T7Extras` compose object updates for
+    extras, a fresh extensions map and the optional ID (325).
+    `T7Texture` proves the three texture-info writers (326–328),
+    including index omission, defaults, scale and strength.
+  * `T7TextureSpec` connects those updates to `Write.extMembers`,
+    `Write.wTex` and `Write.wScaledTex`, including member order.
+  * The full build passed. The axiom audit checked 20,991 theorems
+    across 202 modules. The differential tests passed all 296 focused
+    helper cases and 194 stack cases.
+
+- **2026-12-29** — T7 model writer helpers and nested stack frames.
+  * Heap allocation now stops at block ID 4,000,000,000. The arena
+    specification and MiniC use the same limit. `T7Stack` proves fresh
+    allocation in a 65,536-slot stack window, restoration of the caller's
+    stack prefix and preservation of heap updates. An existing caller slot
+    retains the callee's writes. A new local slot disappears on return.
+  * `T7Scalar` and `T7SetString` cover setters and appenders (300–306).
+    `T7Ensure` covers object and array lookup or insertion (307 and 309).
+    `T7Extension` proves that a non-null result of 308 points to the
+    requested object after stack cleanup, including replacement of a
+    non-object entry. `ObjectEffect` tracks the origin of owned blocks
+    and which live blocks an object update preserves.
+  * `T7SerializeString` and `T7Defaults` cover optional and required
+    strings and scalar default omission (310–314 and 316). `T7Numbers`
+    and `T7Strings` cover array construction and serialization (317–321
+    and 323), including cleanup after failed construction.
+  * `lake build` passed. The axiom audit checked 20,651 theorems across
+    193 modules. The 1,000-sample differential run passed 58,889 cases.
+    The focused stack test passed 194 cases with the outer frame exposed.
+
 - **2026-12-26** — T7 string construction and reserve.
   * For non-null source pointers, `value_init_string_n_correct` proves
     return 1 and ownership of the copied, terminated bytes.
@@ -70,8 +236,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     of the `int64_t` (including `'-'` and `INT64_MIN`) plus a NUL byte and
     returns the digit/sign byte count (at most 20).
   * `utoa_correct` and `utoa_call_dst` in `T7Utoa` prove `tg3json__utoa`
-    (translated as id 273, used by `tg3json__write_exp` when
-    `TG3JSON_USE_STDLIB_FPCONV = 0`). It likewise writes in place and reverses
+    (translated as id 273, used by `tg3json__write_exp`). It likewise writes in place and reverses
     with `tg3json__utoa_loop0` / `tg3json__utoa_loop1` (definitionally equal
     to the `itoa` loop bodies, so their loop lemmas are shared). Given
     `oo + 22` writable bytes it writes the decimal ASCII of a `uint64_t`
@@ -86,7 +251,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
   * `format_decimal_digits_correct` and `format_decimal_digits_call_dst` in
     `T7Fdd` prove `tg3json__format_decimal_digits` (translated as id 275, the
     dtoa layout writer): given `ndigits` (1–1024) ASCII digits and decimal
-    exponent `dec_exp` in `[-100000, 100000]` (and `oo + ndigits + 100201`
+    exponent `dec_exp` in `[-100000, 100000]` (and `oo + ndigits + 32`
     writable bytes), it writes optional `'-'` followed by plain fixed or
     scientific notation and returns the end pointer; `format_decimal_digits`
     uses an explicit `size_t k` subscript cursor (byte-identical refactor).
@@ -236,7 +401,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     modules for unexpected axioms and theorem dependencies.
   * `tools/dtoa_check.c` checks both signs and seven significands per finite
     exponent plus one million deterministic random finite values. This tests
-    the current formatter. The round-trip proofs still assume `FmtOk`.
+    the current formatter. See the checked round-trip theorems below.
 
 - **2026-12-25** -- T7 JSON tree construction.
   * Removed the writer-side `realloc` dependency: `tg3json__reserve_bytes` and
@@ -421,7 +586,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     gained the matching assumption about the `errors` argument.
   * `execP` (`Push.lean`) is `execStmt`, except that a `.sink` runs the C
     function behind it on the memory of the error stack. The results of
-    `vsnprintf` are arbitrary, one per push.
+    `tg3__format_error` are arbitrary, one per push.
   * `ExS.reported` (`ErrLink`): whenever a run succeeds under `execStmt`, it
     succeeds under `execP` with the same result and the same parser memory, the
     error stack stays well formed, every push of severity "error" is counted,
@@ -443,7 +608,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
   * `record_ok` (`tg3__error_record`): the counters always move; the entry is
     appended unless the 67,108,864-entry limit is reached or the allocator
     refuses. `record_text_ok` (`tg3__error_record_text`): for every buffer and
-    every `vsnprintf` result, the message is a NUL-terminated copy of the
+    every `tg3__format_error` result, the message is a NUL-terminated copy of the
     (truncated) text, or a fixed text if there is no memory for it.
   * `init_ok`, `free_ok` (each block released exactly once, the stack is empty
     and usable again), `no_leak`, `has_error_ok`, `count_ok`, `get_ok`, and the
@@ -453,7 +618,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
     stored still sets `has_error` and `error_count`. `tg3__error_push` and
     `tg3__error_pushf` are wrappers around the two verified functions, and the
     compiler now checks their format strings.
-  * Not proved: `vsnprintf`; that the `json_path` and literal message pointers
+  * Not proved: `tg3__format_error`; that the `json_path` and literal message pointers
     stay valid (they are string literals in the current source).
   * `cdiff.py` has `errs` cases: operations with allocation failures, contents,
     frees and leaks.
@@ -1696,8 +1861,8 @@ cc -std=c11 -O2 -DTINYGLTF_JSON_NO_STDLIB tools/dtoa_check.c -o /tmp/dtoa_ns && 
 | T4 | JSON lexer + number parsing (`tinygltf_json_c.h`) | memory safety, termination, grammar conformance; **correctly rounded** `strtod` (decision recorded) | **done**: `GlTF/Json.lean` spec (grammar, string decoding, exact decimal value, `IsRNE`, normal/subnormal grid nearest mantissa, rounding-error bound, overflow threshold `RoundsTo`), `tg3json__hex4`, `tg3json__skip_ws`, `tg3json__parse_int64_span`, and `tg3json__parse_string_raw` verified; JSON number conversion `tg3json__parse_f64_c` is verified (`parse_f64_c_correct`): exact nearest-even finite binary64 for valid span under the parser gate, overflow rejected, malformed/trailing input rejected, `*out`/non-scratch unchanged on 0, via scanned 800-digit sticky state and translated bignum/scan/round helpers (`f64_scan_correct`, `f64_round_correct`, `postExpResult_eq_roundLexemeBits`). The tree parser is verified for soundness (`value_claim_all`, `array_claim_all`, `object_claim_all`): no UB, termination, exact value on success, nothing leaked on failure; includes `parse_float32`. `tg3json__parse_impl` and the public wrappers are verified in the same sense (`parse_impl_call`, `parse_n_opts_correct`, `parse_n_correct`, `parse_correct`). Valid input is accepted unless the depth limit or a resource limit is reached (`DocPost.accept`) |
 | T5 | JSON tree → `tg3_model` (arena) | memory safety under an allocator spec; result corresponds to a Lean `fromJson` | with file and stream callbacks (see below), without `store_original_json`: `GlTF/FromJson.lean`; **`World.from_json_ok`**, **`World.modelLayout`**, **`World.DocR.ok`** | **done** |
 | T6 | `tg3_parse`, `tg3_parse_glb`, `tg3_parse_auto`, `tg3_parse_file` (their `tg3__parse_*_core`) | composition of T1–T5: parsing untrusted bytes never hits UB; `TG3_OK` ⇒ the output holds the `fromJson` model of the input, buffer contents included, `WellFormedSafe` (and `WellFormedStrict` under `TG3_STRICT`): **`json_core_ok`**, **`glb_core_ok`**, **`auto_core_ok`**, **`file_core_ok`**, **`Parsed.safe`**, **`Parsed.strict`** | **done**, same configuration as T5 |
-| -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`), linked to the parser proofs (`ErrLink`, `ErrParse`); `vsnprintf` is outside |
-| T7 | base64 encoder (`tg3__b64_char`, `tg3__b64_encode`); JSON tree helpers (`tg3json__init_value` callers); serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the base64 encoder C helpers are verified in `T7B64` (**`b64_char_correct`**, **`b64_encode_body_success`**, **`b64_encode_body_fail`**); the value constructors and the reserve helper (`ReservePost`) are verified in `T7Tree`; `T7Buffer` and `T7Append` prove byte-buffer growth, append and putc; `T7Array` proves array append by ownership transfer; `T7Object` proves object set by ownership transfer (`object_set_take_n_correct`, `object_set_take_correct`); `T7String` proves the NUL-terminated string wrapper (`value_init_string_correct`); `T7Indent` proves the indentation writer (`indent_correct`); `T7Itoa` and `T7Utoa` prove signed and unsigned integer formatting (`itoa_correct`, `itoa_call_dst`, `utoa_correct`, `utoa_call_dst`); `T7WriteExp` proves the exponent writer (`write_exp_correct`, `write_exp_call_dst`); `T7Fdd` proves the decimal digit layout writer (`format_decimal_digits_correct`, `format_decimal_digits_call_dst`); `T7Escape` proves the hex digit and string escape helpers (`hex_lower_correct`, `hex_lower_call_dst`, `json_escape_byte_correct`, `json_escape_byte_call_dst`); `T7FpClass` proves the IEEE-754 NaN/Inf bit classifiers and the real-token non-finite check (`is_nan_bits_correct`, `is_inf_bits_correct`, `real_token_is_nonfinite_correct` and `_call_dst` corollaries); `T7Quote` proves the quoted string writer (`stringify_quoted_correct`, `stringify_quoted_call_dst`); `T7DtoaSpecial` proves the `dtoa_c` special-value token writer (`dtoa_special_bits_correct`, `dtoa_special_bits_call_dst`); `T7Sep` proves the array/object separator and indentation writer (`write_sep_indent_correct`, `write_sep_indent_call_dst`); `T7Close` proves the array/object closing writer (`close_container_correct`, `close_container_call_dst`); `T7RealToken` proves the `TG3JSON_REAL` token writer (`write_real_token_correct`, `write_real_token_call_dst`); `T7IntToken` proves the `TG3JSON_INT` token writer (`write_int_token_correct`, `write_int_token_call_dst`); `T7LitToken` proves the `null`/`bool` literal writer (`write_lit_token_correct`, `write_lit_token_call_dst`); `T7Colon` proves the object colon separator writer (`write_colon_sep_correct`, `write_colon_sep_call_dst`); `T7StringToken` proves the string/key token wrapper (`write_string_token_correct`, `write_string_token_call_dst`); `T7OpenBracket` proves the container opening bracket writer (`write_open_bracket_correct`, `write_open_bracket_call_dst`); `T7RealTokenAt` proves the NUL-terminating real token writer (`write_real_token_at_correct`, `write_real_token_at_call_dst`); `T7KeyColon` proves the member key + colon writer (`write_key_colon_correct`, `write_key_colon_call_dst`); `T7JsonTake` proves the model serializer's `set_take`/`push_take` wrappers (`json_set_take_correct`, `json_push_take_correct` and call forms); `T7NonFinite` proves the serializer's non-finite real tree check (`json_tree_has_nonfinite_correct`, `json_tree_has_nonfinite_call_dst`); `T7SerValue` proves the recursive serializer body `tg3json__stringify_value_ex` (296) by structural induction on `ValAt` (`stringify_value_ex_call`); `T7SerResult` proves `tg3json__stringify_result` (299) (`stringify_result_call`); `T7SerTop` proves `tg3json_stringify` (297) and `tg3json_stringify_pretty` (298) and top-level `callFunc` correctness theorems returning `Write.dump` bytes and `*out_len` (`stringify_callFunc_ok`, `stringify_pretty_callFunc_ok`) |
+| -- | error stack: `tg3__error_store_msg`, `tg3__error_reserve`, `tg3__error_record`, `tg3__error_record_text`, `tg3_error_stack_init/free`, `tg3_errors_*` | memory safety, termination, stored contents, no leaks, frame | **done** (`ErrStack`), linked to the parser proofs (`ErrLink`, `ErrParse`); `tg3__format_error` is outside |
+| T7 | base64 encoder (`tg3__b64_char`, `tg3__b64_encode`); JSON tree helpers (`tg3json__init_value` callers); serializer (`tg3_write_to_memory`) | `parse (write m) ≈ m` for the **specification** `write`: **`write_read`**, **`write_fromJson`**, **`parsed_written`** | **done** at the level of the specification; the base64 encoder C helpers are verified in `T7B64` (**`b64_char_correct`**, **`b64_encode_body_success`**, **`b64_encode_body_fail`**); the value constructors and the reserve helper (`ReservePost`) are verified in `T7Tree`; `T7Buffer` and `T7Append` prove byte-buffer growth, append and putc; `T7Array` proves array append by ownership transfer; `T7Object` proves object set by ownership transfer (`object_set_take_n_correct`, `object_set_take_correct`); `T7String` proves the NUL-terminated string wrapper (`value_init_string_correct`); `T7Indent` proves the indentation writer (`indent_correct`); `T7Itoa` and `T7Utoa` prove signed and unsigned integer formatting (`itoa_correct`, `itoa_call_dst`, `utoa_correct`, `utoa_call_dst`); `T7WriteExp` proves the exponent writer (`write_exp_correct`, `write_exp_call_dst`); `T7Fdd` proves the decimal digit layout writer (`format_decimal_digits_correct`, `format_decimal_digits_call_dst`); `T7Escape` proves the hex digit and string escape helpers (`hex_lower_correct`, `hex_lower_call_dst`, `json_escape_byte_correct`, `json_escape_byte_call_dst`); `T7FpClass` proves the IEEE-754 NaN/Inf bit classifiers and the real-token non-finite check (`is_nan_bits_correct`, `is_inf_bits_correct`, `real_token_is_nonfinite_correct` and `_call_dst` corollaries); `T7Quote` proves the quoted string writer (`stringify_quoted_correct`, `stringify_quoted_call_dst`); `T7DtoaSpecial` proves the `dtoa_c` special-value token writer (`dtoa_special_bits_correct`, `dtoa_special_bits_call_dst`); `T7Sep` proves the array/object separator and indentation writer (`write_sep_indent_correct`, `write_sep_indent_call_dst`); `T7Close` proves the array/object closing writer (`close_container_correct`, `close_container_call_dst`); `T7RealToken` proves the `TG3JSON_REAL` token writer (`write_real_token_correct`, `write_real_token_call_dst`); `T7IntToken` proves the `TG3JSON_INT` token writer (`write_int_token_correct`, `write_int_token_call_dst`); `T7LitToken` proves the `null`/`bool` literal writer (`write_lit_token_correct`, `write_lit_token_call_dst`); `T7Colon` proves the object colon separator writer (`write_colon_sep_correct`, `write_colon_sep_call_dst`); `T7StringToken` proves the string/key token wrapper (`write_string_token_correct`, `write_string_token_call_dst`); `T7OpenBracket` proves the container opening bracket writer (`write_open_bracket_correct`, `write_open_bracket_call_dst`); `T7RealTokenAt` proves the NUL-terminating real token writer (`write_real_token_at_correct`, `write_real_token_at_call_dst`); `T7KeyColon` proves the member key + colon writer (`write_key_colon_correct`, `write_key_colon_call_dst`); `T7JsonTake` proves the model serializer's `set_take`/`push_take` wrappers (`json_set_take_correct`, `json_push_take_correct` and call forms); `T7NonFinite` proves the serializer's non-finite real tree check (`json_tree_has_nonfinite_correct`, `json_tree_has_nonfinite_call_dst`); `T7SerValue` proves the recursive serializer body `tg3json__stringify_value_ex` (296) by structural induction on `ValAt` (`stringify_value_ex_call`); `T7SerResult` proves `tg3json__stringify_result` (299) (`stringify_result_call`); `T7SerTop` proves `tg3json_stringify` (297) and `tg3json_stringify_pretty` (298) and top-level `callFunc` correctness theorems returning `Write.dump` bytes and `*out_len` (`stringify_callFunc_ok`, `stringify_pretty_callFunc_ok`). Model writer helper proofs cover 300–328 under the conditions below. Writer option initialization (329) is proved in `T7Options` and asset serialization (330) in `T7Asset`. Buffer, buffer view and accessor serialization (331–339) are proved in `T7ModelBuffer`, `T7BufferView`, `T7Accessor` and their helper modules. Object writers through 366 and helpers 369–370 have the coverage detailed below. The model and public writer proofs in `T7Root` and `T7WriteRefines` cover the input domain below. |
 
 ## Layout
 
@@ -1723,7 +1888,7 @@ cc -std=c11 -O2 -DTINYGLTF_JSON_NO_STDLIB tools/dtoa_check.c -o /tmp/dtoa_ns && 
 | `GlTF/C/Mono.lean` | more fuel never changes a result |
 | `GlTF/C/Push.lean` | `execP`: MiniC with the C error functions run at every `.sink` |
 | `GlTF/C/Frame.lean` | syntactic frame rule `ExS.frame` (unassigned locals are preserved) |
-| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), T7 base64 (`T7B64`), JSON tree construction (`T7Tree`, `T7Array`, `T7Object`, `T7String`), writer buffers, integer, exponent and decimal digit layout formatting, string escaping, float non-finite checks, quoted string writing, dtoa special values and array/object separators, closers and real tokens (`T7Buffer`, `T7Append`, `T7Indent`, `T7Itoa`, `T7Utoa`, `T7WriteExp`, `T7Fdd`, `T7Escape`, `T7FpClass`, `T7Quote`, `T7DtoaSpecial`, `T7Sep`, `T7Close`, `T7RealToken`, `T7IntToken`, `T7LitToken`, `T7Colon`, `T7StringToken`, `T7OpenBracket`, `T7RealTokenAt`, `T7KeyColon`, `T7JsonTake`, `T7NonFinite`, JSON serializer (`T7SerBase`, `T7SerLeaf`, `T7SerValue`, `T7SerResult`, `T7SerTop`)), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
+| `GlTF/C/Proofs/*.lean` | T1 proofs (`GlbParse`, `Loop`, `GlbMain`, …), T2 (`T2*`: masks, ranges, indices, `T2IndicesOk`, `T2Verdict`, reporting passes `T2SpecReport` / `T2IndicesReport` / `T2ResourcesReport`, wrapper `T2ValidateModel`), T3 (`T3`, `T3Data`, `T3Trim`, arena `T3Arena` / `T3ArenaOps`, glue `T3Glue` / `T3DataUriGlue`), T4 (`T4*`), T5 (`T5*`), T6 (`T6Raw` set-up steps, `T6Small`, `T6Text`, `T6Parse`, `T6File`, `T6Files`), T7 base64 (`T7B64`), JSON tree construction (`T7Tree`, `T7Array`, `T7Object`, `T7String`), writer buffers, integer, exponent and decimal digit layout formatting, string escaping, float non-finite checks, quoted string writing, dtoa special values and array/object separators, closers and real tokens (`T7Buffer`, `T7Append`, `T7Indent`, `T7Itoa`, `T7Utoa`, `T7WriteExp`, `T7Fdd`, `T7Escape`, `T7FpClass`, `T7Quote`, `T7DtoaSpecial`, `T7Sep`, `T7Close`, `T7RealToken`, `T7IntToken`, `T7LitToken`, `T7Colon`, `T7StringToken`, `T7OpenBracket`, `T7RealTokenAt`, `T7KeyColon`, `T7JsonTake`, `T7NonFinite`, JSON serializer (`T7SerBase`, `T7SerLeaf`, `T7SerValue`, `T7SerResult`, `T7SerTop`)), model writer helpers (`T7Stack`, `T7Scalar`, `T7SetString`, `T7Ensure`, `T7Extension`, `T7SerializeString`, `T7Defaults`, `T7Numbers`, `T7Strings`, `T7ExtFields`, `T7Owned`, `T7ValueLoop`, `T7Convert`, `T7Members`, `T7Nested`, `T7Extras`, `T7Texture`, `T7TextureSpec`, `T7Options`, `T7Asset`), callbacks (`ExtStep`, `ExtUri`, `T5Held`, `T5File`, `T5Stream`), error stack (`ErrPool`, `ErrOps`, `ErrStack`), link to the parser (`ErrAt`, `ErrLink`, `ErrParse`) |
 | `CDiff.lean`, `tools/cdiff*.{py,c}` | three-way differential testing driver |
 
 ## What is trusted
@@ -1750,7 +1915,7 @@ the trusted base is:
 * **error reporting**: `tg3__error_push` / `tg3__error_pushf` are `Stmt.sink`
   in the parser proofs, and `ErrLink` proves that running the verified functions
   behind them (`ErrPool`, `ErrOps`, `ErrStack`) at every push never fails and
-  changes nothing for the parser. Trusted are: `vsnprintf` (that it stays inside
+  changes nothing for the parser. Trusted are: `tg3__format_error` (that it stays inside
   its 1024-byte buffer; its output is arbitrary in the proofs), the two wrappers
   that call it or pass their arguments on (`push` in `Push.lean` states what
   they do), and the split into two memories: the parser and the error stack
@@ -1795,19 +1960,222 @@ the trusted base is:
   the same `Stmt.alloc` / `Stmt.free` primitives. Their bodies
   (`TINYGLTF_JSON_MALLOC` / `TINYGLTF_JSON_FREE`) are outside the proof.
 
-**The writer (T7)** has a specification and partial C proofs. In addition to
+**The writer (T7)** has a specification and a conditional proof of the C memory writer. In addition to
 the JSON tree helpers listed above, the base64 helpers
 `tg3__b64_char` and `tg3__b64_encode` are translated and proved in `T7B64`.
-So the following are not proved, only tested:
+The model writer proofs require space in the stack window, valid input
+representations, disjoint storage for protected keys and suitable length
+bounds. Body postconditions can describe memory before `callS` removes
+the temporary. `Extension.call_frame` preserves the caller stack prefix,
+protected inputs and bounds on the returned child's storage. The proofs
+of 315 and 322 in `T7Overlay` also establish ownership of the parent
+after updating a nested object.
 
-* that `tg3_write_to_memory` returns the bytes of `write`, and its memory safety;
-* that the text of a double (`tg3json__dtoa_c`) reads as the same double. The
-  proofs assume it for every finite double (`FmtOk`); `cdiff.py` checks it
-  for each double that is written.
+For 324–328, source predicates specify the MiniC reads of fields and
+guards in memory that preserves the input. Conversion requires sufficient
+stack slots for the maximum active depth. Each object or extension stream
+may contain one empty key, including the null-pointer fallback. Repeated
+empty names are outside the lookup proof. The extras proof requires the
+parent to lack an `extensions` member when adding a nonempty map.
+The failure proofs track cleanup and which values can be freed. The
+differential tests additionally check allocation balance for the fixtures.
 
-Not covered at all: the streaming writer (`tg3_writer_*`), the stdio part of
-`tg3_write_to_file`, and end-to-end writer cleanup on allocation failure. The helper proofs cover
-allocation failures in base64 encoding, string construction and buffer growth.
+The options theorem uses the layout and constants from the default
+translator build. `GlTF/C/WriteOptions.lean` puts the five flags of
+`Write.Options` in the C structure with image embedding off and default
+memory settings. The initializer theorem instantiates it with the default
+flags.
+
+For asset serialization, `Asset.Source` describes a readable 136-byte
+LP64 asset with four string fields and an extras structure. The output
+is a separate caller-owned stack cell. `Asset.Keys.ofLiterals` checks
+the seven key offsets in the generated literal block. The translator
+represents the by-value `tg3_str` member passed to `tg3__serialize_str`
+by its address. This rule relies on the helper reading the fields before
+any writes and leaving the input unchanged. It applies only to member
+arguments of this helper.
+
+For buffers, buffer views and accessors, the respective `Source`
+predicates in `Convert.Record.ModelBuffer`, `View` and `Accessor`
+require readable LP64 fields that agree with the specification under
+writes to disjoint storage. The caller supplies the generated literals,
+a live output cell and a stack prefix. The depth plus extras recursion
+fuel must leave three slots for buffers and views or five for accessors.
+An explicit nonempty URI takes priority. When embedding a nonempty
+payload, the count must match the modeled bytes, which must be readable
+and shorter than 2^62 bytes. Borrowed data has no modeled payload in
+`Write.bufBytes`. Nonempty accessor bounds require readable doubles
+with a 32-bit count. Sparse child fields are required only when enabled.
+These proofs return the specified JSON tree on success and a null output
+on failure.
+
+The later record proofs use the same LP64 read and stack assumptions.
+The `Source` predicates specify the data needed at each field. Fixed
+vectors must have the correct length. Attribute keys must be nonempty.
+String comparisons require the source offset to fit the pointer model.
+Array element proofs read the original model through a frame that
+preserves live input blocks. These are conditions on the supplied
+model representation. An end-to-end proof that the parser establishes
+all of them remains open.
+
+| IDs | Proof modules | Coverage |
+| --- | --- | --- |
+| 340–344 | `T7Resources` | Image, sampler, texture, audio source and file |
+| 345–346 | `T7Pbr`, `T7Material`, `T7TextureField` | PBR, material and typed LODs |
+| 347–351 | `T7Attributes`, `T7Targets`, `T7Primitive`, `T7RecordLoop`, `T7Series`, `T7Mesh` | Attribute maps, morph targets, primitives, arrays and mesh |
+| 352 | `T7Node` | Matrix and TRS precedence, weights, children, light, emitter and LOD updates |
+| 353, 370 | `T7Skin` | Required joints, including null input |
+| 354–358, 369 | `T7Animation`, `T7Projection`, `T7Series` | Target, channel, sampler and animation |
+| 359–361 | `T7Projection`, `T7Camera`, `T7Required` | Perspective, orthographic and camera type selection |
+| 362 | `T7Overlay` | Scene nodes and audio emitter lists |
+| 363–366 | `T7Projection`, `T7Light`, `T7Emitter`, `T7OptionalChild` | Spot, light, positional properties and audio emitter |
+| 367 | `T7Model`, `T7Sections`, `T7ChildSection`, `T7AddSection`, `T7Root` | Metadata, 14 direct arrays, raw extras/extensions, lights, audio sources and emitters |
+| 368 | `T7Public`, `T7WriteEntry`, `T7Render`, `T7WriteJson`, `T7WriteGlb`, `T7WriteRefines` | Argument rejection, defaults, tree creation, nonfinite rejection, JSON, GLB, overflow, allocation failures and publication |
+
+The typed extension proofs in `T7Subtree`, `T7Focus`, `T7EnsurePart`,
+`T7Replace` and `T7Edit` isolate a child and reassemble the parent with
+its other members intact. `T7Typed`, `T7Decoration` and `T7Overlay`
+connect this operation to the specification, including key order.
+A negative index or an empty list leaves the raw members alone. For
+nonempty root arrays, `T7AddSection` preserves an existing raw member
+even if its value has a different JSON type. The root and record proofs
+require readable array data and `OverlayRoom` bounds on the byte size of
+the extension map and the selected child after one more entry. Root
+extras must remain readable while the array temporaries are reserved.
+
+### Public memory writer
+
+`PublicWrite.refines` in `T7WriteRefines` relates the actual MiniC
+`callFunc` for 368 to `Write.write`. For all sufficiently large fuel values
+the call terminates without MiniC undefined behavior. On success the pointer
+and length describe exactly the specified bytes. Error 50 leaves both slots
+zero. Errors 80 and 81 also leave both slots zero and imply that the
+specification returns no document. The theorem allows allocation failure
+and does not prove a sufficient memory budget or a global leak bound.
+`PublicWrite.invalid_args` covers the separate null argument path.
+
+The hypotheses use two distinct eight-byte output blocks, a valid error
+sink, sufficient stack space and the source predicates above on memory
+after output reset and option selection. `Printable` requires a tree rank
+below 32768, signed 64-bit integers, finite real bit fields, the serializer
+length bound, and `fmt = Dtoa.canonicalFmt`. `IntFit` checks integer bounds
+and checks that each real has an exponent below 2048 and a 52-bit mantissa;
+`valFits` records the corresponding tree property, and
+`finite_eq_valNonfinite` relates `Write.finite` to the C non-finite check.
+The serializer calls 372 directly and uses the proven `Dtoa.bitsToken` /
+`Dtoa.canonicalFmt` formatter, so no token table or `RealOracle` is
+needed. GLB also needs a readable first buffer when present and a valid
+width flag. The proof covers compact and pretty JSON, both GLB widths,
+empty and nonempty BIN data, and padding. `Matches` records the three
+outcome classes: code 80 with the specification returning no document,
+codes 50/81 with both output slots zero (and no document for 81), and
+code 0 with a delivered block equal to `Write.write`.
+
+For a successful result from `PublicWrite.refines`, `Matches.read` in
+`T7RoundTrip` proves the delivered block reads back as the normalized
+model under the round-trip conditions below. `Matches.readCanonical` and
+`Matches.parsedCanonical` specialize this to `Dtoa.canonicalFmt` using
+`Dtoa.canonicalFmt_ok`, without a formatter or table hypothesis.
+`Matches.parsed` further specializes the canonical form to self-contained
+documents. Given a successful T6 parse with
+binary64 numbers and borrowing off, the parsed C model represents the
+normalized core model and passes validation. This implication does
+not establish that every such parse succeeds.
+
+### Decimal formatter
+
+The entry point is `GlTF.C.Proofs.Dtoa.call_correct` in `T7DtoaTotal`.
+For every bit pattern below 2^64, a destination with at least 64 bytes
+remaining at its offset, and a `StackPrefix` with five free slots,
+the MiniC call terminates for all sufficiently large fuel budgets.
+The theorem supplies the token, extra bytes, final memory and a fuel
+threshold. The return pointer delimits the token. The entire write,
+including any extra bytes, is at most 49 bytes. After `restoreStack`,
+only that byte range differs from caller memory.
+
+- `Token.finite` supplies `Write.FmtOk` and proves the serializer leaves
+  the token unchanged. `Token.special` identifies the NaN and signed
+  infinity tokens and their serialization as JSON `null`.
+- `Dtoa.run_total` specializes the theorem to isolated execution.
+  `Dtoa.run_correct` covers every successful fuel budget.
+  `Dtoa.validate_iff` proves that matching the returned bytes suffices
+  for validation with `renderToken`.
+- `Dtoa.canonicalFmt` is a deterministic formatter defined from
+  `run_total` (no token table). `Dtoa.canonicalFmt_ok` proves
+  `Write.FmtOk` for every finite `Binary64`. The serializer invokes 372
+  directly through `.callS ... 372` and `T7SerValue`/`T7SerTop` thread
+  the stack prefix for that call; no external token-table step remains in
+  the translated serializer.
+- `T7DtoaDecode`, `T7DtoaDispatch`, `T7DtoaArithmetic` and `T7DtoaStore`
+  prove bit decoding, stack allocation, special handling, signed
+  arithmetic and initial limb writes. `T7DtoaWork`, `T7DtoaPowers`,
+  `T7DtoaAdjust`, `T7DtoaEstimate` and `T7DtoaInit` establish the
+  normalized state required by `core_exec`. `T7DtoaCorrect` composes
+  the finite paths. `T7DtoaValid` proves token byte properties.
+
+
+`T7DtoaDigits`, `T7DtoaNormalize`, `T7DtoaInterval`, `T7DtoaEmit`,
+`T7DtoaParse` and `T7DtoaDecimal` model the calculation using unbounded
+integers. `DtoaDigits.binary64_decimal` starts with a finite nonzero
+binary64 value. It covers normalization, both rounding margins, the
+17-digit bound, ties to even, carries across trailing nines, and
+recovery of the signed value by the specification parser. The
+`Normal.capacity` bound covers 17 positions in the digit loop.
+The C loop accumulates up to 17 digits in a single unsigned integer,
+rounds by adding one when needed, then removes trailing zeros before
+calling `tg3json__utoa`. In `T7DtoaNormalize`, `scalar_bound` proves the
+rounded coefficient fits in 64 bits, `scalar_trim` proves each division
+preserves the value and decreases the positive coefficient, and
+`scalar_carry` connects the increment to the reference digit list.
+`T7DtoaReference` supplies a decimal spelling with an explicit exponent
+and handles signed zero. `DtoaDigits.reference_ok` proves the total
+finite-value contract. The C writer can use a different spelling.
+
+`T7DtoaScale` proves the two loops of C helper 371 given a nonnegative
+signed count and a result below 2^5856. The layout proof in `T7Fdd`
+requires room for the digits plus 32 bytes, which fits the writer's
+64-byte buffer for at most 17 digits.
+
+`T7DtoaRun` runs the translated C function 372 with a 64-byte buffer.
+`T7DtoaToken` proves that checking the entire token once suffices for
+all JSON delimiters used by the writer. `T7DtoaTable` remains as the
+compatibility layer for the old checked-table oracle (`tableOK`,
+`checkedFormat`, `Dtoa.ext_matches`), but the serializer proof now uses
+the direct 372 call and `Dtoa.canonicalFmt`; `Matches.readCanonical` /
+`Matches.parsedCanonical` in `T7RoundTrip` need no table hypothesis.
+
+`DtoaDigits.core_exec` in `T7DtoaCore` proves the translated suffix of
+372 starting with normalized scratch blocks. For every finite nonzero
+binary64 input it executes the digit and trim loops, calls both layout
+helpers, and returns a pointer delimiting bytes satisfying `Write.FmtOk`.
+It bounds the write by 49 bytes, including any terminating NUL, and
+preserves every block outside the output and modified scratch blocks.
+
+- `T7DtoaExtract` proves digit extraction and the upper gap, including
+  subtraction of a zero remainder. `T7DtoaMargins` proves the stopping
+  and rounding decisions. `T7DtoaLoop` composes the generated statements
+  by induction on the remaining digit budget.
+- `T7DtoaScalar` connects unsigned arithmetic to the list model.
+  `T7DtoaTrim` proves that division removes exactly the carry zeros.
+- `T7DtoaLayout` and `T7DtoaSuffix` cover the calls with 20 bytes of
+  digit scratch. `T7DtoaSpelling` and `T7DtoaBytes` prove parsing of all
+  four layouts, including unsigned positive scientific exponents.
+
+The universal theorem for 372 needs no token table, and the serializer
+translation now calls 372 directly rather than using the external token
+operation. The proof establishes round-trip correctness. It does not
+assert global shortestness among all equivalent decimal strings.
+
+The focused check runs with
+`python3 formal/tools/cdiff.py --dtoa-only --n 200000`. It compares C,
+the executable Lean reference and Python on finite values and tests
+special tokens separately. Direct MiniC probes check the translated
+formatter, including subnormals, signed zero, and overflow boundaries.
+Table tests reject shadowed bad tokens, truncation and invalid lengths.
+
+Diagnostic formatting in `tg3__format_error`
+is also external. The streaming API and stdio part of `tg3_write_to_file`
+are outside this proof.
 
 The round trip has conditions (`Ok`), because the format cannot say everything
 that the structs can. The main ones: `-0.0` is lost where the default is 0; a
@@ -1832,9 +2200,25 @@ reject the error position is compared between C and MiniC only, since the
 spec has none), the model builder (`mdl`, `mdlspec`), the public parse
 functions (`entry`, `entryspec`; `entryerr` for the errors they report, C
 against `execP` only), the writer buffer (`wbuf`: append, putc and append under one allocation budget,
-including failed growth and retries), the writer (`wr`: the file, and the file written again
-after reading that one), the same with scripted file and stream callbacks
+including failed growth and retries), nested integer-array construction
+(`stackarr`, also available via `python3 tools/cdiff.py --stack-only`,
+checks caller storage, callee cleanup and heap usage at allocation
+boundaries), model writer helpers (`member`, also available via
+`python3 tools/cdiff.py --members-only`, compares status and successful
+trees and checks cleanup after freeing the result), writer option defaults
+(`wopts`, included in `--members-only`), the writer (`wr` and `wrspec`),
+the same with scripted file and stream callbacks
 (`cbf`, `cbferr`) and the error stack (`errs`).
+
+The writer tests compare the first file and the outcome of writing it
+again after parsing. Focused `wr` inputs run C, MiniC, and the specification.
+The MiniC run checks output length and surviving writer allocations.
+The MiniC writer runs the direct 372 DTOA call without any token table in
+memory. The Lean specification side still derives the reference decimal
+tokens from the C output for its `wrspec` comparison, and the separate
+formatter probes run 372 directly. Large mutated documents use `wrspec` to compare C with
+the specification directly. Use `--writer-minic-all` to include these in
+the interpreter run as well. Full documents can take minutes each.
 
 ## Spec ↔ C mapping
 
@@ -1853,7 +2237,7 @@ after reading that one), the same with scripted file and stream callbacks
 | `Glb.parseFrame` | `tg3__glb_frame_parse` |
 | `Glb.layout` | `tg3__glb_layout` |
 | `Write.b64Char`, `Write.b64Encode` | `tg3__b64_char`, `tg3__b64_encode` |
-| `Write.write`, `Write.toJson` (tests only) | `tg3_write_to_memory`, `tg3__serialize_model` |
+| `Write.write`, `Write.toJson` (under the writer hypotheses above) | `tg3_write_to_memory`, `tg3__serialize_model` |
 
 When changing any of these C functions, update the Lean side, run
 `tools/c2lean.py` and re-run `lake build`; the proofs will point at what

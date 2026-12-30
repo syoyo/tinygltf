@@ -1,10 +1,16 @@
-#include <locale.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+/* Keep libc numeric conversion out of the JSON implementation, even on
+ * machines where the only installed decimal separator is a dot. */
+#define snprintf(...) TG3JSON_FORBIDDEN_SNPRINTF
+#define strtod(...) TG3JSON_FORBIDDEN_STRTOD
 #define TINYGLTF_JSON_C_IMPLEMENTATION
 #include "tinygltf_json_c.h"
+#undef strtod
+#undef snprintf
 
 static uint64_t dbl_bits(double v) {
   uint64_t bits;
@@ -188,8 +194,28 @@ static int check_parse_exact_vectors(void) {
   return 1;
 }
 
+static int check_dtoa_bits(uint64_t bits) {
+  tg3json_value v;
+  char *out;
+  size_t len = 0;
+  int ok;
+  tg3json_value_init_real(&v, dbl_from_bits(bits));
+  out = tg3json_stringify(&v, &len);
+  ok = out != NULL &&
+       tg3json_parse(out, out + len, 128, &v, NULL) &&
+       ((v.type == TG3JSON_REAL && dbl_bits(v.u.real) == bits) ||
+        (v.type == TG3JSON_INT && dbl_bits((double)v.u.integer) == bits));
+  if (!ok) {
+    fprintf(stderr, "dtoa roundtrip changed bits: 0x%llx -> %s\n",
+            (unsigned long long)bits, out ? out : "(null)");
+  }
+  if (out) TINYGLTF_JSON_FREE(out);
+  tg3json_value_free(&v);
+  return ok;
+}
+
 /* Parse/write must agree bit for bit on hard doubles (subnormals, ties,
- * extremes): the writer validates its shortest form with the same converter. */
+ * extremes), including the asymmetric boundaries around powers of two. */
 static int check_dtoa_roundtrip_vectors(void) {
   static const uint64_t bits[] = {
     0x0000000000000001ULL, 0x0000000000000002ULL, 0x000fffffffffffffULL,
@@ -198,68 +224,16 @@ static int check_dtoa_roundtrip_vectors(void) {
     0x4340000000000000ULL, 0x8000000000000000ULL, 0xbfefffffffffffffULL
   };
   size_t i;
+  uint64_t exponent;
   for (i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i) {
-    tg3json_value v;
-    char *out;
-    size_t len = 0;
-    double parsed = 0.0;
-    int ok;
-    tg3json_value_init_real(&v, dbl_from_bits(bits[i]));
-    out = tg3json_stringify(&v, &len);
-    ok = out != NULL &&
-         tg3json_parse(out, out + len, 128, &v, NULL) &&
-         ((v.type == TG3JSON_REAL && dbl_bits(v.u.real) == bits[i]) ||
-          (v.type == TG3JSON_INT && dbl_bits((double)v.u.integer) == bits[i]));
-    if (!ok) {
-      fprintf(stderr, "dtoa roundtrip changed bits: 0x%llx -> %s\n",
-              (unsigned long long)bits[i], out ? out : "(null)");
-    }
-    if (out) TINYGLTF_JSON_FREE(out);
-    tg3json_value_free(&v);
-    (void)parsed;
-    if (!ok) return 0;
+    if (!check_dtoa_bits(bits[i])) return 0;
+  }
+  for (exponent = 1; exponent < 2047; ++exponent) {
+    uint64_t power = exponent << 52;
+    if (!check_dtoa_bits(power - 1) || !check_dtoa_bits(power) ||
+        !check_dtoa_bits(power + 1)) return 0;
   }
   return 1;
-}
-
-/* Parsing and formatting must not depend on LC_NUMERIC (the JSON decimal
- * separator is always '.').  Skipped when no comma-decimal locale is installed. */
-static int check_locale_independent(void) {
-  static const char *names[] = { "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8",
-                                 "fr_FR.utf8", "de_DE", "German_Germany.1252",
-                                 "French_France.1252", "nl_NL.UTF-8" };
-  const char *chosen = NULL;
-  char *saved;
-  size_t i;
-  int ok = 1;
-  for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-    if (setlocale(LC_NUMERIC, names[i]) != NULL) { chosen = names[i]; break; }
-  }
-  if (!chosen) {
-    printf("  (no comma-decimal locale installed; locale check skipped)\n");
-    return 1;
-  }
-  if (!check_parse_bits("1.5", 0x3ff8000000000000ULL)) {
-    fprintf(stderr, "parse of 1.5 failed under locale %s\n", chosen);
-    ok = 0;
-  }
-  {
-    tg3json_value v;
-    char *out = NULL;
-    size_t len = 0;
-    tg3json_value_init_real(&v, 1.5);
-    out = tg3json_stringify(&v, &len);
-    if (!out || strcmp(out, "1.5") != 0) {
-      fprintf(stderr, "stringify(1.5) = %s under locale %s\n",
-              out ? out : "(null)", chosen);
-      ok = 0;
-    }
-    if (out) TINYGLTF_JSON_FREE(out);
-    tg3json_value_free(&v);
-  }
-  saved = setlocale(LC_NUMERIC, "C");
-  (void)saved;
-  return ok;
 }
 
 static int check_nonfinite_stringifies_to_null(void) {
@@ -305,7 +279,16 @@ int main(void) {
   ok = check_parse_float32() && ok;
   ok = check_parse_exact_vectors() && ok;
   ok = check_dtoa_roundtrip_vectors() && ok;
-  ok = check_locale_independent() && ok;
+  ok = check_parse_bits("1.5", 0x3ff8000000000000ULL) && ok;
+  ok = check_parse_rejects("1,5") && ok;
+  ok = check_stringify("1.5", "1.5") && ok;
+  ok = check_stringify("-1.25e-7", "-1.25e-7") && ok;
+  ok = check_stringify("9.999999999999999e22", "1e23") && ok;
+  /* Exact binary quarters halfway between two 17-digit decimals. */
+  ok = check_stringify("1000000000000000.25", "1000000000000000.2") && ok;
+  ok = check_stringify("1000000000000000.75", "1000000000000000.8") && ok;
+  ok = check_stringify("5e-324", "5e-324") && ok;
+  ok = check_stringify("1.7976931348623157e308", "1.7976931348623157e308") && ok;
   ok = check_nonfinite_stringifies_to_null() && ok;
   ok = check_parse_rejects("+1") && ok;
   ok = check_parse_rejects("01") && ok;

@@ -197,7 +197,7 @@ def reqMax (N : Nat) : Nat := 48 * N + 192
     `max_string_length`. -/
 def Low (m : Mem) (V : PV) (N : Nat) : Prop :=
   ∃ nx rm, readAllocMeta m = some (nx, rm) ∧
-    (rm < reqMax N ∨ 4294967295 ≤ nx ∨ (V.maxs ≠ 0 ∧ V.maxs < reqMax N) ∨
+    (rm < reqMax N ∨ stackBlockBase ≤ nx ∨ (V.maxs ≠ 0 ∧ V.maxs < reqMax N) ∨
      (V.bud ≠ 0 ∧ V.bud + rm < V.tot + reqMax N) ∨ (V.maxstr ≠ 0 ∧ V.maxstr < N))
 
 theorem Low.congr {m m' : Mem} {V V' : PV} {N : Nat} (h : Low m V N)
@@ -209,7 +209,7 @@ theorem Low.congr {m m' : Mem} {V V' : PV} {N : Nat} (h : Low m V N)
 
 /-- A refused limit check or a failed allocation of `sz` bytes. -/
 theorem Low.of_alloc {m : Mem} {V : PV} {N nx rm sz : Nat} (ha : readAllocMeta m = some (nx, rm))
-    (hsz : sz ≤ reqMax N) (h : sz > rm ∨ 4294967295 ≤ nx) : Low m V N :=
+    (hsz : sz ≤ reqMax N) (h : sz > rm ∨ stackBlockBase ≤ nx) : Low m V N :=
   ⟨nx, rm, ha, by omega⟩
 
 theorem Low.of_max {m : Mem} {V : PV} {N sz : Nat} (hA : AllocV m V) (hsz : sz ≤ reqMax N)

@@ -158,3 +158,10 @@ import GlTF.C.Proofs.T7SerLeaf
 import GlTF.C.Proofs.T7SerValue
 import GlTF.C.Proofs.T7SerResult
 import GlTF.C.Proofs.T7SerTop
+
+import GlTF.C.Proofs.T7DtoaTable
+import GlTF.C.Proofs.T7DtoaTotal
+
+import GlTF.C.Proofs.T7WriteRefines
+
+import GlTF.C.Proofs.T7RoundTrip

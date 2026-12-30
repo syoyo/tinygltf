@@ -78,7 +78,7 @@ theorem _root_.GlTF.C.Proofs.ErrStack.Mv.erase {m m' : Mem} {q d b : Nat} {S S' 
   · exact (at_erase hq).2 (h.rest o bs a1 ((at_erase hq).1 a2))
   · exact (at_erase (mb hx)).2 (h.text x hx o bs a1 a2 ((at_erase (mb hx)).1 a3))
 
-/-- `vsnprintf` writes the buffer. -/
+/-- `tg3__format_error` writes the buffer. -/
 theorem EOk.fmt {E : EMem} {S : ES} (H : EOk E S) (x : Bytes) : StackAt (E.mem.upd fmtBlockId x) errBlockId 0 S := by
   have hne : ∀ y ∈ S.ids, (E.mem.upd fmtBlockId x) y = E.mem y := fun y hy => by
     have : y ≠ fmtBlockId := fun e => H.bn (e ▸ hy)
@@ -126,7 +126,7 @@ theorem u32Arg_cases {v : Val} (h : u32Arg v = true) : ∃ n, v = .int IntTy.u32
   | int t n => simp [u32Arg] at h; exact ⟨n, by rw [h.1], h.2⟩
   | _ => simp [u32Arg] at h
 
-/-- **One push.** For every `vsnprintf` result, the C function runs without
+/-- **One push.** For every `tg3__format_error` result, the C function runs without
     undefined behaviour and leaves a well-formed error stack. -/
 theorem push_ok {E : EMem} {S : ES} {vs : List Val} (ω : Nat → Fmt) (H : EOk E S) (hs : sinkOk vs = true) :
     ∃ N E' S', (∀ n, N ≤ n → push ω n E vs = .ok E') ∧ EOk E' S' ∧ EMv E S E' S' := by

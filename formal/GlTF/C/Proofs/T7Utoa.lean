@@ -84,11 +84,10 @@ private theorem decDigits_len_le_20 (v : Nat) (hv : v < 18446744073709551616) :
 
 /-- `tg3json__utoa` (function id 273) writes the decimal ASCII digits of the
     `uint64_t` value `v` (or `'0'` when `v = 0`) followed by a NUL byte at
-    `buf + oo` and returns the digit count. Requires `oo + 22 ≤ blk.length`
-    (at most 20 digits plus the NUL and index slack). -/
-theorem utoa_correct {lc : Locals} {m : Mem} {v ob oo : Nat} {blk : Block}
+    `buf + oo` and returns the digit count. Requires space for the digits and a single NUL. -/
+theorem utoa_correct_sized {lc : Locals} {m : Mem} {v ob oo : Nat} {blk : Block}
     (h0 : lc 0 = some (.int IntTy.u64 v)) (h1 : lc 1 = some (.ptr ob oo))
-    (hm : m ob = some blk) (hv : v < 18446744073709551616) (hroom : oo + 22 ≤ blk.length) :
+    (hm : m ob = some blk) (hv : v < 18446744073709551616) (hroom : oo + (decDigits v).length + 1 ≤ blk.length) :
     ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__utoa.body
       (.ret (some (.int IntTy.u64 (decDigits v).length))) ⟨lc', m', false⟩ ∧
       m' = m.upd ob (splice blk oo (decDigits v ++ [(0 : UInt8)])) := by
@@ -99,6 +98,7 @@ theorem utoa_correct {lc : Locals} {m : Mem} {v ob oo : Nat} {blk : Block}
   have hl2V : lcV 2 = some (.int IntTy.u64 v) := by simp [lcV]
   by_cases hv0 : v = 0
   · subst v
+    simp [decDigits_zero] at hroom
     have hcond : EvE Gen.prog ⟨lcV, m, false⟩ uCondE (boolVal true) := by
       have h := EvE.bin (evVarAt (m := m) (ro := false) hl2V) evCast0_u64
         (evalBin_eq_u64_lit 0 0 (by omega) (by omega))
@@ -161,6 +161,7 @@ theorem utoa_correct {lc : Locals} {m : Mem} {v ob oo : Nat} {blk : Block}
     have hlenL : (lsdDigits v).length ≤ 20 := by
       rw [← lsdDigits_reverse_eq v (by omega)] at hlenD
       simpa using hlenD
+    rw [← lsdDigits_reverse_eq v (by omega),List.length_reverse] at hroom
     have hcond : EvE Gen.prog ⟨lcV, m, false⟩ uCondE (boolVal false) := by
       have h := EvE.bin (evVarAt (m := m) (ro := false) hl2V) evCast0_u64
         (evalBin_eq_u64_lit v 0 (by omega) (by omega))
@@ -320,12 +321,21 @@ theorem utoa_correct {lc : Locals} {m : Mem} {v ob oo : Nat} {blk : Block}
 
     exact ⟨_, _, hstate, hmem⟩
 
-/-- Call-statement form of `utoa_correct` for function id 273 with
+theorem utoa_correct {lc : Locals} {m : Mem} {v ob oo : Nat} {blk : Block}
+    (h0 : lc 0 = some (.int IntTy.u64 v)) (h1 : lc 1 = some (.ptr ob oo))
+    (hm : m ob = some blk) (hv : v < 18446744073709551616) (hroom : oo + 22 ≤ blk.length) :
+    ∃ lc' m', ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json__utoa.body
+      (.ret (some (.int IntTy.u64 (decDigits v).length))) ⟨lc', m', false⟩ ∧
+      m' = m.upd ob (splice blk oo (decDigits v ++ [(0 : UInt8)])) :=
+  utoa_correct_sized h0 h1 hm hv (by have := decDigits_len_le_20 v hv; omega)
+
+
+/-- Call-statement form of `utoa_correct_sized` for function id 273 with
     destination local `d`. -/
-theorem utoa_call_dst {lc : Locals} {m : Mem} {v ob oo d : Nat} {blk : Block} {a0 a1 : Expr}
+theorem utoa_call_dst_sized {lc : Locals} {m : Mem} {v ob oo d : Nat} {blk : Block} {a0 a1 : Expr}
     (ha0 : EvE Gen.prog ⟨lc, m, false⟩ a0 (.int IntTy.u64 v))
     (ha1 : EvE Gen.prog ⟨lc, m, false⟩ a1 (.ptr ob oo))
-    (hv : v < 18446744073709551616) (hroom : oo + 22 ≤ blk.length)
+    (hv : v < 18446744073709551616) (hroom : oo + (decDigits v).length + 1 ≤ blk.length)
     (hm : m ob = some blk) :
     ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 273 [a0, a1]) .normal
       ⟨lc.upd d (.int IntTy.u64 (decDigits v).length), m', false⟩ ∧
@@ -336,8 +346,19 @@ theorem utoa_call_dst {lc : Locals} {m : Mem} {v ob oo d : Nat} {blk : Block} {a
   have f0 : frameLocals [0, 1] [.int IntTy.u64 v, .ptr ob oo] 0 = some (.int IntTy.u64 v) := rfl
   have f1 : frameLocals [0, 1] [.int IntTy.u64 v, .ptr ob oo] 1 = some (.ptr ob oo) := rfl
   obtain ⟨lc', m', hbody, hmem'⟩ :=
-    utoa_correct (lc := frameLocals [0, 1] [.int IntTy.u64 v, .ptr ob oo]) f0 f1 hm hv hroom
+    utoa_correct_sized (lc := frameLocals [0, 1] [.int IntTy.u64 v, .ptr ob oo]) f0 f1 hm hv hroom
   refine ⟨m', ?_, hmem'⟩
   exact ExS.call_dst hargs hf rfl hbody
+
+
+theorem utoa_call_dst {lc : Locals} {m : Mem} {v ob oo d : Nat} {blk : Block} {a0 a1 : Expr}
+    (ha0 : EvE Gen.prog ⟨lc, m, false⟩ a0 (.int IntTy.u64 v))
+    (ha1 : EvE Gen.prog ⟨lc, m, false⟩ a1 (.ptr ob oo))
+    (hv : v < 18446744073709551616) (hroom : oo + 22 ≤ blk.length)
+    (hm : m ob = some blk) :
+    ∃ m', ExS Gen.prog ⟨lc, m, false⟩ (.call (some d) 273 [a0, a1]) .normal
+      ⟨lc.upd d (.int IntTy.u64 (decDigits v).length), m', false⟩ ∧
+      m' = m.upd ob (splice blk oo (decDigits v ++ [(0 : UInt8)])) :=
+  utoa_call_dst_sized ha0 ha1 hv (by have := decDigits_len_le_20 v hv; omega) hm
 
 end GlTF.C.Proofs

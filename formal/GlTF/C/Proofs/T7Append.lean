@@ -91,14 +91,14 @@ theorem buf_putc_correct {m : Mem} {b o len cap c : Nat} {blk : Block} {ptr : Va
   have k0 : l 0 = some (.ptr b o) := by simp [l,h0]
   have k1 : l 1 = some (.int IntTy.i8 c) := by simp [l,h1]
   have k2 : l 2 = some (.int IntTy.i32 1) := by simp [l]
-  have idx := buffer_index k0 hw.live hw.data hw.length hd hm (by omega)
+  have idx := buffer_index k0 hw.live hw.data hw.length (Nat.lt_trans hd (by decide)) hm (by omega)
   have st := ExS.store (ty := .int IntTy.i8) idx (evVarAt k1) rfl
     (store_i8_byte _ d len bytes hm c (by omega) hc)
   let u := splice bytes len [c.toUInt8]
   have hu : u.length = bytes.length := splice_length _ _ _ (by simp; omega)
   have ht : (mid.upd d u) b = some t := by simp [Mem.upd,hbd,hw.live]
   have hu' : (mid.upd d u) d = some u := by simp [Mem.upd]
-  have fin := buffer_finish k0 ht hw.data hw.length hd hu' (Ne.symm hbd)
+  have fin := buffer_finish k0 ht hw.data hw.length (Nat.lt_trans hd (by decide)) hu' (Ne.symm hbd)
     (sbA_c64 _ 1 (by decide)) (by omega) (by omega)
   refine ⟨_,_,_,ExS.seq hcall (ExS.seq (ExS.ite (bc := false)
     (EvE.un (EvE.var k2) rfl) (truthy_boolVal false) ExS.skip) (ExS.seq st fin)),
@@ -176,7 +176,7 @@ theorem buf_append_correct {m : Mem} {b o len cap s off n : Nat} {blk src : Bloc
   have k1 : l 1 = some (.ptr s off) := by simp [l,h1]
   have k2 : l 2 = some (.int IntTy.u64 n) := by simp [l,h2]
   have k3 : l 3 = some (.int IntTy.i32 1) := by simp [l]
-  have idx := buffer_index k0 hw.live hw.data hw.length hd hm (by omega)
+  have idx := buffer_index k0 hw.live hw.data hw.length (Nat.lt_trans hd (by decide)) hm (by omega)
   have hr : readBytes mid s off n = .ok xs := by
     simp only [readBytes,hkeep.1]; rw [ite_eq_left hsize]
   let u := splice bytes len xs
@@ -187,7 +187,7 @@ theorem buf_append_correct {m : Mem} {b o len cap s off n : Nat} {blk src : Bloc
   have hu : u.length = bytes.length := splice_length _ _ _ (by omega)
   have ht : (mid.upd d u) b = some t := by simp [Mem.upd,hbd,hw.live]
   have hu' : (mid.upd d u) d = some u := by simp [Mem.upd]
-  have fin := buffer_finish k0 ht hw.data hw.length hd hu' (Ne.symm hbd)
+  have fin := buffer_finish k0 ht hw.data hw.length (Nat.lt_trans hd (by decide)) hu' (Ne.symm hbd)
     (evVarAt k2) (by omega) (by omega)
   refine ⟨_,_,_,ExS.seq guard (ExS.seq hcall (ExS.seq (ExS.ite (bc := false)
     (EvE.un (EvE.var k3) rfl) (truthy_boolVal false) ExS.skip) (ExS.seq st fin))),
@@ -301,5 +301,39 @@ theorem AppendPost.frame {m out : Mem} {b o len cap x : Nat} {blk xs src : Block
     · exact Or.inl ⟨he,hp⟩
     · exact Or.inr hg)
   simp [bufResult,Mem.upd,keep.2,hxb,keep.1]
+
+/-- An append never changes a caller stack block other than the buffer
+    struct `b`, including its absent/present status. -/
+theorem AppendPost.stack_frame {m out : Mem} {b o len cap x : Nat} {blk xs : Block}
+    {ptr r : Val} (post : AppendPost m out b o len cap ptr xs r)
+    (h : WriterBuffer m b o blk ptr len cap)
+    (hlo : stackBlockBase ≤ x) (hhi : x < stackBlockBase + 65536) (hxb : x ≠ b) :
+    out x = m x := by
+  have hxmeta : x ≠ allocMetaBlockId := by
+    unfold stackBlockBase allocMetaBlockId at *; omega
+  have hxold : x ∉ reserveOldIds ptr := by
+    rcases h.storage with ⟨hp,_⟩ | ⟨db,_,hp,hd,_,_,_,_⟩
+    · simp [hp,reserveOldIds]
+    · rw [hp]; simp [reserveOldIds]; omega
+  rcases post with ⟨_,rfl,_⟩ | ⟨hr,mid,t,d,bytes,nc,hw,hm,_,hg,rfl⟩
+  · rfl
+  subst r
+  have hd : d < stackBlockBase := by
+    rcases hw.storage with ⟨hp,_⟩ | ⟨db,_,hp,hd,_,_,_,_⟩
+    · cases hp
+    · cases hp; exact hd
+  have hxd : x ≠ d := by omega
+  have hmd : mid x = m x := by
+    rcases hg with ⟨hmeq,_,_⟩ | ⟨_,hgrow⟩
+    · rw [hmeq]
+    · rcases hgrow with ⟨hno,_⟩ | ⟨mid0,blk0,hno,hpp,hmidEq,hpost⟩
+      · simp at hno
+      · rcases hpost with ⟨hno,_⟩ | ⟨nb,newblk,hno,_,hnbLow,_,_,_,_,_,_,hframe⟩
+        · simp at hno
+        · have hxnb : x ≠ nb := by omega
+          have hp0 := hframe x hxb hxnb hxold hxmeta
+          rw [hmidEq]
+          simp [Mem.upd, hxb, hp0]
+  simp [bufResult, Mem.upd, hxb, hxd, hmd]
 
 end GlTF.C.Proofs

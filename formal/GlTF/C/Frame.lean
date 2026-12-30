@@ -12,6 +12,7 @@ set_option linter.unusedSimpArgs false
 def Stmt.writes (j : Nat) : Stmt → Bool
   | .set i _ => i == j
   | .call dst _ _ => dst == some j
+  | .callS dst _ _ => dst == some j
   | .alloc dst _ => dst == some j
   | .ext _ dst _ => dst == some j
   | .seq a b => a.writes j || b.writes j
@@ -56,6 +57,27 @@ theorem execStmt_frame (p : Prog) (j : Nat) :
       obtain ⟨-, rfl⟩ := h; rfl
     | call dst f args =>
       simp only [execStmt] at h
+      simp only [Stmt.writes] at hw
+      cases h1 : evalArgs p fuel s args <;> rw [h1] at h <;>
+        simp [bind, Res.bind] at h
+      rename_i vs
+      cases hf : p f <;> rw [hf] at h <;> simp at h
+      rename_i fn
+      split at h
+      · cases h2 : execStmt p fuel ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body
+          <;> rw [h2] at h <;> simp [bind, Res.bind] at h
+        rename_i r
+        obtain ⟨o1, s1⟩ := r
+        simp only at h
+        split at h <;> simp [pure] at h <;> obtain ⟨-, rfl⟩ := h
+        all_goals first
+          | rfl
+          | (rename_i d
+             have hdj : d ≠ j := by intro e; subst e; simp at hw
+             simp [Locals.upd, Ne.symm hdj])
+      · simp at h
+    | callS dst f args =>
+      simp only [execStmt, restoredState] at h
       simp only [Stmt.writes] at hw
       cases h1 : evalArgs p fuel s args <;> rw [h1] at h <;>
         simp [bind, Res.bind] at h

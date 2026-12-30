@@ -8,7 +8,7 @@ set_option linter.deprecated false
 set_option maxHeartbeats 16000000
 set_option maxRecDepth 100000
 
-private theorem fld_inj' {blk : Block} {o x y : Nat} (h : Fld blk o x) (h' : Fld blk o y) : x = y := by
+theorem fld_inj' {blk : Block} {o x y : Nat} (h : Fld blk o x) (h' : Fld blk o y) : x = y := by
   have e := congrArg decodeLE (h.2.1.symm.trans h'.2.1)
   have h1 := h.2.2; have h2 := h'.2.2
   simp only [decodeLE_encodeLE] at e; omega
@@ -321,7 +321,7 @@ private theorem ogT_ev {lc : Locals} {m : Mem} {ro : Bool} {ab q kb ko : Nat}
       k.length + 1 ≤ eblk.length ∧ eblk.take (k.length + 1) = k ++ [0] ∧
       Fld ablk q (ptrPack (.ptr eb 0)))
     (hkb : m kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
-    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
+    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [] ∨ k ≠ [])
     (hk64 : key.length < 18446744073709551616) :
     EvE Gen.prog ⟨lc, m, ro⟩ ogT (boolVal (k == key)) := by
   have e1 : EvE Gen.prog ⟨lc, m, ro⟩
@@ -331,7 +331,7 @@ private theorem ogT_ev {lc : Locals} {m : Mem} {ro : Bool} {ab q kb ko : Nat}
     simp [evalBin, isPtr, evalBinInt, binInt, intOf, IntTy.u64, IntTy.toInt]
   by_cases hl : k.length = key.length
   · have hkne : k ≠ [] := by
-      intro h; rw [h] at hl; exact hne (List.eq_nil_of_length_eq_zero (by simpa using hl.symm))
+      intro h; rw [h] at hl; exact (hne.resolve_right (fun ne => ne h)) (List.eq_nil_of_length_eq_zero (by simpa using hl.symm))
     obtain ⟨eb, eblk, heb, hem, hel, het, he0⟩ := hkp hkne
     obtain ⟨v, hv, hvlt⟩ := memcmpAt_result_lt (oa := 0) (ob := ko) (n := key.length) hem hkb
       (by omega) hkl
@@ -361,7 +361,7 @@ private theorem ogL_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk kbl
     (hlist : ObjListAt m ab 0 es ids) (hab : ab < 4294967295) (ha : m ab = some ablk)
     (h8 : Fld blk (o + 8) (ptrPack (.ptr ab 0)))
     (hkb : m kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
-    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
+    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [] ∨ ∀ e ∈ es, e.1 ≠ [])
     (hk64 : key.length < 18446744073709551616) :
     ∀ (n i : Nat) (lc : Locals), i + n = es.length → lc 0 = some (.ptr b o) →
       lc 1 = some (.ptr kb ko) → lc 2 = some (.int IntTy.u64 key.length) →
@@ -398,7 +398,7 @@ private theorem ogL_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk kbl
     have hs := ExS.set (i := 4) hidx
     have ht := ogT_ev (ro := ro) (lc := lc.upd 4 (.ptr ab (24 * i))) (by simp [Locals.upd])
       (by simpa [Locals.upd] using h1) (by simpa [Locals.upd] using h2) ha (by omega) hk8 hkp
-      hkb hkl hkt hne hk64
+      hkb hkl hkt (hne.imp_right fun h => h _ (List.getElem_mem hlt)) hk64
     rw [List.drop_eq_getElem_cons hlt, List.find?_cons]
     cases hkeq : (es[i].1 == key) with
     | true =>
@@ -437,16 +437,16 @@ private theorem ogL_exs {m : Mem} {ro : Bool} {b o ab kb ko : Nat} {blk ablk kbl
       · obtain ⟨s', hx, hsm⟩ := hrec
         exact ⟨_, ExS.loop_next hbody (Or.inl rfl) hstep hx, hsm⟩
 
-theorem objGetMutN_body {m : Mem} {b o ab kb ko : Nat} {blk ablk kblk : Block}
+theorem objGetMutN_body {ro : Bool} {m : Mem} {b o ab kb ko : Nat} {blk ablk kblk : Block}
     {es : List (Bytes × Value)} {ids : List Nat} {key : Bytes}
     (hm : m b = some blk) (hlen : o + 24 ≤ blk.length)
     (ht : Fld32 blk o 6) (h16 : Fld blk (o + 16) es.length)
     (hab : es ≠ [] → ab < 4294967295 ∧ m ab = some ablk ∧
       Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt m ab 0 es ids)
     (hkb : m kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
-    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
+    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [] ∨ ∀ e ∈ es, e.1 ≠ [])
     (hk64 : key.length < 18446744073709551616) :
-    ∃ r s', ExS Gen.prog ⟨frameLocals [0, 1, 2] [.ptr b o, .ptr kb ko, .int IntTy.u64 key.length], m, false⟩
+    ∃ r s', ExS Gen.prog ⟨frameLocals [0, 1, 2] [.ptr b o, .ptr kb ko, .int IntTy.u64 key.length], m, ro⟩
       Gen.tg3json_object_get_mut_n.body (.ret (some r)) s' ∧ s'.mem = m ∧
       ((r = .null ∧ (es.find? fun e => e.1 == key) = none) ∨
        ∃ ve j vp vids, r = .ptr vp 0 ∧ (es.find? fun e => e.1 == key) = some (key, ve) ∧
@@ -457,28 +457,28 @@ theorem objGetMutN_body {m : Mem} {b o ab kb ko : Nat} {blk ablk kblk : Block}
   have h0 : lc 0 = some (.ptr b o) := rfl
   have h1 : lc 1 = some (.ptr kb ko) := rfl
   have h2 : lc 2 = some (.int IntTy.u64 key.length) := rfl
-  have htype : EvE Gen.prog ⟨lc, m, false⟩ (notType 6) (boolVal false) :=
+  have htype : EvE Gen.prog ⟨lc, m, ro⟩ (notType 6) (boolVal false) :=
     EvE.bin (EvE.cast (vfree_evType h0 hm hlen ht) (vfree_cast_u32_self _ ht.2.2))
       (EvE.cast (EvE.const _) (vfree_cast_u32_i32 6 (by decide)))
       (evalBin_ne_u32 6 6 (by decide) (by decide))
-  have hg : ExS Gen.prog ⟨lc, m, false⟩ _ .normal ⟨lc, m, false⟩ :=
+  have hg : ExS Gen.prog ⟨lc, m, ro⟩ _ .normal ⟨lc, m, ro⟩ :=
     ExS.ite (bc := false) (a := .ret (some (.const .null))) (b := .skip)
-      (EvE.lor_false (evLnotPtr (evVarAt (ro := false) h0)) rfl htype (truthy_boolVal false))
+      (EvE.lor_false (evLnotPtr (evVarAt (ro := ro) h0)) rfl htype (truthy_boolVal false))
       (truthy_boolVal false) ExS.skip
-  have hset3 := ExS.set (p := Gen.prog) (s := ⟨lc, m, false⟩) (i := 3)
+  have hset3 := ExS.set (p := Gen.prog) (s := ⟨lc, m, ro⟩) (i := 3)
     (EvE.cast (EvE.const (.int IntTy.i32 0)) vfree_cast_u64_i32_zero)
   by_cases he : es = []
   · subst he
-    have hv3 : EvE Gen.prog ⟨lc.upd 3 (.int IntTy.u64 0), m, false⟩ (.var 3) (.int IntTy.u64 0) := EvE.var (by simp [Locals.upd])
+    have hv3 : EvE Gen.prog ⟨lc.upd 3 (.int IntTy.u64 0), m, ro⟩ (.var 3) (.int IntTy.u64 0) := EvE.var (by simp [Locals.upd])
     have h0' : (lc.upd 3 (.int IntTy.u64 0)) 0 = some (.ptr b o) := by simpa [Locals.upd] using h0
-    have hc := aevLtU64 hv3 (vfree_evCount (rr := false) h0' hm hlen h16) (by omega) h16.2.2
-    have hex : ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_object_get_mut_n.body (.ret (some .null))
-        ⟨(lc.upd 3 (.int IntTy.u64 0)), m, false⟩ := by
+    have hc := aevLtU64 hv3 (vfree_evCount (rr := ro) h0' hm hlen h16) (by omega) h16.2.2
+    have hex : ExS Gen.prog ⟨lc, m, ro⟩ Gen.tg3json_object_get_mut_n.body (.ret (some .null))
+        ⟨(lc.upd 3 (.int IntTy.u64 0)), m, ro⟩ := by
       exact ExS.seq hg (ExS.seq (ExS.seq hset3 (ExS.loop_brk (ExS.ite (bc := false)
         (hc) rfl ExS.brk))) (ExS.ret (EvE.const _)))
     exact ⟨.null, _, hex, rfl, Or.inl ⟨rfl, rfl⟩⟩
   · obtain ⟨hab', ha, h8, hlist⟩ := hab he
-    have hx := ogL_exs (ro := false) hm hlen h16 hlist hab' ha h8 hkb hkl hkt hne hk64 es.length 0
+    have hx := ogL_exs (ro := ro) hm hlen h16 hlist hab' ha h8 hkb hkl hkt hne hk64 es.length 0
       (lc.upd 3 (.int IntTy.u64 0)) (by omega) (by simpa [Locals.upd] using h0)
       (by simpa [Locals.upd] using h1) (by simpa [Locals.upd] using h2) (by simp [Locals.upd])
     rw [List.drop_zero] at hx
@@ -505,7 +505,7 @@ theorem objGetMutN_call {lc : Locals} {m : Mem} {b o ab kb ko : Nat} {blk ablk k
     (hab : es ≠ [] → ab < 4294967295 ∧ m ab = some ablk ∧
       Fld blk (o + 8) (ptrPack (.ptr ab 0)) ∧ ObjListAt m ab 0 es ids)
     (hkb : m kb = some kblk) (hkl : ko + key.length ≤ kblk.length)
-    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [])
+    (hkt : (kblk.drop ko).take key.length = key) (hne : key ≠ [] ∨ ∀ e ∈ es, e.1 ≠ [])
     (hk64 : key.length < 18446744073709551616)
     (h0 : lc 0 = some (.ptr b o)) (h1 : lc 1 = some (.ptr kb ko))
     (h2 : lc 2 = some (.int IntTy.u64 key.length)) :
@@ -517,7 +517,7 @@ theorem objGetMutN_call {lc : Locals} {m : Mem} {b o ab kb ko : Nat} {blk ablk k
          es[j]? = some (key, ve) ∧ j < es.length ∧
          (∀ k kk, k < j → es[k]? = some kk → kk.1 ≠ key) ∧
          Fld ablk (24*j + 16) (ptrPack (.ptr vp 0)) ∧ ValAt m vp 0 ve vids ∧ (∀ x ∈ vids, x ∈ ids)) := by
-  obtain ⟨r, s', hs, hsm, hp⟩ := objGetMutN_body hm hlen ht h16 hab hkb hkl hkt hne hk64
+  obtain ⟨r, s', hs, hsm, hp⟩ := objGetMutN_body (ro := false) hm hlen ht h16 hab hkb hkl hkt hne hk64
   refine ⟨r, ?_, hp⟩
   have hargs : EvArgs Gen.prog ⟨lc, m, false⟩ [.var 0, .var 1, .var 2]
       [.ptr b o, .ptr kb ko, .int IntTy.u64 key.length] :=
@@ -826,7 +826,7 @@ private theorem allocStep_some_frame {m m1 : Mem} {size id : Nat}
     obtain ⟨next, rem⟩ := pair
     rw [hrm] at h
     simp only at h
-    by_cases hcond : size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨ (m next).isSome
+    by_cases hcond : size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨ stackBlockBase ≤ next ∨ (m next).isSome
     · rw [if_pos hcond] at h; cases h
     · rw [if_neg hcond] at h
       cases h
@@ -869,7 +869,7 @@ private theorem objReserve_exs (lc : Locals) (m : Mem) (b o n : Nat)
     ∃ r mid nc d data, ExS Gen.prog ⟨lc, m, false⟩ objReserveSt .normal
       ⟨lc.upd 8 r, mid, false⟩ ∧
       ((r = .int IntTy.i32 0 ∧ mid = m) ∨
-       (r = .int IntTy.i32 1 ∧ m d = none ∧ d < 4294967295 ∧ d ≠ allocMetaBlockId ∧
+       (r = .int IntTy.i32 1 ∧ m d = none ∧ d < stackBlockBase ∧ d ≠ allocMetaBlockId ∧
         mid d = some data ∧ data.length = 24*nc ∧ n + 1 ≤ nc ∧
         mid b = some (splice blk (o+8) (encodeLE 8 (ptrPack (.ptr d 0)))) ∧
         (∀ ob oblk, ptr = .ptr ob 0 → m ob = some oblk → 24*n ≤ oblk.length →
@@ -889,7 +889,7 @@ private theorem objReserve_exs (lc : Locals) (m : Mem) (b o n : Nat)
   have call : ExS Gen.prog ⟨lc, m, false⟩ objReserveSt .normal
       ⟨lc.upd 8 r, mid, false⟩ :=
     ExS.call_dst (d := 8) (f := 254) (fn := Gen.tg3json__reserve_bytes) ha rfl rfl hx
-  rcases hp with ⟨hr0, hmeq⟩ | ⟨d,data,rfl,hfresh,hdb,hmeta,hd,hl,hnull,hcopy,⟨t,hm',_,ht'⟩,hframe⟩
+  rcases hp with ⟨hr0, hmeq⟩ | ⟨d,data,rfl,hfresh,low,hmeta,hd,hl,hnull,hcopy,⟨t,hm',_,ht'⟩,hframe⟩
   · subst mid
     subst r
     exact ⟨.int IntTy.i32 0, m, nc, 0, [], ExS.call_dst (d := 8) (f := 254)
@@ -908,7 +908,7 @@ private theorem objReserve_exs (lc : Locals) (m : Mem) (b o n : Nat)
         ⟨lc.upd 8 (.int IntTy.i32 1), mid, false⟩ :=
       ExS.call_dst (d := 8) (f := 254) (fn := Gen.tg3json__reserve_bytes) ha rfl rfl hx
     exact ⟨_, mid, nc, d, data, hcall,
-      Or.inr ⟨rfl, hfresh, hdb, hmeta, hd, hl, hnc, hmidb, hcopyT, hnull, hframe⟩⟩
+      Or.inr ⟨rfl, hfresh, low, hmeta, hd, hl, hnc, hmidb, hcopyT, hnull, hframe⟩⟩
 
 private theorem objFailClean_exs (lc : Locals) (m : Mem) (d n nb : Nat)
     (dcur kblk : Block) (h5 : lc 5 = some (.ptr d (24*n))) (h6 : lc 6 = some (.ptr nb 0))
@@ -958,6 +958,12 @@ private theorem objFailClean_exs (lc : Locals) (m : Mem) (d n nb : Nat)
     simp only [out, m1, Mem.upd, Mem.erase]
     rw [if_neg hxd, if_neg hxd, if_neg hxnb]
 
+/-- Explicit storage, including a reserved but empty buffer on failure. -/
+def ObjLayout (m : Mem) (b o : Nat) (es : List (Bytes × Value)) (ptr : Val) (ids : List Nat) : Prop :=
+  ∃ blk, m b = some blk ∧ b ≠ allocMetaBlockId ∧ o + 24 ≤ blk.length ∧
+    Fld32 blk o 6 ∧ Fld blk (o + 8) (ptrPack ptr) ∧ Fld blk (o + 16) es.length ∧
+    ObjStorage m ptr es ids
+
 private theorem postReserveObjFields {m out : Mem} {b o d : Nat} {blk bfin : Block}
     {data : Block} {ptr : Val} {es : List (Bytes × Value)} {eids_old : List Nat}
     (hlen : o + 24 ≤ blk.length) (ht : Fld32 blk o 6) (h16 : Fld blk (o+16) es.length)
@@ -970,7 +976,7 @@ private theorem postReserveObjFields {m out : Mem} {b o d : Nat} {blk bfin : Blo
     (hcopy : ∀ ob oblk, ptr = .ptr ob 0 → m ob = some oblk → 24*es.length ≤ oblk.length →
       data.take (24*es.length) = oblk.take (24*es.length))
     (hkeep : ∀ x ∈ eids_old, out x = m x) :
-    ObjFieldsAt out b o es := by
+    ObjLayout out b o es (.ptr d 0) eids_old := by
   let u := splice blk (o+8) (encodeLE 8 (ptrPack (.ptr d 0)))
   have hulen : u.length = blk.length := splice_length _ _ _ (by rw [encodeLE_length]; omega)
   have hut : Fld32 u o 6 :=
@@ -979,26 +985,28 @@ private theorem postReserveObjFields {m out : Mem} {b o d : Nat} {blk bfin : Blo
     Fld.splice_same (by omega) (ptrPack_lt2 hdb (by decide))
   have hu16 : Fld u (o+16) es.length := Fld.splice_other h16
     (by rw [encodeLE_length]; omega) (.inr (by rw [encodeLE_length]; omega))
-  have hstore : ∃ eids2, ObjListAt out d 0 es eids2 ∧ 24*es.length ≤ bfin.length := by
+  have hstore : ObjListAt out d 0 es eids_old ∧ 24*es.length ≤ bfin.length := by
     rcases hold with ⟨hp, he, _⟩ | ⟨a, old, hp, ha, hma, hsize, hlist⟩
     · subst he
-      exact ⟨[], .nil, by omega⟩
+      rename_i hi
+      subst eids_old
+      exact ⟨.nil, by omega⟩
     · have hcopy' := hcopy a old hp hma (by omega)
       have htake : bfin.take (24*es.length) = old.take (24*es.length) := hbtake.trans hcopy'
       have hlist' := ObjListAt.move hma houtd htake (by omega) hlist (by omega) ?_ hkeep
-      · exact ⟨eids_old, hlist', by omega⟩
+      · exact ⟨hlist', by omega⟩
       · intro hmem
         have hsome := hlist.ids_live d hmem
         rw [hmd0] at hsome
         simp at hsome
-  obtain ⟨eids2, hlist2, hlen2⟩ := hstore
-  exact ⟨u, .ptr d 0, eids2, houtb, hbm, by rw [hulen]; omega, hut, hu8, hu16,
+  obtain ⟨hlist2, hlen2⟩ := hstore
+  exact ⟨u, houtb, hbm, by rw [hulen]; omega, hut, hu8, hu16,
     Or.inr ⟨d, bfin, rfl, hdb, houtd, hlen2, hlist2⟩⟩
 
 
 
 
-private theorem valAt_object_of_ne_nil {m : Mem} {b o ab : Nat} {blk : Block}
+theorem valAt_object_of_ne_nil {m : Mem} {b o ab : Nat} {blk : Block}
     {L : List (Bytes × Value)} {eids : List Nat}
     (hL : L ≠ []) (hbm : m b = some blk) (hb : b ≠ allocMetaBlockId)
     (hlen : o + 24 ≤ blk.length) (ht : Fld32 blk o 6)
@@ -1021,6 +1029,30 @@ private theorem objNewKeySt_split : objNewKeySt =
     .seq objReserveSt
       (.seq (.ite (.un .lnot IntTy.i32 (.var 8)) rbRet0 .skip) objAfterReserveSt) := rfl
 
+/-- On successful insertion or replacement the new tree can own only
+    previously owned blocks or fresh heap blocks. Disjoint live blocks
+    retain their contents. -/
+structure ObjectEffect (m out : Mem) (b s : Nat) (old owned : List Nat) : Prop where
+  origin : ∀ x ∈ owned, x ∈ old ∨ (x < stackBlockBase ∧ m x = none)
+  unchanged : ∀ x, ((m x).isSome ∨ x ∉ owned) → x ≠ b → x ≠ s →
+    x ≠ allocMetaBlockId → x ∉ old → out x = m x
+
+theorem ObjectEffect.frame {m out : Mem} {b s : Nat} {old owned : List Nat}
+    (h : ObjectEffect m out b s old owned) (x : Nat) (live : (m x).isSome) :
+    x ≠ b → x ≠ s → x ≠ allocMetaBlockId → x ∉ old → out x = m x :=
+  h.unchanged x (.inl live)
+
+def InsertFailure (m out : Mem) (b o : Nat) (es : List (Bytes × Value))
+    (ptr : Val) (ids : List Nat) : Prop :=
+  ∃ p, ObjLayout out b o es p ids ∧
+    (p = ptr ∨ ∃ d, p = .ptr d 0 ∧ d < stackBlockBase ∧ m d = none) ∧
+    ∀ x, (m x).isSome → x ≠ b → x ≠ allocMetaBlockId → x ∉ reserveOldIds ptr → out x = m x
+
+theorem InsertFailure.fields {m out : Mem} {b o : Nat} {es : List (Bytes × Value)}
+    {ptr : Val} {ids : List Nat} (h : InsertFailure m out b o es ptr ids) : ObjFieldsAt out b o es := by
+  obtain ⟨p,⟨blk,rep⟩,_⟩ := h
+  exact ⟨blk,p,ids,rep⟩
+
 private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : Nat)
     (key : Bytes) (es : List (Bytes × Value)) (v : Value)
     (blk src kblk data : Block) (ptr : Val) (ids : List Nat) (children : List Nat)
@@ -1035,7 +1067,7 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
     (hlen : o+24 ≤ blk.length) (hsrc : so+24 ≤ src.length) (hkl : ko + key.length ≤ kblk.length) (hn64 : es.length + 1 < 18446744073709551616)
     (ht : Fld32 blk o 6) (h8 : Fld blk (o+8) (ptrPack ptr)) (h16 : Fld blk (o+16) es.length)
     (hkt : (kblk.drop ko).take key.length = key)
-    (hne : key ≠ []) (hk64 : key.length + 1 < 18446744073709551616)
+    (hne : key ≠ [] ∨ ∀ e ∈ es, e.1 ≠ []) (hk64 : key.length + 1 < 18446744073709551616)
     (hold : ObjStorage origm ptr es ids)
     (hv_src : ValAt origm s so v children)
     (hso : s ∉ reserveOldIds ptr)
@@ -1044,15 +1076,18 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
     (hsep : ∀ x ∈ ids ++ children, x ≠ b ∧ x ≠ s ∧ x ≠ allocMetaBlockId ∧ x ∉ reserveOldIds ptr)
     (hmb : m b = some (splice blk (o+8) (encodeLE 8 (ptrPack (.ptr d 0)))))
     (hmd : m d = some data) (hdata_len : 24*(es.length+1) ≤ data.length)
-    (hdb : d < 4294967295) (hdm : d ≠ allocMetaBlockId)
+    (dLow : d < stackBlockBase) (hdm : d ≠ allocMetaBlockId)
     (hcopy : ∀ ob oblk, ptr = .ptr ob 0 → origm ob = some oblk → 24*es.length ≤ oblk.length →
       data.take (24*es.length) = oblk.take (24*es.length))
     (hframe : ∀ x, x ≠ b → x ≠ d → x ∉ reserveOldIds ptr → x ≠ allocMetaBlockId →
       m x = origm x) :
     ∃ lf r out, ExS Gen.prog ⟨lc, m, false⟩ objAfterReserveSt (.ret (some r)) ⟨lf, out, false⟩ ∧
-      ((r = .int IntTy.i32 0 ∧ ObjFieldsAt out b o es ∧ ValAt out s so v children) ∨
+      ((r = .int IntTy.i32 0 ∧ InsertFailure origm out b o es ptr ids ∧ ValAt out s so v children) ∨
        (r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds)) := by
+        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+          ((es.find? fun e => e.1 == key) = none → kb ≠ b → kb ≠ s → out kb = origm kb) ∧
+          ObjectEffect origm out b s (reserveOldIds ptr ++ (ids ++ children)) outIds)) := by
+  have hdb : d < 4294967295 := Nat.lt_trans dLow (by decide)
   have hbd : b ≠ d := by intro e; subst e; rw [hmo_b] at hmd0; cases hmd0
   have hsd : s ≠ d := by intro e; subst e; rw [hmo_s] at hmd0; cases hmd0
   have hx_ne_d {x : Nat} (hlive : (origm x).isSome) : x ≠ d := by
@@ -1088,7 +1123,7 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
     | some q =>
       simp only
       by_cases hcond : key.length + 1 > q.2 ∨ 4294967296 ≤ q.1 ∨
-          q.1 = allocMetaBlockId ∨ (m q.1).isSome = true
+          q.1 = allocMetaBlockId ∨ stackBlockBase ≤ q.1 ∨ (m q.1).isSome = true
       · exact ⟨(none, m), by rw [ite_eq_left hcond]⟩
       · exact ⟨_, by rw [ite_eq_right hcond]⟩
   obtain ⟨oid, ma⟩ := p
@@ -1122,7 +1157,7 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
     have hfull : ExS Gen.prog ⟨lc, m, false⟩ objAfterReserveSt
         (.ret (some (.int IntTy.i32 0))) ⟨lc6, m2, false⟩ :=
       ExS.seq hset5 (ExS.seq hcall_sd (ExS.seq hst_k (ExS.seq_ret hite6)))
-    refine ⟨lc6, .int IntTy.i32 0, m2, hfull, Or.inl ⟨rfl, ?_, ?_⟩⟩
+    refine ⟨lc6, .int IntTy.i32 0, m2, hfull, Or.inl ⟨rfl, ⟨.ptr d 0,?_,.inr ⟨d,rfl,dLow,hmd0⟩,?_⟩, ?_⟩⟩
     · apply postReserveObjFields hlen ht h16 hbm hold hdb hdm hmd0 (data := data)
         (bfin := b1)
       · simp only [m2, Mem.upd]; rw [if_neg hbd]; exact hmbt
@@ -1137,6 +1172,9 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
         simp only [m2, Mem.upd]
         rw [if_neg hxd]
         exact hframe x hxs.1 hxd hxs.2.2.2 hxs.2.2.1
+    · intro x live xb xm xo
+      have xd := hx_ne_d live
+      exact (show m2 x = m x by simp [m2,xd]).trans (hframe x xb xd xo xm)
     · refine hv_src.congr ?_ ?_
       · simp only [m2, Mem.upd]
         rw [if_neg hsd]
@@ -1259,7 +1297,7 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
       | some q =>
         simp only
         by_cases hcond : 24 > q.2 ∨ 4294967296 ≤ q.1 ∨
-            q.1 = allocMetaBlockId ∨ (m3 q.1).isSome = true
+            q.1 = allocMetaBlockId ∨ stackBlockBase ≤ q.1 ∨ (m3 q.1).isSome = true
         · exact ⟨(none, m3), by rw [ite_eq_left hcond]⟩
         · exact ⟨_, by rw [ite_eq_right hcond]⟩
     obtain ⟨oid7, ma7⟩ := p7
@@ -1319,7 +1357,7 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
         exact hmOut_x (List.mem_append_left _ hx)
       have houtc_block : outc d = some bfin := by
         simpa using houtc_d
-      refine ⟨lc7, .int IntTy.i32 0, outc, hfull, Or.inl ⟨rfl, ?_, ?_⟩⟩
+      refine ⟨lc7, .int IntTy.i32 0, outc, hfull, Or.inl ⟨rfl, ⟨.ptr d 0,?_,.inr ⟨d,rfl,dLow,hmd0⟩,?_⟩, ?_⟩⟩
       · refine postReserveObjFields hlen ht h16 hbm hold hdb hdm hmd0
           (data := data) (bfin := bfin) ?_ houtc_block
           (hbfin_len.trans hb3_len) hdata_len ?_ hcopy hkeep_outc
@@ -1333,6 +1371,16 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
             ((splice_take_of_le' b1 (24*es.length+8) (24*es.length) _ (by omega)
               (by rw [hb1_len]; omega)).trans
               (splice_take_of_le' data (24*es.length) (24*es.length) _ (by omega) (by omega)))
+      · intro x live xb xm xo
+        have xd := hx_ne_d live
+        have base := hframe x xb xd xo xm
+        have xn : x ≠ nb := by
+          intro e
+          rw [← base,e,hmnb] at live
+          contradiction
+        rw [houtc_frame x xn xd]
+        simp only [m5,m3,m2,Mem.upd,ite_eq_right xd]
+        exact (hmOut_other x xn xm).trans base
       · refine hv_src.congr (by rw [houtc_s, hmo_s]) ?_
         intro x hx
         have hxm := hxd_of_mem (List.mem_append_right _ hx)
@@ -1535,10 +1583,50 @@ private theorem objAfterReserve_exs (lc : Locals) (origm m : Mem) (b o s so d : 
             Fld.splice_same (by rw [htlen]; omega) hn64
           rw [List.length_append, List.length_singleton]
           exact hu16
-      refine ⟨d :: (ids ++ (nb :: (dnew :: (children ++ [])))), ?_⟩
-      rw [setKey_none' es hnone]
-      exact hv_obj
-
+      refine ⟨d :: (ids ++ (nb :: (dnew :: (children ++ [])))), ?_, ?_, ?_⟩
+      · rw [setKey_none' es hnone]
+        exact hv_obj
+      · intro _ hkb_b hkb_s
+        have hkd := hx_ne_d (x := kb) (by simp [hmkb])
+        have hmk3 : m3 kb = some kblk := by simp [m3, m2, hkd, hmOut_kb]
+        have hkn : kb ≠ dnew := by intro e; rw [e, hm3_dnew] at hmk3; contradiction
+        have preserved : out kb = ma7 kb := hframe_out kb hkd hkn hkb_b hkb_s
+        rw [preserved, hma7_frame kb hkn hkbm, hmk3, hmkb]
+      have nbLow := (GlTF.C.Alloc.allocStep_success hal).2.1
+      have newLow := (GlTF.C.Alloc.allocStep_success hal7).2.1
+      have pre7 (x : Nat) (xd : x ≠ d) (xn : x ≠ nb) (xm : x ≠ allocMetaBlockId) :
+          m3 x = m x := by
+        simp only [m3,m2,Mem.upd,ite_eq_right xd]
+        exact hmOut_other x xn xm
+      constructor
+      · intro x hx
+        simp only [List.mem_cons,List.mem_append,List.append_nil] at hx ⊢
+        rcases hx with rfl | hi | rfl | rfl | hc
+        · exact .inr ⟨dLow,hmd0⟩
+        · exact .inl (.inr (.inl hi))
+        · by_cases hr : x ∈ reserveOldIds ptr
+          · exact .inl (.inl hr)
+          · exact .inr ⟨nbLow,(hframe x hnb_b hnb_d hr hnb_meta).symm.trans hmnb⟩
+        · by_cases hr : x ∈ reserveOldIds ptr
+          · exact .inl (.inl hr)
+          · exact .inr ⟨newLow,(hframe x hdnewb hdnewd hr hdnew_meta).symm.trans
+              ((pre7 x hdnewd hdnew_nb hdnew_meta).symm.trans hm3_dnew)⟩
+        · exact .inl (.inr (.inr hc))
+      · intro x live xb xs xm xo
+        have xd : x ≠ d := live.elim (fun hl => hx_ne_d hl) (fun h e => h (by simp [e]))
+        have base := hframe x xb xd (fun hi => xo (List.mem_append_left _ hi)) xm
+        have xn : x ≠ nb := by
+          intro e
+          rcases live with hl | hn
+          · rw [← base,e,hmnb] at hl; contradiction
+          · exact hn (by simp [e])
+        have mid := (pre7 x xd xn xm).trans base
+        have xv : x ≠ dnew := by
+          intro e
+          rcases live with hl | hn
+          · rw [← mid,e,hm3_dnew] at hl; contradiction
+          · exact hn (by simp [e])
+        exact (hframe_out x xd xv xb xs).trans ((hma7_frame x xv xm).trans mid)
 
 private theorem objNewKeySt_exs (lc : Locals) (m : Mem) (b o s so : Nat)
     (key : Bytes) (es : List (Bytes × Value)) (v : Value)
@@ -1552,7 +1640,7 @@ private theorem objNewKeySt_exs (lc : Locals) (m : Mem) (b o s so : Nat)
     (hlen : o+24 ≤ blk.length) (hsrc : so+24 ≤ src.length) (hkl : ko + key.length ≤ kblk.length)
     (ht : Fld32 blk o 6) (h8 : Fld blk (o+8) (ptrPack ptr)) (h16 : Fld blk (o+16) es.length)
     (hkt : (kblk.drop ko).take key.length = key)
-    (hne : key ≠ []) (hk64 : key.length + 1 < 18446744073709551616)
+    (hne : key ≠ [] ∨ ∀ e ∈ es, e.1 ≠ []) (hk64 : key.length + 1 < 18446744073709551616)
     (hmul : 24*(es.length + 1) < 18446744073709551616)
     (hold : ObjStorage m ptr es ids) (hv_src : ValAt m s so v children)
     (hbo : b ∉ reserveOldIds ptr) (hso : s ∉ reserveOldIds ptr)
@@ -1561,9 +1649,11 @@ private theorem objNewKeySt_exs (lc : Locals) (m : Mem) (b o s so : Nat)
     (hnone : (es.find? fun e => e.1 == key) = none)
     (hsep : ∀ x ∈ ids ++ children, x ≠ b ∧ x ≠ s ∧ x ≠ allocMetaBlockId ∧ x ∉ reserveOldIds ptr) :
     ∃ lf r out, ExS Gen.prog ⟨lc, m, false⟩ objNewKeySt (.ret (some r)) ⟨lf, out, false⟩ ∧
-      ((r = .int IntTy.i32 0 ∧ ObjFieldsAt out b o es ∧ ValAt out s so v children) ∨
+      ((r = .int IntTy.i32 0 ∧ InsertFailure m out b o es ptr ids ∧ ValAt out s so v children) ∨
        (r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds)) := by
+        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+          ((es.find? fun e => e.1 == key) = none → kb ≠ b → kb ≠ s → out kb = m kb) ∧
+          ObjectEffect m out b s (reserveOldIds ptr ++ (ids ++ children)) outIds)) := by
   have hhold_r : (ptr = .null ∧ es.length = 0) ∨
       ∃ a data, ptr = .ptr a 0 ∧ a < 4294967295 ∧ m a = some data ∧
         24*es.length ≤ data.length ∧ b ≠ a ∧ a ≠ allocMetaBlockId := by
@@ -1587,7 +1677,7 @@ private theorem objNewKeySt_exs (lc : Locals) (m : Mem) (b o s so : Nat)
         (.ret (some (.int IntTy.i32 0))) ⟨lc1, m, false⟩ :=
       ExS.ite (bc := true) (evLnot_i32_zero (EvE.var h8_1)) (truthy_boolVal true) (ExS.ret (EvE.const _))
     refine ⟨lc1, .int IntTy.i32 0, m, ExS.seq hres (ExS.seq_ret hite8), Or.inl ⟨rfl, ?_, hv_src⟩⟩
-    exact ⟨blk, ptr, ids, hm, hbm, hlen, ht, h8, h16, hold⟩
+    exact ⟨ptr,⟨blk,hm,hbm,hlen,ht,h8,h16,hold⟩,.inl rfl,fun _ _ _ _ _ => rfl⟩
   · subst r
     let lc1 := lc.upd 8 (.int IntTy.i32 1)
     have h8_1 : lc1 8 = some (.int IntTy.i32 1) := by simp [lc1]
@@ -1632,7 +1722,8 @@ private theorem objExistValAt (lc : Locals) (m : Mem) (b o ab vp s so j : Nat)
     ∃ out, ExS Gen.prog ⟨lc, m, false⟩ objExistSt (.ret (some (.int IntTy.i32 1)))
       ⟨lc, out, false⟩ ∧
       ValAt out s so .null [] ∧
-      (∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds) := by
+      (∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+        ObjectEffect m out b s (ab :: (ids ++ children)) outIds) := by
   have hgetj' := hgetj
   rw [List.getElem?_eq_getElem hj] at hgetj'
   replace hgetj' := Option.some.inj hgetj'
@@ -1803,7 +1894,13 @@ private theorem objExistValAt (lc : Locals) (m : Mem) (b o ab vp s so j : Nat)
       (by unfold allocMetaBlockId; omega) ⟨ablk, hout_ab, by rw [hLlen]; exact hab_size⟩
       h8 (by rw [hLlen]; exact h16) hlistOut hnd_all hbn
     rw [← setKey_replace' es j hgetj hmin] at hvL
-    exact ⟨out, hex, hout_s, _, hvL⟩
+    refine ⟨out, hex, hout_s, _, hvL, ?_, ?_⟩
+    · intro x hx
+      exact .inl (List.mem_cons.mpr ((List.mem_cons.mp hx).imp_right (hsub x)))
+    · intro x _ _ xs _ xo
+      have xi : x ∉ ids := fun hi => xo (List.mem_cons_of_mem _ (List.mem_append_left _ hi))
+      exact hframe x (fun e => xi (e.symm ▸ hvp_mem))
+        (fun hi => xi (hE_sub x (by simp [hi]))) xs
 
 
 theorem object_set_take_n_correct {b o s so kb ko : Nat} {blk src kblk : Block} {ptr : Val}
@@ -1816,7 +1913,7 @@ theorem object_set_take_n_correct {b o s so kb ko : Nat} {blk src kblk : Block} 
     (hlen : o+24 ≤ blk.length) (hsrc : so+24 ≤ src.length) (hkl : ko + key.length ≤ kblk.length)
     (ht : Fld32 blk o 6) (h8 : Fld blk (o+8) (ptrPack ptr)) (h16 : Fld blk (o+16) es.length)
     (hkt : (kblk.drop ko).take key.length = key)
-    (hne : key ≠ []) (hk64 : key.length + 1 < 18446744073709551616)
+    (hne : key ≠ [] ∨ ∀ e ∈ es, e.1 ≠ []) (hk64 : key.length + 1 < 18446744073709551616)
     (hmul : 24*(es.length + 1) < 18446744073709551616)
     (hold : ObjStorage m ptr es ids) (hv_src : ValAt m s so v children)
     (hbo : b ∉ reserveOldIds ptr) (hso : s ∉ reserveOldIds ptr)
@@ -1827,9 +1924,11 @@ theorem object_set_take_n_correct {b o s so kb ko : Nat} {blk src kblk : Block} 
       a0 ≠ b ∧ a0 ≠ s ∧ a0 ∉ ids ∧ a0 ∉ children) :
     ∃ lf r out, ExS Gen.prog ⟨lc, m, false⟩ Gen.tg3json_object_set_take_n.body
       (.ret (some r)) ⟨lf, out, false⟩ ∧
-      ((r = .int IntTy.i32 0 ∧ ObjFieldsAt out b o es ∧ ValAt out s so v children) ∨
+      ((r = .int IntTy.i32 0 ∧ InsertFailure m out b o es ptr ids ∧ ValAt out s so v children) ∨
        (r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds)) := by
+        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+          ((es.find? fun e => e.1 == key) = none → kb ≠ b → kb ≠ s → out kb = m kb) ∧
+          ObjectEffect m out b s (reserveOldIds ptr ++ (ids ++ children)) outIds)) := by
   rw [objSetN_body]
   have hg := objGuard_pass (lc := lc) (m := m) (b := b) (o := o) (kb := kb) (ko := ko)
     (s := s) (so := so) (blk := blk) hm hlen ht h0 h1 h3
@@ -1870,14 +1969,14 @@ theorem object_set_take_n_correct {b o s so kb ko : Nat} {blk src kblk : Block} 
     have h4p : lc4 4 = some (.ptr vp 0) := by simp [lc4, Locals.upd]
     have hsep3 : ∀ x ∈ ids ++ children, x ≠ b ∧ x ≠ s ∧ x ≠ allocMetaBlockId :=
       fun x hx => ⟨(hsep x hx).1, (hsep x hx).2.1, (hsep x hx).2.2.1⟩
-    obtain ⟨out, hexist, hout_s, outIds, hvout⟩ := objExistValAt lc4 m b o ab vp s so j key es v ve
+    obtain ⟨out, hexist, hout_s, outIds, hvout, effect⟩ := objExistValAt lc4 m b o ab vp s so j key es v ve
       blk ablk src ids children h3_4 h4p hm hbm hlen ht hab_f8 h16 hab_lt hab_b hab_s hab_not_ids
-      hab_not_ch hab_m hab_size hab_list hs hsrc hsm hv_src hbs hj hgetj hmin hfl hne hnd hsep3
+      hab_not_ch hab_m hab_size hab_list hs hsrc hsm hv_src hbs hj hgetj hmin hfl (hne.elim id fun h => h _ (List.mem_of_getElem? hgetj)) hnd hsep3
     have hite : ExS Gen.prog ⟨lc4, m, false⟩ (.ite (.var 4) objExistSt .skip)
         (.ret (some (.int IntTy.i32 1))) ⟨lc4, out, false⟩ :=
       ExS.ite (bc := true) (EvE.var h4p) (by rfl) hexist
     exact ⟨lc4, .int IntTy.i32 1, out, ExS.seq hg (ExS.seq hcall (ExS.seq_ret hite)),
-      Or.inr ⟨rfl, hout_s, outIds, hvout⟩⟩
+      Or.inr ⟨rfl, hout_s, outIds, hvout, (fun hn => by rw [hn] at hfind; contradiction), by simpa [hp_ab,reserveOldIds] using effect⟩⟩
 
 
 theorem object_set_take_correct {b o s so kb ko : Nat} {blk src : Block} {ptr : Val}
@@ -1904,7 +2003,9 @@ theorem object_set_take_correct {b o s so kb ko : Nat} {blk src : Block} {ptr : 
       (.ret (some r)) ⟨lf, out, false⟩ ∧
       ((r = .int IntTy.i32 0 ∧ ObjFieldsAt out b o es ∧ ValAt out s so v children) ∨
        (r = .int IntTy.i32 1 ∧ ValAt out s so .null [] ∧
-        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds)) := by
+        ∃ outIds, ValAt out b o (.object (GlTF.Write.setKey key v es)) outIds ∧
+          ((es.find? fun e => e.1 == key) = none → kb ≠ b → kb ≠ s → out kb = m kb) ∧
+          ObjectEffect m out b s (reserveOldIds ptr ++ (ids ++ children)) outIds)) := by
   rcases hkp with hnull | hptr
   · subst kp
     have hguard : ExS Gen.prog ⟨lc, m, false⟩
@@ -1951,7 +2052,7 @@ theorem object_set_take_correct {b o s so kb ko : Nat} {blk src : Block} {ptr : 
         (EvArgs.cons (EvE.var h2) EvArgs.nil)))
     let lc_in := frameLocals [0, 1, 2, 3] [.ptr b o, .ptr kb ko, .int IntTy.u64 key.length, .ptr s so]
     obtain ⟨lf_in, r, out, hex, hp⟩ := object_set_take_n_correct lc_in (by rfl) (by rfl) (by rfl) (by rfl)
-      hm hs hkb hbs hsm hbm hkbm hlen hsrc hkl ht h8 h16 hkt' hne hk64 hmul hold hv_src hbo hso
+      hm hs hkb hbs hsm hbm hkbm hlen hsrc hkl ht h8 h16 hkt' (.inl hne) hk64 hmul hold hv_src hbo hso
       hkb_b hkb_ro hnd hsep hab_sep
     have hcall := ExS.call_dst (p := Gen.prog) (s := ⟨lc, m, false⟩) (d := 3) (f := 267)
       (args := [(.var 0), (.var 1), (.strlen (.var 1)), (.var 2)])
@@ -1960,6 +2061,7 @@ theorem object_set_take_correct {b o s so kb ko : Nat} {blk src : Block} {ptr : 
     have h3r : (lc.upd 3 r) 3 = some r := by simp [Locals.upd]
     have hret : ExS Gen.prog ⟨lc.upd 3 r, out, false⟩ (.ret (some (.var 3)))
         (.ret (some r)) ⟨lc.upd 3 r, out, false⟩ := ExS.ret (EvE.var h3r)
-    exact ⟨lc.upd 3 r, r, out, ExS.seq hguard (ExS.seq hcall hret), hp⟩
+    exact ⟨lc.upd 3 r, r, out, ExS.seq hguard (ExS.seq hcall hret),
+      hp.imp_left fun ⟨fail,hf,hv⟩ => ⟨fail,hf.fields,hv⟩⟩
 
 end GlTF.C.Proofs

@@ -126,21 +126,9 @@ char *tg3json_stringify_pretty(const tg3json_value *value, int indent, size_t *o
 
 #ifdef TINYGLTF_JSON_C_IMPLEMENTATION
 
-/* TG3JSON_USE_STDLIB_FPCONV only selects how the *writer* produces the
- * digits of a double (snprintf("%.17g") vs. the built-in digit loop).  The
- * reader always uses the exact converter below, so parsing is correctly
- * rounded and locale independent on every platform. */
 #ifndef TINYGLTF_JSON_NO_STDLIB
   #include <stdlib.h>
   #include <string.h>
-  #include <stdio.h>
-  #include <float.h>
-#if defined(_MSC_VER) || (defined(LDBL_MANT_DIG) && LDBL_MANT_DIG <= 53)
-#define TG3JSON_USE_STDLIB_FPCONV 1
-#endif
-#endif
-#ifndef TG3JSON_USE_STDLIB_FPCONV
-#define TG3JSON_USE_STDLIB_FPCONV 0
 #endif
 
 #ifdef TINYGLTF_JSON_NO_STDLIB
@@ -261,7 +249,6 @@ static size_t tg3json__itoa(int64_t value, char *buf) {
     return i;
 }
 
-#if !TG3JSON_USE_STDLIB_FPCONV
 static size_t tg3json__utoa(uint64_t value, char *buf) {
     uint64_t val = value;
     size_t i, lo, hi;
@@ -288,7 +275,6 @@ static size_t tg3json__utoa(uint64_t value, char *buf) {
     buf[i] = '\0';
     return i;
 }
-#endif  /* !TG3JSON_USE_STDLIB_FPCONV */
 
 static uint64_t tg3json__double_bits(double v) {
     uint64_t bits = 0;
@@ -906,7 +892,6 @@ static int tg3json__parse_f64_c(const char *start, const char *end,
     *out = tg3json__double_from_bits(s->exp_mag);
     return 1;
 }
-#if !TG3JSON_USE_STDLIB_FPCONV
 static char *tg3json__write_exp(char *p, int exp10) {
     size_t k = 0;
     size_t n;
@@ -985,115 +970,6 @@ static char *tg3json__format_decimal_digits(char *out, const char *digits,
     }
     return &out[k];
 }
-#endif  /* !TG3JSON_USE_STDLIB_FPCONV */
-
-static int tg3json__same_f64(double a, double b) {
-    return tg3json__double_bits(a) == tg3json__double_bits(b);
-}
-
-#if TG3JSON_USE_STDLIB_FPCONV
-/* Replace a locale-specific decimal separator (e.g. ',') with the JSON '.'. */
-static void tg3json__normalize_decimal_point(char *s) {
-    char *p = s;
-    while (*p) {
-        if (*p == ',') { *p = '.'; return; }
-        if (*p == '.' || *p == 'e' || *p == 'E' || *p == 'n' || *p == 'N' ||
-            *p == 'i' || *p == 'I') {
-            return;
-        }
-        ++p;
-    }
-}
-
-static void tg3json__normalize_exponent(char *s) {
-    char *e = s;
-    char *dst;
-    int neg = 0;
-    while (*e && *e != 'e' && *e != 'E') ++e;
-    if (!*e) return;
-    *e++ = 'e';
-    dst = e;
-    if (*e == '+' || *e == '-') {
-        neg = (*e == '-');
-        ++e;
-    }
-    while (*e == '0') ++e;
-    if (neg) *dst++ = '-';
-    if (!*e) {
-        *dst++ = '0';
-    } else {
-        while (*e) *dst++ = *e++;
-    }
-    *dst = '\0';
-}
-
-static void tg3json__expand_short_plain_decimal(char *s) {
-    char *p = s;
-    char *e;
-    char digits[32];
-    char out[96];
-    int negative = 0;
-    int ndigits = 0;
-    int int_digits = 0;
-    int exp10 = 0;
-    int new_point;
-    int i;
-    char *q = out;
-
-    if (*p == '-') {
-        negative = 1;
-        ++p;
-    }
-    e = p;
-    while (*e && *e != 'e') ++e;
-    if (!*e) return;
-    for (; p < e; ++p) {
-        if (*p == '.') {
-            int_digits = ndigits;
-        } else {
-            if (ndigits < (int)(sizeof(digits) - 1)) digits[ndigits++] = *p;
-        }
-    }
-    if (int_digits == 0) int_digits = ndigits;
-    ++e;
-    if (*e == '-') {
-        int sign = -1;
-        ++e;
-        while (*e >= '0' && *e <= '9') exp10 = exp10 * 10 + (*e++ - '0');
-        exp10 *= sign;
-    } else {
-        while (*e >= '0' && *e <= '9') exp10 = exp10 * 10 + (*e++ - '0');
-    }
-    if (exp10 < -4 || exp10 >= 16) return;
-
-    new_point = int_digits + exp10;
-    if (negative) *q++ = '-';
-    if (new_point <= 0) {
-        *q++ = '0';
-        *q++ = '.';
-        for (i = 0; i < -new_point; ++i) *q++ = '0';
-        for (i = 0; i < ndigits; ++i) *q++ = digits[i];
-    } else if (new_point >= ndigits) {
-        for (i = 0; i < ndigits; ++i) *q++ = digits[i];
-        for (i = ndigits; i < new_point; ++i) *q++ = '0';
-    } else {
-        for (i = 0; i < new_point; ++i) *q++ = digits[i];
-        *q++ = '.';
-        for (; i < ndigits; ++i) *q++ = digits[i];
-    }
-    *q = '\0';
-    if (q > out) {
-        char *dot = out;
-        while (*dot && *dot != '.') ++dot;
-        if (*dot == '.') {
-            char *end = q - 1;
-            while (end > dot && *end == '0') *end-- = '\0';
-            if (end == dot) *end = '\0';
-        }
-    }
-    TINYGLTF_JSON_MEMCPY(s, out, (size_t)(TINYGLTF_JSON_STRLEN(out) + 1));
-}
-#endif
 
 /* Write a non-finite or exact zero/one token (without NUL terminator) at
  * `buf` and return its byte length, or return 0 without touching `buf`
@@ -1134,137 +1010,112 @@ static size_t tg3json__dtoa_special_bits(uint64_t bits, char *buf) {
     return 0;
 }
 
+static void tg3json__bn_scale10(tg3json__bn *a, int n) {
+    while (n >= 9) {
+        tg3json__bn_mul_small(a, 1000000000u);
+        n -= 9;
+    }
+    while (n > 0) {
+        tg3json__bn_mul_small(a, 10u);
+        --n;
+    }
+}
+
+/* Shortest binary64 decimal by exact interval comparisons. At each digit
+ * the magnitude is (coeff + rem/den) * 10^e10 after extraction. The two
+ * candidate coefficients are coeff and coeff + 1. */
 static char *tg3json__dtoa_c(double value, char *buf) {
-    tg3json__f64_scratch scratch;
     uint64_t bits = tg3json__double_bits(value);
-    size_t special_len = tg3json__dtoa_special_bits(bits, buf);
-#if !TG3JSON_USE_STDLIB_FPCONV
-    int negative = (int)(bits >> 63);
-    long double x;
-    int dec_e = 0;
-    char digits[24];
-    int ndigits = 17;
-    int i;
-    char best[80];
-    size_t best_len;
-#endif
+    int exponent = (int)((bits >> 52) & 2047u);
+    uint64_t mant = bits & 0xfffffffffffffULL;
+    int even = (mant & 1u) == 0;
+    int asymmetric = exponent > 1 && mant == 0;
+    uint64_t coeff = 0;
+    int e2, e10, n = 0;
+    size_t len;
+    char digits[20];
+    char *end;
+    tg3json__bn rem, den, margin, gap;
 
-    if (special_len != 0) {
-        return buf + special_len;
+    len = tg3json__dtoa_special_bits(bits, buf);
+    if (len) return &buf[len];
+    if (exponent) mant |= 1ULL << 52;
+    e2 = (exponent ? exponent : 1) - 1023 - 52;
+    e10 = (e2 + tg3json__bn_bitlen_u64(mant) - 1) * 30103 / 100000;
+
+    /* Quarter-ulp units make both midpoint distances integral. At a
+     * binade boundary above the smallest normal the lower one halves. */
+    mant <<= 2;
+    e2 -= 2;
+    rem.w[0] = (uint32_t)mant;
+    rem.w[1] = (uint32_t)(mant >> 32);
+    rem.len = rem.w[1] ? 2 : 1;
+    den.w[0] = 1;
+    den.len = 1;
+    margin.w[0] = asymmetric ? 1u : 2u;
+    margin.len = 1;
+    if (e2 >= 0) {
+        tg3json__bn_shl(&rem, e2);
+        tg3json__bn_shl(&margin, e2);
+    } else {
+        tg3json__bn_shl(&den, -e2);
+    }
+    if (e10 >= 0) {
+        tg3json__bn_scale10(&den, e10);
+    } else {
+        tg3json__bn_scale10(&rem, -e10);
+        tg3json__bn_scale10(&margin, -e10);
     }
 
-#if TG3JSON_USE_STDLIB_FPCONV
-    {
-        int precision;
-        char candidate[96];
-        char shortest[96];
-        shortest[0] = '\0';
-        for (precision = 1; precision <= 17; ++precision) {
-            char fmt[8];
-            double parsed = 0.0;
-            int n;
-            n = snprintf(fmt, sizeof(fmt), "%%.%dg", precision);
-            if (n <= 0 || n >= (int)sizeof(fmt)) continue;
-            n = snprintf(candidate, sizeof(candidate), fmt, value);
-            if (n <= 0 || n >= (int)sizeof(candidate)) continue;
-            tg3json__normalize_decimal_point(candidate);
-            tg3json__normalize_exponent(candidate);
-            tg3json__expand_short_plain_decimal(candidate);
-            if (tg3json__parse_f64_c(candidate, candidate + TINYGLTF_JSON_STRLEN(candidate), &parsed, &scratch) &&
-                tg3json__same_f64(parsed, value)) {
-                TINYGLTF_JSON_MEMCPY(shortest, candidate, TINYGLTF_JSON_STRLEN(candidate) + 1);
-                break;
+    /* Correct the estimate by at most one decade so 1 <= rem/den < 10. */
+    if (tg3json__bn_cmp(&rem, &den) < 0) {
+        tg3json__bn_mul_small(&rem, 10);
+        tg3json__bn_mul_small(&margin, 10);
+        --e10;
+    }
+    tg3json__bn_copy(&gap, &den);
+    tg3json__bn_mul_small(&gap, 10);
+    if (tg3json__bn_cmp(&rem, &gap) >= 0) {
+        tg3json__bn_copy(&den, &gap);
+        ++e10;
+    }
+
+    while (n < 17) {
+        int d = 0;
+        int low, high, lower_cmp, upper_cmp;
+        while (tg3json__bn_cmp(&rem, &den) >= 0) {
+            tg3json__bn_sub_shl(&rem, &den, 0);
+            ++d;
+        }
+        coeff = coeff * 10u + (uint64_t)d;
+        ++n;
+        tg3json__bn_copy(&gap, &den);
+        tg3json__bn_sub_shl(&gap, &rem, 0);
+        lower_cmp = tg3json__bn_cmp(&rem, &margin);
+        upper_cmp = tg3json__bn_cmp_shl(&gap, &margin, asymmetric);
+        low = lower_cmp < 0 || (lower_cmp == 0 && even);
+        high = upper_cmp < 0 || (upper_cmp == 0 && even);
+        if (low || high) {
+            int cmp = tg3json__bn_cmp(&rem, &gap);
+            if (high && (!low || cmp > 0 || (cmp == 0 && (d & 1)))) {
+                ++coeff;
             }
-        }
-        if (!shortest[0]) {
-            int n = snprintf(shortest, sizeof(shortest), "%.17g", value);
-            if (n <= 0 || n >= (int)sizeof(shortest)) return buf;
-            tg3json__normalize_decimal_point(shortest);
-            tg3json__normalize_exponent(shortest);
-            tg3json__expand_short_plain_decimal(shortest);
-        }
-        TINYGLTF_JSON_MEMCPY(buf, shortest, TINYGLTF_JSON_STRLEN(shortest));
-        return buf + TINYGLTF_JSON_STRLEN(shortest);
-    }
-#else
-
-    x = negative ? -(long double)value : (long double)value;
-    while (x >= 1.0e16L) {
-        x *= 1.0e-16L;
-        dec_e += 16;
-    }
-    while (x >= 10.0L) {
-        x *= 0.1L;
-        ++dec_e;
-    }
-    while (x < 1.0L) {
-        x *= 10.0L;
-        --dec_e;
-    }
-    for (i = 0; i < 18; ++i) {
-        int d = (int)x;
-        if (d < 0) d = 0;
-        if (d > 9) d = 9;
-        digits[i] = (char)('0' + d);
-        x = (x - (long double)d) * 10.0L;
-    }
-    if (digits[17] >= '5') {
-        int carry = 1;
-        for (i = 16; i >= 0 && carry; --i) {
-            if (digits[i] == '9') {
-                digits[i] = '0';
-            } else {
-                digits[i]++;
-                carry = 0;
-            }
-        }
-        if (carry) {
-            digits[0] = '1';
-            for (i = 1; i < 17; ++i) digits[i] = '0';
-            ++dec_e;
-        }
-    }
-    while (ndigits > 1 && digits[ndigits - 1] == '0') --ndigits;
-
-    {
-        char *end = tg3json__format_decimal_digits(best, digits, ndigits,
-                                                   dec_e - ndigits + 1,
-                                                   negative);
-        *end = '\0';
-        best_len = (size_t)(end - best);
-    }
-    /* Long double arithmetic is not exact on every target: verify that the
-     * 17-digit estimate really round-trips and fall back to the 18-digit form
-     * if it does not (18 digits identify a double even with a 1-unit error). */
-    {
-        double parsed = 0.0;
-        if (!(tg3json__parse_f64_c(best, best + best_len, &parsed, &scratch) &&
-              tg3json__same_f64(parsed, value))) {
-            char *end = tg3json__format_decimal_digits(best, digits, 18,
-                                                       dec_e - 18 + 1, negative);
-            *end = '\0';
-            best_len = (size_t)(end - best);
-            ndigits = 18;
-        }
-    }
-    for (i = ndigits - 1; i >= 1; --i) {
-        char candidate[80];
-        char *end;
-        double parsed = 0.0;
-        end = tg3json__format_decimal_digits(candidate, digits, i,
-                                             dec_e - i + 1, negative);
-        *end = '\0';
-        if (tg3json__parse_f64_c(candidate, end, &parsed, &scratch) &&
-            tg3json__same_f64(parsed, value)) {
-            TINYGLTF_JSON_MEMCPY(best, candidate, (size_t)(end - candidate) + 1);
-            best_len = (size_t)(end - candidate);
-        } else {
             break;
         }
+        tg3json__bn_mul_small(&rem, 10);
+        tg3json__bn_mul_small(&margin, 10);
+        --e10;
     }
-    TINYGLTF_JSON_MEMCPY(buf, best, best_len);
-    return buf + best_len;
-#endif
+
+    /* Even a carry through 17 nines fits in uint64_t. */
+    while (coeff % 10u == 0) {
+        coeff = coeff / 10u;
+        ++e10;
+    }
+    len = tg3json__utoa(coeff, digits);
+    end = tg3json__format_decimal_digits(buf, digits, (int)len, e10,
+                                         (int)(bits >> 63));
+    return end;
 }
 
 typedef struct tg3json__parser {

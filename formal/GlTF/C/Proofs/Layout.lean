@@ -478,6 +478,8 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
     ∃ s', ExS Gen.prog ⟨loc, m, false⟩ layoutRest
         (.ret (some (.int IntTy.i32
           (match Glb.layout jsonLen binLen b with | some _ => 1 | none => 0)))) s' ∧
+      (∀ x, x ≠ bf → x ≠ bt → s'.mem x = m x) ∧
+      (Glb.layout jsonLen binLen b = none → s'.mem bt = some tblk) ∧
       (∀ fr total, Glb.layout jsonLen binLen b = some (fr, total) →
         s'.mem bf = some (frameBytes fr (fblk.drop 44)) ∧
         s'.mem bt = some (splice tblk 0 (encodeLE 8 total))) := by
@@ -498,7 +500,7 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
     have hite : ExS Gen.prog ⟨loc, m, false⟩ jsonGuard
         (.ret (some (.int IntTy.i32 0))) ⟨loc, m, false⟩ :=
       ExS.ite (bc := true) hcond1 (by simp [truthy, boolVal, hg1]) (ExS.ret (EvE.const _))
-    refine ⟨⟨loc, m, false⟩, ?_, ?_⟩
+    refine ⟨⟨loc, m, false⟩, ?_, by intro x xb xt; rfl, fun _ => hmt, ?_⟩
     · rw [hcode]
       simp only [layoutRest]
       exact ExS.seq_ret hite
@@ -536,7 +538,7 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
       have hite2 : ExS Gen.prog ⟨l1, m, false⟩ jpGuard
           (.ret (some (.int IntTy.i32 0))) ⟨l1, m, false⟩ :=
         ExS.ite (bc := true) hcond2 (by simp [truthy, boolVal, hg2]) (ExS.ret (EvE.const _))
-      refine ⟨⟨l1, m, false⟩, ?_, ?_⟩
+      refine ⟨⟨l1, m, false⟩, ?_, by intro x xb xt; rfl, fun _ => hmt, ?_⟩
       · rw [hcode]
         simp only [layoutRest]
         exact ExS.seq hite (ExS.seq hcall (ExS.seq_ret hite2))
@@ -635,7 +637,7 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
           have hbinIte : ExS Gen.prog ⟨l2, mF3, false⟩ binCond
               (.ret (some (.int IntTy.i32 0))) ⟨l2, mF3, false⟩ :=
             ExS.ite (bc := true) hcondBin (by simp [truthy, boolVal, hbin]) hbinBody
-          refine ⟨⟨l2, mF3, false⟩, ?_, ?_⟩
+          refine ⟨⟨l2, mF3, false⟩, ?_, by intro x xb xt; simp [mF3,xb,xt], by intro; simp [mF3,hne.symm,hmt], ?_⟩
           · rw [hcode]
             simp only [layoutRest]
             have hbinTail : ExS Gen.prog ⟨l2, mF3, false⟩ (.seq binCond (.seq s17 ret1))
@@ -710,7 +712,7 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
             have hbinIte : ExS Gen.prog ⟨l2, mF3, false⟩ binCond
                 (.ret (some (.int IntTy.i32 0))) ⟨l3, mF3, false⟩ :=
               ExS.ite (bc := true) hcondBin (by simp [truthy, boolVal, hbin]) hbinBody
-            refine ⟨⟨l3, mF3, false⟩, ?_, ?_⟩
+            refine ⟨⟨l3, mF3, false⟩, ?_, by intro x xb xt; simp [mF3,xb,xt], by intro; simp [mF3,hne.symm,hmt], ?_⟩
             · rw [hcode]
               simp only [layoutRest]
               have hbinTail : ExS Gen.prog ⟨l2, mF3, false⟩ (.seq binCond (.seq s17 ret1))
@@ -827,7 +829,7 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
             have hlay := layout_bin_some jsonLen binLen b hbin_ne htotal_le htb_le
             have hcode : (match Glb.layout jsonLen binLen b with | some _ => 1 | none => 0) = 1 := by
               simp [hlay]
-            refine ⟨⟨l4, mFin.upd bt (splice tblk 0 (encodeLE 8 (t0 + hdrOf b + align4 binLen))), false⟩, ?_, ?_⟩
+            refine ⟨⟨l4, mFin.upd bt (splice tblk 0 (encodeLE 8 (t0 + hdrOf b + align4 binLen))), false⟩, ?_, by intro x xb xt; simp [mFin,mF3,xb,xt], by simp [hlay], ?_⟩
             · rw [hcode]
               simp only [layoutRest]
               exact ExS.seq hite (ExS.seq hcall (ExS.seq hite2 (ExS.seq hset
@@ -862,7 +864,7 @@ theorem layout_rest (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : Bool)
             (.ret (some (.int IntTy.i32 1)))
             ⟨l2, mF3.upd bt (splice tblk 0 (encodeLE 8 t0)), false⟩ :=
           ExS.ret (EvE.const _)
-        refine ⟨⟨l2, mF3.upd bt (splice tblk 0 (encodeLE 8 t0)), false⟩, ?_, ?_⟩
+        refine ⟨⟨l2, mF3.upd bt (splice tblk 0 (encodeLE 8 t0)), false⟩, ?_, by intro x xb xt; simp [mF3,xb,xt], by simp [hzero,hlay], ?_⟩
         · rw [hcode]
           simp only [layoutRest]
           exact ExS.seq hite (ExS.seq hcall (ExS.seq hite2 (ExS.seq hset
@@ -892,6 +894,8 @@ theorem glb_layout_refines (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : 
     ∃ s', ExS Gen.prog ⟨loc, m, false⟩ Gen.tg3__glb_layout.body
         (.ret (some (.int IntTy.i32
           (match Glb.layout jsonLen binLen b with | some _ => 1 | none => 0)))) s' ∧
+      (∀ x, x ≠ bf → x ≠ bt → s'.mem x = m x) ∧
+      (Glb.layout jsonLen binLen b = none → s'.mem bt = some (splice tblk 0 (encodeLE 8 0))) ∧
       (∀ fr total, Glb.layout jsonLen binLen b = some (fr, total) →
         s'.mem bf = some (frameBytes fr (fblk.drop 44)) ∧
         s'.mem bt = some (splice tblk 0 (encodeLE 8 total))) := by
@@ -1033,7 +1037,7 @@ theorem glb_layout_refines (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : 
         s8 .normal
         ⟨loc1, (m.upd bf (frameBytes { is64 := false } (fblk.drop 44))).upd bt tblk0, false⟩ :=
       ExS.ite (bc := false) hcond8 (by simp [truthy, b2n]) hchain8
-    obtain ⟨s', hrest, hprop⟩ := layout_rest loc1
+    obtain ⟨s', hrest, hframe, hfail, hprop⟩ := layout_rest loc1
       ((m.upd bf (frameBytes { is64 := false } (fblk.drop 44))).upd bt tblk0)
       jsonLen binLen false bf bt fblk tblk0
       (by simp [loc1, h0]) (by simp [loc1, h1]) (by simp [loc1, h3]) (by simp [loc1, h4])
@@ -1042,7 +1046,7 @@ theorem glb_layout_refines (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : 
       (by simp [Mem.upd, hne, Ne.symm hne])
       (by simp)
       hlenf (by rw [ltblk0]; exact hlent) hne hj hbl
-    refine ⟨s', ?_, ?_⟩
+    refine ⟨s', ?_, fun x xb xt => (hframe x xb xt).trans (by simp [xb,xt]), hfail, ?_⟩
     · rw [body_structure]
       exact ExS.seq h0s (ExS.seq h1s' (ExS.seq h2s' (ExS.seq h3s' (ExS.seq h4s'
         (ExS.seq h5s' (ExS.seq h6s' (ExS.seq h7s (ExS.seq h8s hrest))))))))
@@ -1085,7 +1089,7 @@ theorem glb_layout_refines (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : 
         s8 .normal
         ⟨loc1, (m.upd bf (frameBytes { is64 := true } (fblk.drop 44))).upd bt tblk0, false⟩ :=
       ExS.ite (bc := true) hcond8 (by simp [truthy, b2n]) hchain8
-    obtain ⟨s', hrest, hprop⟩ := layout_rest loc1
+    obtain ⟨s', hrest, hframe, hfail, hprop⟩ := layout_rest loc1
       ((m.upd bf (frameBytes { is64 := true } (fblk.drop 44))).upd bt tblk0)
       jsonLen binLen true bf bt fblk tblk0
       (by simp [loc1, h0]) (by simp [loc1, h1]) (by simp [loc1, h3]) (by simp [loc1, h4])
@@ -1094,7 +1098,7 @@ theorem glb_layout_refines (loc : Locals) (m : Mem) (jsonLen binLen : Nat) (b : 
       (by simp [Mem.upd, hne, Ne.symm hne])
       (by simp)
       hlenf (by rw [ltblk0]; exact hlent) hne hj hbl
-    refine ⟨s', ?_, ?_⟩
+    refine ⟨s', ?_, fun x xb xt => (hframe x xb xt).trans (by simp [xb,xt]), hfail, ?_⟩
     · rw [body_structure]
       exact ExS.seq h0s (ExS.seq h1s' (ExS.seq h2s' (ExS.seq h3s' (ExS.seq h4s'
         (ExS.seq h5s' (ExS.seq h6s' (ExS.seq h7s (ExS.seq h8s hrest))))))))
@@ -1131,7 +1135,7 @@ theorem glb_layout_correct (m : Mem) (jsonLen binLen : Nat) (b : Bool)
     simp [loc, frameLocals, List.idxOf?, List.findIdx?, List.findIdx?.go]
   have h4 : loc 4 = some (.ptr bt 0) := by
     simp [loc, frameLocals, List.idxOf?, List.findIdx?, List.findIdx?.go]
-  obtain ⟨s', hex, hprop⟩ := glb_layout_refines loc m jsonLen binLen b bf bt fblk tblk
+  obtain ⟨s', hex, _, _, hprop⟩ := glb_layout_refines loc m jsonLen binLen b bf bt fblk tblk
     h0 h1 h2 h3 h4 hf hmt hlenf hlent hne hj hbl
   obtain ⟨K, hK⟩ := callFunc_of_ExS (p := Gen.prog) (f := Gen.fid_tg3__glb_layout)
     (fn := Gen.tg3__glb_layout) rfl rfl hex

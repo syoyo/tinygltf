@@ -1,7 +1,7 @@
 /-
   The three parse functions with real error reporting: the T6 theorems, run
   through `ErrLink`. In each, `E` holds the caller's error stack (contents
-  `S`) and `ω` gives the results of `vsnprintf`.
+  `S`) and `ω` gives the results of `tg3__format_error`.
 -/
 import GlTF.C.Proofs.ErrLink
 

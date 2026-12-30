@@ -469,24 +469,23 @@ theorem readAllocMeta_lt {m : Mem} {a r : Nat} (h : readAllocMeta m = some (a, r
 theorem allocStep_meta {m : Mem} {next rem size : Nat} (hal : readAllocMeta m = some (next, rem))
     (hfr : ∀ k, next ≤ k → k ≠ allocMetaBlockId → m k = none) :
     allocStep m size =
-      if size > rem ∨ 4294967295 ≤ next then .ok (none, m)
+      if size > rem ∨ stackBlockBase ≤ next then .ok (none, m)
       else .ok (some next, (writeAllocMeta m (next + 1) (rem - size)).upd next
         (List.replicate size 0)) := by
   unfold allocStep
   rw [hal]
   simp only
-  by_cases h : size > rem ∨ 4294967295 ≤ next
+  by_cases h : size > rem ∨ stackBlockBase ≤ next
   · rw [if_pos h]
     rw [if_pos]
     rcases h with h | h
     · exact Or.inl h
-    · by_cases h2 : 4294967296 ≤ next
-      · exact Or.inr (Or.inl h2)
-      · exact Or.inr (Or.inr (Or.inl (by simp [allocMetaBlockId]; omega)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
   · rw [if_neg h, if_neg]
+    unfold stackBlockBase at h
     have hne : next ≠ allocMetaBlockId := by simp [allocMetaBlockId]; omega
-    simp only [not_or]
-    refine ⟨by omega, by omega, hne, by simp [hfr next (Nat.le_refl _) hne]⟩
+    simp only [not_or, stackBlockBase]
+    refine ⟨by omega, by omega, hne, by omega, by simp [hfr next (Nat.le_refl _) hne]⟩
 
 theorem evVarL {lc : Locals} {m : Mem} {rr : Bool} {j : Nat} {v : Val} (h : lc j = some v) :
     EvE Gen.prog ⟨lc, m, rr⟩ (.var j) v := EvE.var h
@@ -528,7 +527,7 @@ theorem newBlock_unfold (A : Arena) (sz cap : Nat)
       else if cap > A.budget - 32 then none
       else if A.total > A.budget - 32 - cap then none
       else if 32 > Arena.u64max - cap then none
-      else if 32 + cap > A.rem ∨ 4294967295 ≤ A.next then none
+      else if 32 + cap > A.rem ∨ stackBlockBase ≤ A.next then none
       else some (A.next, { A with
         blocks := A.blocks ++ [⟨A.next, 0, cap⟩],
         total := A.total + (32 + cap),
@@ -996,7 +995,8 @@ theorem nb_body (m : Mem) (ap : Nat) (A : Arena) (lc : Locals) (sz : Nat)
   have hsize := aevAddU64 (s := ⟨lc3, m, false⟩) (EvE.const (.int IntTy.u64 32)) (evVarL m2)
     (by decide) hcap64 (by simp [Arena.u64max] at c5; omega)
   have hstep := allocStep_meta (size := 32 + cap) hal hfr
-  by_cases c6 : 32 + cap > A.rem ∨ 4294967295 ≤ A.next
+  have hstack : stackBlockBase < 4294967295 := by decide
+  by_cases c6 : 32 + cap > A.rem ∨ stackBlockBase ≤ A.next
   · rw [if_pos c6]
     rw [if_pos c6] at hstep
     have e5' := exs_alloc_dst (d := 3) hsize hstep
@@ -1291,7 +1291,8 @@ theorem newBlock_some {A : Arena} {sz id : Nat} {A1 : Arena} (h : A.newBlock sz 
   by_cases a5 : 32 > Arena.u64max - cap
   · rw [if_pos a5] at h; cases h
   rw [if_neg a5] at h
-  by_cases a6 : 32 + cap > A.rem ∨ 4294967295 ≤ A.next
+  have hstack : stackBlockBase < 4294967295 := by decide
+  by_cases a6 : 32 + cap > A.rem ∨ stackBlockBase ≤ A.next
   · rw [if_pos a6] at h; cases h
   rw [if_neg a6] at h
   cases h

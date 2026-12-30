@@ -16,6 +16,7 @@
 #define TINYGLTF3_ENABLE_FS
 #include "tiny_gltf_v3.h"
 
+#include "decimal.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -270,39 +271,39 @@ static BenchResult bench_file(const char *filename, int iterations, int warmup,
 /* Print results                                                      */
 /* ------------------------------------------------------------------ */
 
-static const char *human_bytes(size_t bytes, char *buf, size_t buf_sz) {
-    if (bytes >= 1024ULL * 1024 * 1024)
-        snprintf(buf, buf_sz, "%.2f GB", (double)bytes / (1024.0 * 1024 * 1024));
-    else if (bytes >= 1024 * 1024)
-        snprintf(buf, buf_sz, "%.2f MB", (double)bytes / (1024.0 * 1024));
-    else if (bytes >= 1024)
-        snprintf(buf, buf_sz, "%.2f KB", (double)bytes / 1024.0);
-    else
-        snprintf(buf, buf_sz, "%zu B", bytes);
-    return buf;
+static std::string human_bytes(size_t bytes) {
+    if (bytes < 1024) return std::to_string(bytes) + " B";
+    static const char *units[] = {" KB", " MB", " GB"};
+    double scaled = (double)bytes / 1024.0;
+    int unit = 0;
+    while (scaled >= 1024.0 && unit < 2) {
+        scaled /= 1024.0;
+        ++unit;
+    }
+    return std::string(BenchDecimal(scaled, 2).text) + units[unit];
 }
 
 static void print_result(const BenchResult &r) {
-    char buf1[64], buf2[64];
+    std::string throughput = std::string(BenchDecimal(r.throughput_mbs, 2).text) + " MB/s";
 
     printf("┌─────────────────────────────────────────────────────────────────┐\n");
     printf("│ %-63s │\n", r.filename.c_str());
     printf("├─────────────────────────────────────────────────────────────────┤\n");
-    printf("│ File size:      %-47s │\n", human_bytes((size_t)r.file_size, buf1, sizeof(buf1)));
+    printf("│ File size:      %-47s │\n", human_bytes((size_t)r.file_size).c_str());
     printf("│ Iterations:     %-47d │\n", r.iterations);
     printf("│                                                                 │\n");
     printf("│ Parse time (ms):                                                │\n");
-    printf("│   min:    %10.3f                                            │\n", r.parse_min);
-    printf("│   max:    %10.3f                                            │\n", r.parse_max);
-    printf("│   avg:    %10.3f                                            │\n", r.parse_avg);
-    printf("│   median: %10.3f                                            │\n", r.parse_median);
+    printf("│   min:    %10s                                            │\n", BenchDecimal(r.parse_min, 3).text);
+    printf("│   max:    %10s                                            │\n", BenchDecimal(r.parse_max, 3).text);
+    printf("│   avg:    %10s                                            │\n", BenchDecimal(r.parse_avg, 3).text);
+    printf("│   median: %10s                                            │\n", BenchDecimal(r.parse_median, 3).text);
     printf("│                                                                 │\n");
     printf("│ Throughput:     %-47s │\n",
-           (snprintf(buf1, sizeof(buf1), "%.2f MB/s", r.throughput_mbs), buf1));
-    printf("│ Arena peak:     %-47s │\n", human_bytes(r.arena_peak, buf1, sizeof(buf1)));
+           throughput.c_str());
+    printf("│ Arena peak:     %-47s │\n", human_bytes(r.arena_peak).c_str());
     if (r.rss_before > 0) {
-        printf("│ RSS before:     %-47s │\n", human_bytes(r.rss_before, buf1, sizeof(buf1)));
-        printf("│ RSS after:      %-47s │\n", human_bytes(r.rss_after, buf2, sizeof(buf2)));
+        printf("│ RSS before:     %-47s │\n", human_bytes(r.rss_before).c_str());
+        printf("│ RSS after:      %-47s │\n", human_bytes(r.rss_after).c_str());
     }
     printf("│                                                                 │\n");
     printf("│ Model: %u meshes, %u nodes, %u accessors, %u materials",
@@ -321,10 +322,11 @@ static void print_csv_header() {
 }
 
 static void print_csv_row(const BenchResult &r) {
-    printf("%s,%lu,%d,%.3f,%.3f,%.3f,%.3f,%.2f,%zu,%u,%u,%u,%u,%u\n",
+    printf("%s,%lu,%d,%s,%s,%s,%s,%s,%zu,%u,%u,%u,%u,%u\n",
            r.filename.c_str(), (unsigned long)r.file_size, r.iterations,
-           r.parse_min, r.parse_max, r.parse_avg, r.parse_median,
-           r.throughput_mbs, r.arena_peak,
+           BenchDecimal(r.parse_min, 3).text, BenchDecimal(r.parse_max, 3).text,
+           BenchDecimal(r.parse_avg, 3).text, BenchDecimal(r.parse_median, 3).text,
+           BenchDecimal(r.throughput_mbs, 2).text, r.arena_peak,
            r.meshes, r.nodes, r.accessors, r.materials, r.animations);
 }
 

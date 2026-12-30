@@ -325,12 +325,13 @@ def encLoopStmt : Stmt := .loop (.ite encCond encBody .brk) encStep
 
 theorem enc_loop_eq : Gen.tg3__b64_encode_loop0 = encLoopStmt := rfl
 
-def encEncLenExpr : Expr :=
+def encodedLengthExpr (i : Nat) : Expr :=
   .bin .mul (some IntTy.u64)
     (.bin .div (some IntTy.u64)
-      (.bin .add (some IntTy.u64) (.var 1) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
+      (.bin .add (some IntTy.u64) (.var i) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
       (.cast IntTy.u64 (.const (.int IntTy.u32 3))))
     (.cast IntTy.u64 (.const (.int IntTy.u32 4)))
+def encEncLenExpr := encodedLengthExpr 1
 def encAllocSize : Expr :=
   .bin .add (some IntTy.u64) (.var 3) (.cast IntTy.u64 (.const (.int IntTy.u32 1)))
 def encSetEncLen : Stmt := .set 3 encEncLenExpr
@@ -1503,7 +1504,7 @@ theorem allocStep_success_block {m m' : Mem} {size id : Nat}
     obtain ⟨next, rem⟩ := p
     simp only [hm] at h
     by_cases cond : size > rem ∨ 4294967296 ≤ next ∨
-        next = allocMetaBlockId ∨ (m next).isSome
+        next = allocMetaBlockId ∨ stackBlockBase ≤ next ∨ (m next).isSome
     · simp [cond] at h
     · simp only [cond, ite_false] at h
       simp only [Res.ok.injEq, Prod.mk.injEq] at h
@@ -1521,7 +1522,7 @@ theorem allocStep_success_block {m m' : Mem} {size id : Nat}
         | none => rfl
         | some blk =>
             have hsome : (m next).isSome = true := by simp [hb]
-            exact absurd (Or.inr (Or.inr (Or.inr hsome))) cond
+            exact absurd (Or.inr (Or.inr (Or.inr (Or.inr hsome)))) cond
       refine ⟨hfresh, hlt, ?_⟩
       rw [← hm']
       simp [Mem.upd, hneMeta]
@@ -1529,10 +1530,10 @@ theorem allocStep_success_block {m m' : Mem} {size id : Nat}
 theorem enc_len_bound (n : Nat) (hn : n < 4611686018427387904) :
     ((n + 2) / 3) * 4 + 1 < 18446744073709551616 := by omega
 
-theorem evEncEncLenExpr (loc : Locals) (m : Mem) (ro : Bool) (n : Nat)
-    (h1 : loc 1 = some (.int IntTy.u64 n))
+theorem evEncodedLength (i : Nat) (loc : Locals) (m : Mem) (ro : Bool) (n : Nat)
+    (h1 : loc i = some (.int IntTy.u64 n))
     (hn : n < 4611686018427387904) :
-    EvE Gen.prog ⟨loc, m, ro⟩ encEncLenExpr
+    EvE Gen.prog ⟨loc, m, ro⟩ (encodedLengthExpr i)
       (.int IntTy.u64 (((n + 2) / 3) * 4)) := by
   have hn64 : n < 18446744073709551616 := by omega
   have hsum : n + 2 < 18446744073709551616 := by omega
@@ -1540,7 +1541,7 @@ theorem evEncEncLenExpr (loc : Locals) (m : Mem) (ro : Bool) (n : Nat)
       (.cast IntTy.u64 (.const (.int IntTy.u32 2))) (.int IntTy.u64 2) :=
     EvE.cast (EvE.const _) (evalCast_u64_u32_lt 2 (by decide))
   have hadd : EvE Gen.prog ⟨loc, m, ro⟩
-      (.bin .add (some IntTy.u64) (.var 1) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
+      (.bin .add (some IntTy.u64) (.var i) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
       (.int IntTy.u64 (n + 2)) :=
     EvE.bin (EvE.var h1) h2 (evalBinAddU64NZ n 2 hn64 (by decide) hsum)
   have h3 : EvE Gen.prog ⟨loc, m, ro⟩
@@ -1548,7 +1549,7 @@ theorem evEncEncLenExpr (loc : Locals) (m : Mem) (ro : Bool) (n : Nat)
     EvE.cast (EvE.const _) (evalCast_u64_u32_lt 3 (by decide))
   have hdiv : EvE Gen.prog ⟨loc, m, ro⟩
       (.bin .div (some IntTy.u64)
-        (.bin .add (some IntTy.u64) (.var 1) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
+        (.bin .add (some IntTy.u64) (.var i) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
         (.cast IntTy.u64 (.const (.int IntTy.u32 3))))
       (.int IntTy.u64 ((n + 2) / 3)) :=
     EvE.bin hadd h3 (evalBin_div_u64 (n + 2) 3 (by omega) (by decide) (by decide))
@@ -1560,14 +1561,14 @@ theorem evEncEncLenExpr (loc : Locals) (m : Mem) (ro : Bool) (n : Nat)
   have hmul : EvE Gen.prog ⟨loc, m, ro⟩
       (.bin .mul (some IntTy.u64)
         (.bin .div (some IntTy.u64)
-          (.bin .add (some IntTy.u64) (.var 1) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
+          (.bin .add (some IntTy.u64) (.var i) (.cast IntTy.u64 (.const (.int IntTy.u32 2))))
           (.cast IntTy.u64 (.const (.int IntTy.u32 3))))
         (.cast IntTy.u64 (.const (.int IntTy.u32 4))))
       (.int IntTy.u64 (((n + 2) / 3) * 4)) := by
     have h := EvE.bin hdiv h4
       (evalBin_mul_u64 ((n + 2) / 3) 4 hq64 (by decide))
     simpa [Nat.mod_eq_of_lt hprod] using h
-  simpa [encEncLenExpr] using hmul
+  simpa [encodedLengthExpr] using hmul
 
 theorem evEncAllocSize (loc : Locals) (m : Mem) (ro : Bool) (d : Nat)
     (h3 : loc 3 = some (.int IntTy.u64 d))
@@ -1759,7 +1760,7 @@ theorem b64_encode_body_success
   let curblk := b64Encode input ++ [0]
   have hsize : enc_len + 1 < 18446744073709551616 := enc_len_bound n hn
   have hEncLenEv : EvE Gen.prog ⟨loc, m, false⟩ encEncLenExpr
-      (.int IntTy.u64 enc_len) := evEncEncLenExpr loc m false n h1 hn
+      (.int IntTy.u64 enc_len) := evEncodedLength 1 loc m false n h1 hn
   let loc3 := loc.upd 3 (.int IntTy.u64 enc_len)
   have hset3 : ExS Gen.prog ⟨loc, m, false⟩ encSetEncLen .normal ⟨loc3, m, false⟩ :=
     ExS.set hEncLenEv
@@ -1880,7 +1881,7 @@ theorem b64_encode_body_fail
   let size := enc_len + 1
   have hsize : enc_len + 1 < 18446744073709551616 := enc_len_bound n hn
   have hEncLenEv : EvE Gen.prog ⟨loc, m, false⟩ encEncLenExpr
-      (.int IntTy.u64 enc_len) := evEncEncLenExpr loc m false n h1 hn
+      (.int IntTy.u64 enc_len) := evEncodedLength 1 loc m false n h1 hn
   let loc3 := loc.upd 3 (.int IntTy.u64 enc_len)
   have hset3 : ExS Gen.prog ⟨loc, m, false⟩ encSetEncLen .normal ⟨loc3, m, false⟩ :=
     ExS.set hEncLenEv

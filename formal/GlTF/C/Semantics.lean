@@ -261,6 +261,10 @@ inductive Stmt where
   | eval (e : Expr)
   /-- Statement-level call; may write memory; result optionally assigned. -/
   | call (dst : Option Nat) (f : Nat) (args : List Expr)
+  /-- Statement-level call whose callee uses local stack blocks.  On return,
+      blocks newly allocated above `stackBlockBase` are released, while
+      caller-owned stack blocks keep their updated contents. -/
+  | callS (dst : Option Nat) (f : Nat) (args : List Expr)
   /-- Allocate `size` bytes through the abstract allocator model.
       The allocator metadata block is a reserved block; absence of a valid
       metadata block means allocation failure (null result). -/
@@ -633,6 +637,11 @@ def strlenAt (m : Mem) (p : Val) : Res Val :=
     byte budget, each as an 8-byte little-endian value. -/
 def allocMetaBlockId : Nat := 4294967295
 
+/-- Block id base for stack-local scratch blocks. These are heap-sized
+    block ids (`< 2^32`, so `ptrPack` never truncates them), in a high range
+    reserved from the heap allocator so stack and heap blocks never overlap. -/
+def stackBlockBase : Nat := 4000000000
+
 def readAllocMeta (m : Mem) : Option (Nat × Nat) :=
   match m allocMetaBlockId with
   | some blk =>
@@ -650,7 +659,8 @@ def allocStep (m : Mem) (size : Nat) : Res (Option Nat × Mem) :=
   match readAllocMeta m with
   | none => .ok (none, m)
   | some (next, rem) =>
-      if size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨ (m next).isSome then
+      if size > rem ∨ 4294967296 ≤ next ∨ next = allocMetaBlockId ∨
+          stackBlockBase ≤ next ∨ (m next).isSome then
         .ok (none, m)
       else
         let m1 := (writeAllocMeta m (next + 1) (rem - size)).upd next
@@ -742,10 +752,55 @@ def findFreeBlock (m : Mem) (start : Nat) (fuel : Nat) : Option Nat :=
   | 0 => none
   | fuel + 1 => if (m start).isSome then findFreeBlock m (start + 1) fuel else some start
 
-/-- Block id base for stack-local scratch blocks. These are heap-sized
-    block ids (`< 2^32`, so `ptrPack` never truncates them), in a high range
-    that sequential `allocStep` ids do not reach in verified runs. -/
-def stackBlockBase : Nat := 4000000000
+/-- Memory after a call with stack cleanup: blocks at or above
+    `stackBlockBase` that were absent in the caller's memory are released;
+    caller-owned blocks (including caller stack blocks) keep their updated
+    contents. -/
+def restoreStack (m0 m : Mem) : Mem :=
+  fun x => if x < stackBlockBase then m x else
+    match m0 x with
+    | none => none
+    | some _ => m x
+
+/-- Repeated reads of a caller-owned cell would visit both branches of
+    every previous restore. Capture the first few updated slots once.
+    Deeper stacks and ordinary blocks use the original semantics. -/
+@[noinline] private def cachedCells (m : Mem) (slots : List (Option Block)) : Mem :=
+  fun x => if x < stackBlockBase then m x else
+    match slots[x-stackBlockBase]? with
+    | some v => v
+    | none => m x
+
+private def restoreCached (m₀ m : Mem) : Mem :=
+  let out := restoreStack m₀ m
+  cachedCells out ((List.range 16).map fun i => out (stackBlockBase + i))
+
+theorem restoreCached_eq : @restoreStack = @restoreCached := by
+  funext m₀ m x
+  unfold restoreCached cachedCells
+  split
+  · rfl
+  · rename_i h
+    rw [List.getElem?_map]
+    cases g : (List.range 16)[x-stackBlockBase]? with
+    | none => rfl
+    | some i =>
+      have e := List.getElem_of_getElem? g
+      have eq : x-stackBlockBase = i := by simp at e; exact e.2
+      simp only [Option.map_some,← eq,Nat.add_sub_of_le (Nat.le_of_not_lt h)]
+
+def restoredState (s : State) (m : Mem) : State :=
+  { s with mem := restoreStack s.mem m }
+
+private def restoredStateCached (s : State) (m : Mem) : State :=
+  let out := restoreStack s.mem m
+  { s with mem := cachedCells out ((List.range 16).map fun i => out (stackBlockBase + i)) }
+
+@[csimp] theorem restoredState_eq : restoredState = restoredStateCached := by
+  funext s m
+  unfold restoredState
+  rw [restoreCached_eq]
+  rfl
 
 /-- Reserved block id of the `dtoa` token oracle (distinct from literals
     4096, error stack 4097, format buffer 4098, callbacks 4099). -/
@@ -949,6 +1004,20 @@ def execStmt (p : Prog) : Nat → State → Stmt → Res (Outcome × State)
         if fn.params.length = vs.length then do
           let (o, s') ← execStmt p fuel ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body
           let s2 : State := { s with mem := s'.mem }
+          match o, dst with
+          | .ret (some v), some d => pure (.normal, { s2 with locals := s2.locals.upd d v })
+          | .ret _, none => pure (.normal, s2)
+          | .normal, none => pure (.normal, s2)
+          | _, _ => .ub
+        else .ub
+    | .callS dst f args => do
+      let vs ← evalArgs p fuel s args
+      match p f with
+      | none => .ub
+      | some fn =>
+        if fn.params.length = vs.length then do
+          let (o, s') ← execStmt p fuel ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body
+          let s2 : State := restoredState s s'.mem
           match o, dst with
           | .ret (some v), some d => pure (.normal, { s2 with locals := s2.locals.upd d v })
           | .ret _, none => pure (.normal, s2)

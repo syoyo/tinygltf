@@ -877,7 +877,7 @@ theorem write_headers32_writes (loc : Locals) (m : Mem) (bo bf : Nat) (blk fblk 
     (hjsonLen : f.jsonLen < 4294967296)
     (hfjsonOff : f.jsonOff < 18446744073709551616)
     (hfjsonLen : f.jsonLen < 18446744073709551616)
-    (hbinOff : f.binOff ≥ 8)
+    (hbinOff : f.hasBin = true → f.binOff ≥ 8)
     (hbinLen : f.binLen < 4294967296)
     (hfbinOff : f.binOff < 18446744073709551616)
     (hfbinLen : f.binLen < 18446744073709551616)
@@ -946,7 +946,7 @@ theorem write_headers32_writes (loc : Locals) (m : Mem) (bo bf : Nat) (blk fblk 
       have hb := write_header32_bin
         (frameLocals [0, 1, 2] [.ptr bo 0, .ptr bf 0, .int IntTy.u32 total]) m1 bo bf blk0 fblk f total
         hm1bo hm1bf hFrame (frameLocals0 _ _ _) (frameLocals1 _ _ _) (frameLocals2 _ _ _)
-        (by rw [hmagLen]; exact hblk) htotal hjsonOff hjsonLen hfjsonOff hfjsonLen hbf hbinOff hbinLen
+        (by rw [hmagLen]; exact hblk) htotal hjsonOff hjsonLen hfjsonOff hfjsonLen hbf (hbinOff hbf) hbinLen
         hfbinOff hfbinLen (by rw [hmagLen]; exact hlen4) (by rw [hmagLen]; exact hlen8)
         (by rw [hmagLen]; exact hlenJ) (by rw [hmagLen]; exact hlenJ4)
         (by rw [hmagLen]; exact hlenB) (by rw [hmagLen]; exact hlenB4) hbo_ne_bf
@@ -980,7 +980,7 @@ theorem write_headers64_writes (loc : Locals) (m : Mem) (bo bf : Nat) (blk fblk 
     (hjsonOff : f.jsonOff ≥ 12)
     (hfjsonOff : f.jsonOff < 18446744073709551616)
     (hfjsonLen : f.jsonLen < 18446744073709551616)
-    (hbinOff : f.binOff ≥ 12)
+    (hbinOff : f.hasBin = true → f.binOff ≥ 12)
     (hfbinOff : f.binOff < 18446744073709551616)
     (hfbinLen : f.binLen < 18446744073709551616)
     (hlen4 : 4 + 4 ≤ blk.length)
@@ -1043,7 +1043,7 @@ theorem write_headers64_writes (loc : Locals) (m : Mem) (bo bf : Nat) (blk fblk 
       have hb := write_header64_bin
         (frameLocals [0, 1, 2] [.ptr bo 0, .ptr bf 0, .int IntTy.u64 total]) m1 bo bf blk0 fblk f total
         hm1bo hm1bf hFrame (frameLocals0 _ _ _) (frameLocals1 _ _ _) (frameLocals2 _ _ _)
-        (by rw [hmagLen]; exact hblk) htotal hjsonOff hfjsonOff hfjsonLen hbf hbinOff hfbinOff hfbinLen
+        (by rw [hmagLen]; exact hblk) htotal hjsonOff hfjsonOff hfjsonLen hbf (hbinOff hbf) hfbinOff hfbinLen
         (by rw [hmagLen]; exact hlen4) (by rw [hmagLen]; exact hlen8)
         (by rw [hmagLen]; exact hlenJ) (by rw [hmagLen]; exact hlenJ4)
         (by rw [hmagLen]; exact hlenB) (by rw [hmagLen]; exact hlenB4) hbo_ne_bf

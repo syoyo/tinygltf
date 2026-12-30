@@ -42,6 +42,8 @@ structure BufState (m0 m : Mem) (b nn : Nat) (S : Nat → Prop) (text : Block) :
     (∀ x, (S x ∨ x = nn) → x ∉ reserveOldIds ptr)
   frame : ∀ x, S x → m x = m0 x
   nn_blk : ∃ nb, m nn = some nb ∧ nb.length = 64
+  stack_eq : ∀ x, stackBlockBase ≤ x → x < stackBlockBase + 65536 → x ≠ b → x ≠ nn →
+    m x = m0 x
 
 theorem BufState.bh {m0 m b nn text} {S : Nat → Prop}
     (hs : BufState m0 m b nn S text) : BufferHolds m b 0 text := by
@@ -100,7 +102,7 @@ theorem BufState.upd_nn {m0 m : Mem} {b nn : Nat} {S : Nat → Prop} {text : Blo
     BufState m0 (m.upd nn nb') b nn S text := by
   obtain ⟨blk, ptr, cap, hw, ht, hxo⟩ := hs.holds
   have hxo' := hxo nn (Or.inr rfl)
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · refine ⟨blk, ptr, cap, writerBuffer_upd_other' hw hf.nn_ne_b hxo' nb',
       bufferText_upd_other' ht hxo', ?_⟩
     intro x hx
@@ -115,6 +117,9 @@ theorem BufState.upd_nn {m0 m : Mem} {b nn : Nat} {S : Nat → Prop} {text : Blo
       cases hnb0
       exact h64
     exact ⟨nb', by simp [Mem.upd], h64⟩
+  · intro x lo hi hxb hxn
+    rw [Mem.upd_ne _ _ hxn]
+    exact hs.stack_eq x lo hi hxb hxn
 
 /-- From `AppendPost` on both branches, protected blocks and `nn` are unchanged
     in value (for `nn`, the exact block pointer is preserved). -/
@@ -153,9 +158,12 @@ theorem bufState_of_appendPost_succ {m0 m out : Mem} {b nn : Nat} {S : Nat → P
       obtain ⟨nb0, hnb0, _⟩ := hs.nn_blk
       exact (ext_block_of_post post hw hw' hnb0 hf.nn_ne_b hf.nn_ne_meta
         (hxo nn (Or.inr rfl))).2
-  refine ⟨⟨t, .ptr d 0, nc, hw', ht', hxo'⟩, hframe, ?_⟩
-  obtain ⟨nb0, hnb0, hnb64⟩ := hs.nn_blk
-  exact ⟨nb0, hnn nb0 hnb0, hnb64⟩
+  refine ⟨⟨t, .ptr d 0, nc, hw', ht', hxo'⟩, hframe, ?_, ?_⟩
+  · obtain ⟨nb0, hnb0, hnb64⟩ := hs.nn_blk
+    exact ⟨nb0, hnn nb0 hnb0, hnb64⟩
+  · intro x lo hi hxb hxn
+    rw [post.stack_frame hw lo hi hxb]
+    exact hs.stack_eq x lo hi hxb hxn
 
 /-- Uniform postcondition for serializer helper calls returning `int`. -/
 def LeafPost (m0 out : Mem) (b nn : Nat) (S : Nat → Prop) (text suffix : Block) (r : Val) : Prop :=

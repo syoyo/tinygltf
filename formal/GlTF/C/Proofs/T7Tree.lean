@@ -322,7 +322,7 @@ def ReservePost (m m' : Mem) (pp po : Nat) (oldptr : Val)
   (res = .int IntTy.i32 0 ∧ m' = m) ∨
   ∃ nb newblk,
     res = .int IntTy.i32 1 ∧
-    m nb = none ∧ nb < 4294967295 ∧ nb ≠ allocMetaBlockId ∧
+    m nb = none ∧ nb < stackBlockBase ∧ nb ≠ allocMetaBlockId ∧
     m' nb = some newblk ∧ newblk.length = new_bytes ∧
     (oldptr = .null → newblk = List.replicate new_bytes 0) ∧
     (∀ ob oblk, oldptr = .ptr ob 0 → m ob = some oblk → old_bytes ≤ oblk.length →
@@ -483,7 +483,7 @@ theorem reserve_bytes_tail_correct
     | some q =>
       simp only [hm]
       by_cases hcond : es * nc > q.2 ∨ 4294967296 ≤ q.1 ∨
-          q.1 = allocMetaBlockId ∨ (m q.1).isSome = true
+          q.1 = allocMetaBlockId ∨ stackBlockBase ≤ q.1 ∨ (m q.1).isSome = true
       · exact ⟨(none, m), by rw [if_pos hcond]⟩
       · exact ⟨_, by rw [if_neg hcond]⟩
   obtain ⟨oid, m1⟩ := p
@@ -565,7 +565,7 @@ theorem reserve_bytes_tail_correct
           simp [l5, l7, l6, l4, Locals.upd, h8]
         refine ⟨l5, .int IntTy.i32 1, m1.upd pp (splice pblk po
             (encodeLE 8 (ptrPack (.ptr nb 0)))), ?_, hlc8, Or.inr ⟨nb,
-          List.replicate (es * nc) 0, rfl, hfresh, hnb_lt,
+          List.replicate (es * nc) 0, rfl, hfresh, (GlTF.C.Alloc.allocStep_success hal).2.1,
           by simp [allocMetaBlockId]; omega,
           by simp [Mem.upd, hnb_ne_pp, hm1_nb],
           by simp,
@@ -691,7 +691,7 @@ theorem reserve_bytes_tail_correct
               (encodeLE 8 (ptrPack (.ptr nb 0))))) pp po (.ptr ob 0) (es * cap)
             (es * nc) (.int IntTy.i32 1) := by
           refine Or.inr ⟨nb, oblk.take (es * cap) ++ List.replicate (es * nc - es * cap) 0,
-            rfl, hfresh, hnb_lt, ?_, ?_, ?_, ?_, ?_, ⟨pblk, hm, hpo, ?_⟩, ?_⟩
+            rfl, hfresh, (GlTF.C.Alloc.allocStep_success hal).2.1, ?_, ?_, ?_, ?_, ?_, ⟨pblk, hm, hpo, ?_⟩, ?_⟩
           · simp [allocMetaBlockId]; omega
           · simp [Mem.upd, hnb_ne_pp, m3, Mem.erase, Ne.symm hob_ne_nb, m2, hm2_nb]
           · rw [List.length_append, hbytes_len, List.length_replicate]
@@ -1353,14 +1353,15 @@ theorem take_length_succ (l : List UInt8) : List.take (l.length + 1) (l ++ [0]) 
 
 /-! ### `tg3json_value_init_string_n` -/
 
-/-- Full refinement of `tg3json_value_init_string_n` for a non-null `str`:
+/-- Full refinement of `tg3json_value_init_string_n` including the null/empty fallback:
     the value cell becomes a `ValAt.string` whose NUL-terminated bytes live in
     a fresh block allocated by `tg3json__strndup_local`.  `m2` is the memory
     after the allocation (as in `halloc`). -/
 theorem value_init_string_n_correct
     (lc : Locals) (m : Mem) (ob oo sb so : Nat) (blk sblk : Block) (len : Nat)
     (h0 : lc 0 = some (.ptr ob oo))
-    (h1 : lc 1 = some (.ptr sb so))
+    (h1 : lc 1 = some (.ptr sb so) ∨
+      (lc 1 = some .null ∧ sb = 4096 ∧ so = 5375 ∧ len = 0))
     (h2 : lc 2 = some (.int IntTy.u64 len))
     (hm : m ob = some blk) (hoo : oo + 24 ≤ blk.length)
     (hms : m sb = some sblk) (hso : so + len ≤ sblk.length)
@@ -1406,12 +1407,17 @@ theorem value_init_string_n_correct
     simpa [B1, B0, hmB1] using htyRaw
   -- the strndup call
   have hcond1 : EvE Gen.prog ⟨lc, m.upd ob B1, false⟩
-      (.cond (.var 1) (.var 1) (.const (.ptr 4096 5375))) (.ptr sb so) :=
-    EvE.cond_true (EvE.var h1) (by simp [truthy]) rfl (EvE.var h1)
+      (.cond (.var 1) (.var 1) (.const (.ptr 4096 5375))) (.ptr sb so) := by
+    rcases h1 with h | ⟨h, rfl, rfl, _⟩
+    · exact EvE.cond_true (EvE.var h) (by simp [truthy]) rfl (EvE.var h)
+    · exact EvE.cond (bc := false) (EvE.var h) rfl (EvE.const _)
   have hcond2 : EvE Gen.prog ⟨lc, m.upd ob B1, false⟩
       (.cond (.var 1) (.var 2) (.cast IntTy.u64 (.const (.int IntTy.i32 0))))
-      (.int IntTy.u64 len) :=
-    EvE.cond_true (EvE.var h1) (by simp [truthy]) rfl (EvE.var h2)
+      (.int IntTy.u64 len) := by
+    rcases h1 with h | ⟨h, _, _, rfl⟩
+    · exact EvE.cond_true (EvE.var h) (by simp [truthy]) rfl (EvE.var h2)
+    · exact EvE.cond (bc := false) (EvE.var h) rfl
+        (EvE.cast (EvE.const (.int IntTy.i32 0)) rfl)
   have hmsB1 : (m.upd ob B1) sb = some sblk := by
     simp [Mem.upd, hsbne]
     exact hms
@@ -1489,8 +1495,11 @@ theorem value_init_string_n_correct
   have hcond3 : EvE Gen.prog ⟨lc.upd 3 (.ptr nb 0),
       (m2.upd nb (bytes ++ [0])).upd ob B2, false⟩
       (.cond (.var 1) (.var 2) (.cast IntTy.u64 (.const (.int IntTy.i32 0))))
-      (.int IntTy.u64 len) :=
-    EvE.cond_true (EvE.var h1) (by simp [truthy]) rfl (EvE.var h2)
+      (.int IntTy.u64 len) := by
+    rcases h1 with h | ⟨h, _, _, rfl⟩
+    · exact EvE.cond_true (EvE.var h) (by simp [truthy]) rfl (EvE.var h2)
+    · exact EvE.cond (bc := false) (EvE.var h) rfl
+        (EvE.cast (EvE.const (.int IntTy.i32 0)) rfl)
   have haddr16 : EvE Gen.prog ⟨lc.upd 3 (.ptr nb 0),
       (m2.upd nb (bytes ++ [0])).upd ob B2, false⟩
       (.field (.field (.field (.var 0) 8) 0) 8) (.ptr ob (oo + 16)) := by
@@ -1580,7 +1589,8 @@ theorem value_init_string_n_correct
 
 /-- Failed string construction restores a null cell without allocating. -/
 theorem value_init_string_n_fail (lc : Locals) (m m' : Mem) (ob oo sb so len : Nat)
-    (blk : Block) (h0 : lc 0 = some (.ptr ob oo)) (h1 : lc 1 = some (.ptr sb so))
+    (blk : Block) (h0 : lc 0 = some (.ptr ob oo)) (h1 : lc 1 = some (.ptr sb so) ∨
+      (lc 1 = some .null ∧ sb = 4096 ∧ so = 5375 ∧ len = 0))
     (h2 : lc 2 = some (.int IntTy.u64 len)) (hm : m ob = some blk)
     (hoo : oo + 24 ≤ blk.length) (hmeta : ob ≠ allocMetaBlockId)
     (hlt : len + 1 < 18446744073709551616)
@@ -1606,12 +1616,17 @@ theorem value_init_string_n_fail (lc : Locals) (m m' : Mem) (ob oo sb so len : N
     (frameLocals [0,1] [.ptr sb so,.int IntTy.u64 len]) _ m' len rfl hlt halloc
   rw [heq] at hdup
   have hs : EvE Gen.prog ⟨lc, m.upd ob B1, false⟩
-      (.cond (.var 1) (.var 1) (.const (.ptr 4096 5375))) (.ptr sb so) :=
-    EvE.cond_true (EvE.var h1) (by simp [truthy]) rfl (EvE.var h1)
+      (.cond (.var 1) (.var 1) (.const (.ptr 4096 5375))) (.ptr sb so) := by
+    rcases h1 with h | ⟨h, rfl, rfl, _⟩
+    · exact EvE.cond_true (EvE.var h) (by simp [truthy]) rfl (EvE.var h)
+    · exact EvE.cond (bc := false) (EvE.var h) rfl (EvE.const _)
   have hn : EvE Gen.prog ⟨lc, m.upd ob B1, false⟩
       (.cond (.var 1) (.var 2) (.cast IntTy.u64 (.const (.int IntTy.i32 0))))
-      (.int IntTy.u64 len) :=
-    EvE.cond_true (EvE.var h1) (by simp [truthy]) rfl (EvE.var h2)
+      (.int IntTy.u64 len) := by
+    rcases h1 with h | ⟨h, _, _, rfl⟩
+    · exact EvE.cond_true (EvE.var h) (by simp [truthy]) rfl (EvE.var h2)
+    · exact EvE.cond (bc := false) (EvE.var h) rfl
+        (EvE.cast (EvE.const (.int IntTy.i32 0)) rfl)
   have hc := ExS.call_dst (d := 3) (f := 253) (fn := Gen.tg3json__strndup_local)
     (EvArgs.cons hs (EvArgs.cons hn EvArgs.nil)) rfl rfl hdup
   have h0' : (lc.upd 3 .null) 0 = some (.ptr ob oo) := by simp [Locals.upd,h0]
@@ -2198,7 +2213,7 @@ theorem reserve_parser_tail_correct
         | some q =>
           simp only [hm]
           by_cases hcond : es * nc > q.2 ∨ 4294967296 ≤ q.1 ∨
-              q.1 = allocMetaBlockId ∨ (m q.1).isSome = true
+              q.1 = allocMetaBlockId ∨ stackBlockBase ≤ q.1 ∨ (m q.1).isSome = true
           · exact ⟨(none, m), by rw [if_pos hcond]⟩
           · exact ⟨_, by rw [if_neg hcond]⟩
       obtain ⟨oid, m1⟩ := p

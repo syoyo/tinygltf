@@ -1758,7 +1758,7 @@ theorem shl_compute_ite_correct
     (hbits : bits < 32) (hwords31 : words < 2147483648)
     (hi31 : i < 2147483648)
     (hidxRep : idxRep = IntTy.i32.wrap ((i : Int) - (words : Int)))
-    (hne : ws ≠ []) :
+    (hne : bits ≠ 0 → ws ≠ []) :
     ∃ lc', ExS Gen.prog ⟨lc, m, ro⟩ (shlComputeVIte idxVar vVar) .normal
         ⟨lc', m, ro⟩ ∧
       lc' vVar = some (.int IntTy.u32 (shlLimbByWords ws words bits i)) ∧
@@ -1766,10 +1766,6 @@ theorem shl_compute_ite_correct
   have hlen31 : ws.length < 2147483648 := by
     have := hfS.1.2.1; simp only [bnCapLimbs] at this; omega
   have hlen32 : ws.length < 4294967296 := by omega
-  have hlenpos : 1 ≤ ws.length := by
-    cases ws with
-    | nil => exact absurd rfl hne
-    | cons w rest => simp
   have hIdxLt32 : idxRep < 4294967296 := by
     rw [hidxRep]; exact sx_i32_wrap_lt _
   have hIdxToInt : IntTy.i32.toInt idxRep = (i : Int) - (words : Int) := by
@@ -1928,6 +1924,11 @@ theorem shl_compute_ite_correct
         rw [hbw, hvalz]
       · -- bits != 0
         have hdec : decide (bits ≠ 0) = true := by simp [hb0]
+        have hne := hne hb0
+        have hlenpos : 1 ≤ ws.length := by
+          cases ws with
+          | nil => exact absurd rfl hne
+          | cons w rest => simp
         have hneT : EvE Gen.prog ⟨lc, m, ro⟩
             (.bin .ne (some IntTy.i32) (.var 4) (.const (.int IntTy.i32 0)))
             (boolVal true) := by
@@ -2018,7 +2019,7 @@ theorem shl_prepare_v_correct
     (hidx4 : idxVar ≠ 4) (hv4 : vVar ≠ 4)
     (hmS : m bs = some blkS) (hfS : BnFields blkS os ws)
     (hbits : bits < 32) (hwords31 : words < 2147483648)
-    (hi31 : i < 2147483648) (hne : ws ≠ []) :
+    (hi31 : i < 2147483648) (hne : bits ≠ 0 → ws ≠ []) :
     ∃ lcA lcB lcC,
       ExS Gen.prog ⟨lc, m, ro⟩
         (.set idxVar (.bin .sub (some IntTy.i32) (.var iVar) (.var 3)))
@@ -2238,7 +2239,7 @@ theorem cshl_loop_correct
     obtain ⟨lcA, lcB, lcC, hsetIdx, hsetV, hcomp, hvalC, hotherC⟩ :=
       shl_prepare_v_correct lc m ro 6 7 8 bs os blkS ws words bits 0
         h1 h3 h4 h6 (by decide) (by decide) (by decide) (by decide) (by decide)
-        hmS hfS hbits hwords31 hi31 hne
+        hmS hfS hbits hwords31 hi31 (fun _ => hne)
     have h0C : lcC 0 = some (.ptr bd od) := by
       have h := hotherC 0 (by decide) (by decide)
       rw [h, h0]
@@ -2325,7 +2326,7 @@ theorem cshl_loop_correct
     obtain ⟨lcA, lcB, lcC, hsetIdx, hsetV, hcomp, hvalC, hotherC⟩ :=
       shl_prepare_v_correct lc m ro 6 7 8 bs os blkS ws words bits (k + 1)
         h1 h3 h4 h6 (by decide) (by decide) (by decide) (by decide) (by decide)
-        hmS hfS hbits hwords31 hi31 hne
+        hmS hfS hbits hwords31 hi31 (fun _ => hne)
     have h0C : lcC 0 = some (.ptr bd od) := by
       have h := hotherC 0 (by decide) (by decide)
       rw [h, h0]
@@ -3968,7 +3969,7 @@ theorem ssub_body_step_correct
     (hwordA : ∀ w ∈ wa, w < 4294967296)
     (hwordB : ∀ w ∈ wb, w < 4294967296)
     (hy : y = shiftLimbList wb (32 * words + bits))
-    (hwbne : wb ≠ [])
+    (hwbne : bits ≠ 0 → wb ≠ [])
     (hbits : bits < 32) (hwords31 : words < 2147483648)
     (h0 : lc 0 = some (.ptr ba oa))
     (h1 : lc 1 = some (.ptr bb ob))
@@ -4129,7 +4130,7 @@ theorem ssub_loop_correct
     (hwordA : ∀ w ∈ wa, w < 4294967296)
     (hwordB : ∀ w ∈ wb, w < 4294967296)
     (hy : y = shiftLimbList wb (32 * words + bits))
-    (hwbne : wb ≠ [])
+    (hwbne : bits ≠ 0 → wb ≠ [])
     (hbits : bits < 32) (hwords31 : words < 2147483648)
     (hwa31 : wa.length < 2147483648) :
     ∀ (fuel i : Nat) (lc : Locals) (m : Mem) (blkA : Block) (orig : Mem),
@@ -4260,14 +4261,14 @@ theorem tg3json__bn_cmp_shl_correct
   exact tg3json__bn_cmp_shl_correct_general lc m ro bn on bd od wsN wsD k
     h0 h1 h2 hN ⟨blkD, hmD, hfD, hcanonD⟩ hk31 hkfit
 
-theorem tg3json__bn_sub_shl_correct
+theorem tg3json__bn_sub_shl_general
     (lc : Locals) (m : Mem) (ro : Bool) (bn on bd od : Nat)
     (wsN wsD : List Nat) (k : Nat)
     (h0 : lc 0 = some (.ptr bn on))
     (h1 : lc 1 = some (.ptr bd od))
     (h2 : lc 2 = some (.int IntTy.i32 k))
     (hN : BnAt m bn on wsN) (hD : BnAt m bd od wsD)
-    (hDisj : BnDisj bn on bd od) (hDne : wsD ≠ []) (hk : k < 64)
+    (hDisj : BnDisj bn on bd od) (hDne : k % 32 ≠ 0 → wsD ≠ []) (hk : k < 64)
     (hge : bnVal wsD * 2 ^ k ≤ bnVal wsN) (hro : ro = false) :
     ∃ lc' m' wsN',
       ExS Gen.prog ⟨lc, m, ro⟩ Gen.tg3json__bn_sub_shl.body .normal
@@ -4432,5 +4433,23 @@ theorem tg3json__bn_sub_shl_correct
     hBfinal, hframeFinal⟩
   rw [ssub_body_eq]
   exact hBodyStmt
+
+theorem tg3json__bn_sub_shl_correct
+    (lc : Locals) (m : Mem) (ro : Bool) (bn on bd od : Nat)
+    (wsN wsD : List Nat) (k : Nat)
+    (h0 : lc 0 = some (.ptr bn on))
+    (h1 : lc 1 = some (.ptr bd od))
+    (h2 : lc 2 = some (.int IntTy.i32 k))
+    (hN : BnAt m bn on wsN) (hD : BnAt m bd od wsD)
+    (hDisj : BnDisj bn on bd od) (hDne : wsD ≠ []) (hk : k < 64)
+    (hge : bnVal wsD * 2 ^ k ≤ bnVal wsN) (hro : ro = false) :
+    ∃ lc' m' wsN',
+      ExS Gen.prog ⟨lc, m, ro⟩ Gen.tg3json__bn_sub_shl.body .normal
+        ⟨lc', m', ro⟩ ∧
+      BnAt m' bn on wsN' ∧
+      bnVal wsN' = bnVal wsN - bnVal wsD * 2 ^ k ∧
+      BnAt m' bd od wsD ∧ MemFrame m m' bn on :=
+  tg3json__bn_sub_shl_general lc m ro bn on bd od wsN wsD k h0 h1 h2 hN hD
+    hDisj (fun _ => hDne) hk hge hro
 
 end GlTF.C.Proofs

@@ -6,10 +6,10 @@
   holds the caller's error stack:
 
     tg3__error_push(es, ...)    runs `tg3__error_record`;
-    tg3__error_pushf(es, ...)   lets `vsnprintf` fill its 1024-byte buffer and
+    tg3__error_pushf(es, ...)   lets `tg3__format_error` fill its 1024-byte buffer and
                                 runs `tg3__error_record_text`.
 
-  `vsnprintf` is not modelled: the bytes it leaves and the number it returns
+  `tg3__format_error` is not modelled: the bytes it leaves and the number it returns
   come from an arbitrary `Fmt`, one per push. The proofs hold for all of them.
 
   The parser's memory and `h` are separate, each with its own allocator state.
@@ -18,7 +18,7 @@ import GlTF.C.Gen
 
 namespace GlTF.C
 
-/-- What one call of `vsnprintf(buf, 1024, ...)` did. -/
+/-- What one call of `tg3__format_error(buf, 1024, ...)` did. -/
 structure Fmt where
   buf : Block
   ret : Nat

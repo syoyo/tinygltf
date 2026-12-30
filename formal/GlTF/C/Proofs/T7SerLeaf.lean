@@ -747,6 +747,9 @@ theorem close_container_call {lc : Locals} {m m0 : Mem} {b nn ch ind count depth
     hf (by rfl) (by rfl) (by rfl) (by rfl) (by rfl) hs hch hcount hind hdepth hprod hn
   exact ⟨r, out, ExS.call_dst hargs hfid rfl hb, hp⟩
 
+-- Appending literals for later functions does not affect these offsets.
+private theorem literalRoom : 4096 ≤ Gen.literals.length := by decide
+
 theorem litAppend_leaf {lc : Locals} {m m0 : Mem} {b nn off n d : Nat} {S : Nat → Prop}
     {text xs : Block} (hf : SerFrame m0 b nn S)
     (h0 : lc 0 = some (.ptr b 0)) (hs : BufState m0 m b nn S text)
@@ -789,7 +792,7 @@ theorem write_lit_token_body {lc : Locals} {m m0 : Mem} {b nn ty bv : Nat}
       have hbE : EvE Gen.prog ⟨lc, m, false⟩ (.var 2) (.int IntTy.i32 0) := evVarAt h2
       have htF : truthy (.int IntTy.i32 0) = .ok false := by simp [truthy]
       obtain ⟨r, out, hcall, hp⟩ := litAppend_leaf (d := 3) (off := 3869) (n := 5)
-        hf h0 hs hlit hlitS (by decide) (by decide) (by rw [show Gen.literals.length = 7174 from rfl]; decide) rfl (by omega)
+        hf h0 hs hlit hlitS (by decide) (by decide) (Nat.le_trans (by decide) literalRoom) rfl (by omega)
       refine ⟨r, lc.upd 3 r, out, ExS.seq (exsIte_true hcT ?_) (serRetVar (by simp)), ?_⟩
       · exact ExS.ite (bc := false) hbE htF hcall
       · have heq : litTokenBytes 1 0 = ([102, 97, 108, 115, 101] : Block) := by decide
@@ -801,7 +804,7 @@ theorem write_lit_token_body {lc : Locals} {m m0 : Mem} {b nn ty bv : Nat}
         rw [show decide (bv ≠ 0) = true from decide_eq_true hbv] at h
         exact h
       obtain ⟨r, out, hcall, hp⟩ := litAppend_leaf (d := 3) (off := 3864) (n := 4)
-        hf h0 hs hlit hlitS (by decide) (by decide) (by rw [show Gen.literals.length = 7174 from rfl]; decide) rfl (by omega)
+        hf h0 hs hlit hlitS (by decide) (by decide) (Nat.le_trans (by decide) literalRoom) rfl (by omega)
       refine ⟨r, lc.upd 3 r, out, ExS.seq (exsIte_true hcT ?_) (serRetVar (by simp)), ?_⟩
       · exact ExS.ite (bc := true) hbE htT hcall
       · have heq : litTokenBytes 1 bv = ([116, 114, 117, 101] : Block) := by simp [litTokenBytes, hbv]
@@ -812,7 +815,7 @@ theorem write_lit_token_body {lc : Locals} {m m0 : Mem} {b nn ty bv : Nat}
       rw [show decide (ty = 1) = false from decide_eq_false hty1] at hcond
       exact hcond
     obtain ⟨r, out, hcall, hp⟩ := litAppend_leaf (d := 3) (off := 3859) (n := 4)
-      hf h0 hs hlit hlitS (by decide) (by decide) (by rw [show Gen.literals.length = 7174 from rfl]; decide) rfl (by omega)
+      hf h0 hs hlit hlitS (by decide) (by decide) (Nat.le_trans (by decide) literalRoom) rfl (by omega)
     refine ⟨r, lc.upd 3 r, out, ExS.seq (exsIte_false hcF hcall) (serRetVar (by simp)), ?_⟩
     have heq : litTokenBytes ty bv = ([110, 117, 108, 108] : Block) := by simp [litTokenBytes, hty1]
     rw [heq]
@@ -935,7 +938,7 @@ theorem write_real_token_body {lc : Locals} {m m0 : Mem} {b nn k : Nat}
     have hcondT : truthy (boolVal true) = .ok true := truthy_boolVal true
     obtain ⟨rA, outA, hAppN, hpA⟩ := litAppend_leaf (d := 3) (off := 3859) (n := 4)
       hf hk0 hs hlit hlitS (by decide) (by decide)
-      (by rw [show Gen.literals.length = 7174 from rfl]; decide) rfl (by omega)
+      (Nat.le_trans (by decide) literalRoom) rfl (by omega)
     have hThen : ExS Gen.prog ⟨lc2, m, false⟩
         (.seq (.call (some 3) 256 [(.var 0), (.const (.ptr 4096 3859)),
           (.cast IntTy.u64 (.const (.int IntTy.i32 4)))]) (.ret (some (.var 3))))
@@ -1066,7 +1069,8 @@ theorem write_real_token_at_body {lc : Locals} {m m0 : Mem} {b nn n : Nat}
     rw [← heq] at hnb
     have hbl : nblk = Gen.literals := Option.some.inj (hnb.symm.trans hlit)
     have hlen := congrArg List.length hbl
-    rw [hn64, show Gen.literals.length = 7174 from rfl] at hlen
+    rw [hn64] at hlen
+    have := literalRoom
     omega
   have hlit1 : (m.upd nn src') 4096 = some Gen.literals := by
     rw [Mem.upd_ne _ _ h4ne]

@@ -52,7 +52,7 @@ def DocPost (m m' : Mem) (pb ob oo : Nat) (ev : Val) (src : Bytes) (f32 : Bool) 
     (`reqMax N = 48 N + 192`) of `memory_budget`. -/
 def DocLow (m m' : Mem) (bud maxs maxstr N : Nat) : Prop :=
   ∃ n0 rm0 nx rm, readAllocMeta m = some (n0, rm0) ∧ readAllocMeta m' = some (nx, rm) ∧
-    (rm < reqMax N + 3168 ∨ 4294967295 ≤ nx ∨ (maxs ≠ 0 ∧ maxs < reqMax N) ∨
+    (rm < reqMax N + 3168 ∨ stackBlockBase ≤ nx ∨ (maxs ≠ 0 ∧ maxs < reqMax N) ∨
      (bud ≠ 0 ∧ bud + rm + 3168 < rm0 + reqMax N) ∨ (maxstr ≠ 0 ∧ maxstr < N))
 
 /-- Why a document parse may return 0: `src` is not a valid document, a
@@ -454,7 +454,7 @@ theorem parse_impl_body {d len dl bud maxs maxstr : Nat} {ev : Val} {oblk : Bloc
     rintro mx m' ⟨nx, rm, h1, h2⟩ h3
     refine ⟨n0, rm0, nx, rm, hal0, h3.trans h1, ?_⟩
     subst hV0
-    change rm < reqMax inp.length ∨ 4294967295 ≤ nx ∨ (maxs ≠ 0 ∧ maxs < reqMax inp.length) ∨
+    change rm < reqMax inp.length ∨ stackBlockBase ≤ nx ∨ (maxs ≠ 0 ∧ maxs < reqMax inp.length) ∨
       (bud ≠ 0 ∧ bud + rm < rm0 - 3168 + reqMax inp.length) ∨ (maxstr ≠ 0 ∧ maxstr < inp.length) at h2
     omega
   have T5 : TreeCtx m5 pp pb sp ob inp V0 d (d + len) oo f32 := by

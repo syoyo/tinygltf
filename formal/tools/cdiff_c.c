@@ -78,7 +78,7 @@ static void cd_sys_free(void *p) {
 
 /* errs ALLOCBUDGET op ...: operations on one error stack, its contents, then
  * tg3_error_stack_free. r<sev>,<code> = tg3__error_record;
- * t<sev>,<code>,<n>,<hex> = tg3__error_record_text with a vsnprintf result n. */
+ * t<sev>,<code>,<n>,<hex> = tg3__error_record_text with a formatted message of length n. */
 static void run_errs(const char *q) {
     struct { uint64_t a; tg3_error_stack es; uint64_t b; } w;
     static char hx[8192], text[4096];
@@ -601,6 +601,208 @@ static void run_writer(unsigned flags, const char *hex) {
     free(d);
 }
 
+/* An extras tree with duplicate keys, every union tag, and null string
+ * pointers. Mode 0 exercises omission, 1 defaults, 2 explicit defaults,
+ * 3 a non-default texture factor, 4 an absent key pointer, and 5 an
+ * unsupported tag. */
+static void cd_members(unsigned id, unsigned mode, unsigned budget) {
+    tg3_value vals[8] = {0}, root = {0};
+    tg3_kv_pair kv[3] = {0};
+    tg3_extension ex[2] = {0};
+    tg3_extras_ext ee = {0};
+    tg3json_value out;
+    int32_t numbers[] = {4, -7};
+    int32_t idx = mode ? 3 : -1;
+    int wd = mode == 2, ok;
+    double factor = mode == 3 ? 0.5 : 1.0;
+    unsigned i;
+    for (i = 0; i < 8; ++i) vals[i].type = (tg3_value_type)i;
+    vals[1].bool_val = -2;
+    vals[2].int_val = -9;
+    vals[3].real_val = 0.5;
+    vals[4].string_val = (tg3_str){"k", 1};
+    kv[0].key = kv[1].key = (tg3_str){"k", 1};
+    kv[0].value = vals[1];
+    kv[1].value.type = TG3_VALUE_ARRAY;
+    kv[1].value.array_data = vals;
+    kv[1].value.array_count = 8;
+    if (mode != 4) kv[2].key = (tg3_str){"X", 1};
+    kv[2].value.type = TG3_VALUE_STRING;
+    root.type = mode == 5 ? (tg3_value_type)8 : TG3_VALUE_OBJECT;
+    root.object_data = kv;
+    root.object_count = 3;
+    ex[0].name = ex[1].name = (tg3_str){"X", 1};
+    ex[0].value = vals[4];
+    ex[1].value = vals[2];
+    if (id >= 326) root = vals[2];
+    ee.extras = &root;
+    ee.extensions = ex;
+    ee.extensions_count = 2;
+    ee.id = (tg3_str){"k", 1};
+    cd_n = cd_bad = cd_frees = 0;
+    cd_rem = budget;
+    cd_hook = 1;
+    tg3json_value_init_object(&out);
+    switch (id) {
+    case 315: ok = tg3__serialize_ext_int(&out, "X", "k", idx); break;
+    case 322: ok = tg3__serialize_ext_int_array(&out, "X", "k",
+                    mode ? numbers : NULL, mode == 2 ? 0 : 2); break;
+    case 324: ok = tg3__value_to_json(mode ? &root : NULL, &out); break;
+    case 325: ok = tg3__serialize_extras_ext(&out, mode ? &ee : NULL); break;
+    case 326: {
+        tg3_texture_info ti = {idx, 0, ee};
+        ok = tg3__serialize_texture_info(&out, "k", &ti, wd);
+        break;
+    }
+    case 327: {
+        tg3_normal_texture_info ti = {idx, 0, factor, ee};
+        ok = tg3__serialize_normal_texture_info(&out, "k", &ti, wd);
+        break;
+    }
+    case 328: {
+        tg3_occlusion_texture_info ti = {idx, 0, factor, ee};
+        ok = tg3__serialize_occlusion_texture_info(&out, "k", &ti, wd);
+        break;
+    }
+    case 330: {
+        tg3_asset asset = {0};
+        if (mode == 1 || mode == 2) {
+            asset.version = (tg3_str){"k", 1};
+            asset.generator = mode == 1 ? (tg3_str){"A\0B", 3} : (tg3_str){NULL, 3};
+            asset.min_version = (tg3_str){"X", mode == 1 ? 1 : 0};
+            asset.copyright = (tg3_str){"k", 1};
+        }
+        if (mode == 1 || mode == 3) asset.ext = ee;
+        tg3json_value_init_null(&out);
+        ok = tg3__serialize_asset(&asset, wd, &out);
+        if (!ok && out.type != TG3JSON_NULL) cd_bad = 1;
+        break;
+    }
+    case 331: {
+        uint8_t data[] = {0, 255, 1, 2};
+        tg3_buffer buf = {0};
+        if (mode == 1) buf.name = (tg3_str){"k", 1};
+        if (mode == 2) buf.uri = (tg3_str){"X", 1};
+        if (mode == 2 || mode == 3) buf.byte_length = 17;
+        if (mode != 0) {
+            buf.data.data = data;
+            buf.data.count = mode >= 4 ? mode - 4 : 4;
+        }
+        ok = tg3__serialize_buffer(&buf, wd, mode != 3, &out);
+        break;
+    }
+    case 332: {
+        tg3_buffer_view bv = {0};
+        bv.buffer = 2;
+        bv.byte_length = mode == 3 ? UINT64_MAX : 12;
+        if (mode == 1) {
+            bv.name = (tg3_str){"k", 1};
+            bv.byte_offset = 8;
+            bv.byte_stride = 4;
+            bv.target = 34962;
+            bv.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_buffer_view(&bv, wd, &out);
+        break;
+    }
+    case 333: {
+        static const int types[] = {65, 3, 2, 4, -1, 34, 35, 36};
+        double limits[] = {0.5, 1.0};
+        tg3_accessor acc = {0};
+        acc.buffer_view = mode == 3 ? 4 : -1;
+        acc.component_type = 5126;
+        acc.count = 3;
+        acc.type = types[mode % 8];
+        if (mode == 3) {
+            acc.name = (tg3_str){"k", 1};
+            acc.byte_offset = 8;
+            acc.normalized = 1;
+            acc.min_values = acc.max_values = limits;
+            acc.min_values_count = 1;
+            acc.max_values_count = 2;
+        }
+        if (mode == 1 || mode == 2) {
+            acc.sparse.is_sparse = 1;
+            acc.sparse.count = 1;
+            acc.sparse.indices.buffer_view = 2;
+            acc.sparse.indices.component_type = 5123;
+            acc.sparse.values.buffer_view = 3;
+            if (mode == 2) acc.sparse.indices.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_accessor(&acc, wd, &out);
+        break;
+    }
+    case 340: {
+        tg3_image img = {0};
+        img.buffer_view = mode == 1 ? 3 : -1;
+        if (mode) img.uri = (tg3_str){"X", 1};
+        if (mode == 1) {
+            img.name = img.mime_type = (tg3_str){"k", 1};
+            img.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_image(&img, wd, mode == 2, &out);
+        break;
+    }
+    case 341: {
+        tg3_sampler s = {0};
+        s.min_filter = mode == 1 ? 9729 : -1;
+        s.mag_filter = mode == 1 ? 9728 : -1;
+        s.wrap_s = mode == 1 ? 33071 : 10497;
+        s.wrap_t = mode == 1 ? 33648 : 10497;
+        if (mode == 1) {
+            s.name = (tg3_str){"k", 1};
+            s.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_sampler(&s, wd, &out);
+        break;
+    }
+    case 342: {
+        tg3_texture t = {0};
+        t.sampler = mode == 1 ? 0 : -1;
+        t.source = mode ? 2 : -1;
+        if (mode == 1) {
+            t.name = (tg3_str){"k", 1};
+            t.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_texture(&t, wd, &out);
+        break;
+    }
+    case 343: {
+        tg3_audio_source a = {0};
+        a.buffer_view = mode == 1 ? 0 : -1;
+        if (mode) a.uri = (tg3_str){"X", 1};
+        if (mode == 1) {
+            a.name = a.mime_type = (tg3_str){"k", 1};
+            a.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_audio_source(&a, wd, &out);
+        break;
+    }
+    case 344: {
+        tg3_file f = {0};
+        if (mode) f.uri = (tg3_str){"X", 1};
+        if (mode == 1) {
+            f.mime_type = (tg3_str){"k", 1};
+            f.ext.id = (tg3_str){"X", 1};
+        }
+        ok = tg3__serialize_file(&f, wd, &out);
+        break;
+    }
+    default: ok = 0; cd_bad = 1;
+    }
+    if (id >= 331 && !ok && out.type != TG3JSON_NULL) cd_bad = 1;
+    if (ok) {
+        printf("1 ");
+        cd_doc_value(&out);
+    } else {
+        printf("0");
+    }
+    tg3json_value_free(&out);
+    if (cd_bad || cd_frees != cd_n) printf(" LEAK");
+    cd_hook = 0;
+    puts("");
+}
+
 int main(void) {
     static char line[1 << 20];
     while (fgets(line, sizeof(line), stdin)) {
@@ -736,6 +938,8 @@ int main(void) {
             r = tg3json__parse_int64_span(d, d + len, &v);
             if (r) printf("1 %lld\n", (long long)v);
             else printf(v == 0 ? "0\n" : "0 WROTE\n");
+        } else if (strncmp(line, "wrspec ", 7) == 0) {
+            run_writer((unsigned)strtoul(line + 7, NULL, 10), strchr(line + 7, ' ') + 1);
         } else if (strncmp(line, "wr ", 3) == 0) {
             run_writer((unsigned)strtoul(line + 3, NULL, 10), strchr(line + 3, ' ') + 1);
         } else if (strncmp(line, "doc ", 4) == 0) {
@@ -795,6 +999,47 @@ int main(void) {
                 cd_sys_free(buf.data);
             } else if (buf.len || buf.cap) return 2;
             else printf("-");
+            if (cd_bad || cd_frees != cd_n) printf(" LEAK");
+            cd_hook = 0;
+            puts("");
+        } else if (strncmp(line, "wopts ", 6) == 0) {
+            struct {
+                uint64_t before;
+                tg3_write_options options;
+                uint64_t after;
+            } guarded;
+            unsigned present, fill;
+            size_t i;
+            if (sscanf(line + 6, "%u %u", &present, &fill) != 2) return 1;
+            memset(&guarded, (int)fill, sizeof guarded);
+            tg3_write_options_init(present ? &guarded.options : NULL);
+            for (i = 0; i < sizeof guarded; ++i)
+                printf("%02x", (unsigned)((unsigned char *)&guarded)[i]);
+            puts("");
+        } else if (strncmp(line, "member ", 7) == 0) {
+            unsigned id, mode, budget;
+            if (sscanf(line + 7, "%u %u %u", &id, &mode, &budget) == 3)
+                cd_members(id, mode, budget);
+            else puts("BADLINE");
+        } else if (strncmp(line, "stackarr ", 9) == 0) {
+            unsigned budget, count, i;
+            int32_t values[32];
+            tg3json_value out;
+            if (sscanf(line + 9, "%u %u", &budget, &count) != 2 || count > 32) {
+                puts("BADLINE");
+                continue;
+            }
+            for (i = 0; i < count; ++i) values[i] = (int32_t)i - 7;
+            cd_n = cd_bad = cd_frees = 0;
+            cd_rem = budget;
+            cd_hook = 1;
+            if (tg3__json_from_int_array(values, count, &out)) {
+                printf("1 ");
+                cd_doc_value(&out);
+                tg3json_value_free(&out);
+            } else {
+                printf("0");
+            }
             if (cd_bad || cd_frees != cd_n) printf(" LEAK");
             cd_hook = 0;
             puts("");
@@ -1040,6 +1285,14 @@ int main(void) {
             if (full ? sscanf(line, "mdl %23s %u %llu %n", bin, &req, &bud, &off) != 3
                      : sscanf(line, "mdlspec %23s %u %n", bin, &req, &off) != 2) { puts("BADLINE"); continue; }
             run_model(bin, req, bud, line + off, full);
+        } else if (strncmp(line, "dtoa ", 5) == 0) {
+            uint64_t bits = strtoull(line + 5, NULL, 16);
+            double value;
+            char token[64], *end;
+            memcpy(&value, &bits, sizeof(value));
+            end = tg3json__dtoa_c(value, token);
+            fwrite(token, 1, (size_t)(end - token), stdout);
+            putchar('\n');
         } else if (strncmp(line, "unit ", 5) == 0) {
             unsigned long long bits = strtoull(line + 5, NULL, 16);
             double v;

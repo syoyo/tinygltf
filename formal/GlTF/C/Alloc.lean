@@ -87,7 +87,7 @@ theorem allocValid_fail_self (m : Mem) (size : Nat) :
 
 theorem allocStep_success {m m' : Mem} {size id : Nat}
     (h : allocStep m size = .ok (some id, m')) :
-    m id = none ∧ id < 4294967296 ∧
+    m id = none ∧ id < stackBlockBase ∧
       ∃ blk, m' id = some blk ∧ blk.length = size := by
   unfold allocStep at h
   cases hm : readAllocMeta m with
@@ -96,14 +96,14 @@ theorem allocStep_success {m m' : Mem} {size id : Nat}
     obtain ⟨next, rem⟩ := p
     simp only [hm] at h
     by_cases cond : size > rem ∨ 4294967296 ≤ next ∨
-        next = allocMetaBlockId ∨ (m next).isSome
+        next = allocMetaBlockId ∨ stackBlockBase ≤ next ∨ (m next).isSome
     · simp [cond] at h
     · simp only [cond, if_false] at h
       simp only [Res.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨hid, hm'⟩ := h
       have hnext : next = id := Option.some.inj hid
       subst id
-      have hlt : next < 4294967296 := by omega
+      have hlt : next < stackBlockBase := by omega
       have hneMeta : next ≠ allocMetaBlockId := by
         intro he; exact cond (by simp [he])
       have hfresh : m next = none := by
@@ -111,7 +111,7 @@ theorem allocStep_success {m m' : Mem} {size id : Nat}
         | none => rfl
         | some blk =>
             have hsome : (m next).isSome = true := by simp [hb]
-            exact absurd (Or.inr (Or.inr (Or.inr hsome))) cond
+            exact absurd (Or.inr (Or.inr (Or.inr (Or.inr hsome)))) cond
       refine ⟨hfresh, hlt, ?_⟩
       refine ⟨List.replicate size 0, ?_, by simp⟩
       rw [← hm']
@@ -127,7 +127,7 @@ theorem allocStep_success_other {m m' : Mem} {size id b : Nat}
     obtain ⟨next, rem⟩ := p
     simp only [hm] at h
     by_cases cond : size > rem ∨ 4294967296 ≤ next ∨
-        next = allocMetaBlockId ∨ (m next).isSome
+        next = allocMetaBlockId ∨ stackBlockBase ≤ next ∨ (m next).isSome
     · simp [cond] at h
     · simp only [cond, if_false] at h
       simp only [Res.ok.injEq, Prod.mk.injEq] at h
@@ -146,7 +146,7 @@ theorem allocStep_failure {m m' : Mem} {size : Nat}
     obtain ⟨next, rem⟩ := p
     simp only [hm] at h
     by_cases cond : size > rem ∨ 4294967296 ≤ next ∨
-        next = allocMetaBlockId ∨ (m next).isSome
+        next = allocMetaBlockId ∨ stackBlockBase ≤ next ∨ (m next).isSome
     · simp [cond] at h; exact h.symm
     · simp [cond] at h
 

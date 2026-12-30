@@ -96,7 +96,7 @@ private theorem buffer_tail
     | some q =>
       simp only
       by_cases hcond : es * nc > q.2 ∨ 4294967296 ≤ q.1 ∨
-          q.1 = allocMetaBlockId ∨ (m q.1).isSome = true
+          q.1 = allocMetaBlockId ∨ stackBlockBase ≤ q.1 ∨ (m q.1).isSome = true
       · exact ⟨(none, m), by rw [ite_eq_left hcond]⟩
       · exact ⟨_, by rw [ite_eq_right hcond]⟩
   obtain ⟨oid, m1⟩ := p
@@ -192,7 +192,7 @@ private theorem buffer_tail
           simp [l5, l7, l6, l4, Locals.upd, h8]
         refine ⟨l5, .int IntTy.i32 1, (m1.upd pp b).upd pp (splice b co (encodeLE 8 nc)),
           ?_, hlc8, Or.inr ⟨m1.upd pp b, b, rfl, by simp [Mem.upd], rfl, Or.inr ⟨nb,
-          List.replicate (es * nc) 0, rfl, hfresh, hnb_lt,
+          List.replicate (es * nc) 0, rfl, hfresh, (GlTF.C.Alloc.allocStep_success hal).2.1,
           by simp [allocMetaBlockId]; omega,
           by simp [Mem.upd, hnb_ne_pp, hm1_nb],
           by simp,
@@ -319,7 +319,7 @@ private theorem buffer_tail
               (encodeLE 8 (ptrPack (.ptr nb 0))))) pp po (.ptr ob 0) (es * cap)
             (es * nc) (.int IntTy.i32 1) := by
           refine Or.inr ⟨nb, oblk.take (es * cap) ++ List.replicate (es * nc - es * cap) 0,
-            rfl, hfresh, hnb_lt, ?_, ?_, ?_, ?_, ?_, ⟨pblk, hm, hpo, ?_⟩, ?_⟩
+            rfl, hfresh, (GlTF.C.Alloc.allocStep_success hal).2.1, ?_, ?_, ?_, ?_, ?_, ⟨pblk, hm, hpo, ?_⟩, ?_⟩
           · simp [allocMetaBlockId]; omega
           · simp [Mem.upd, hnb_ne_pp, m3, Mem.erase, Ne.symm hob_ne_nb, m2]
           · rw [List.length_append, hbytes_len, List.length_replicate]
@@ -448,7 +448,7 @@ structure WriterBuffer (m : Mem) (b o : Nat) (blk : Block) (ptr : Val)
   capacity : Fld blk (o + 24) cap
   bound : cap < 18446744073709551616
   fits : len ≤ cap
-  storage : (ptr = .null ∧ cap = 0) ∨ ∃ db bytes, ptr = .ptr db 0 ∧ db < 4294967295 ∧
+  storage : (ptr = .null ∧ cap = 0) ∨ ∃ db bytes, ptr = .ptr db 0 ∧ db < stackBlockBase ∧
     m db = some bytes ∧ cap = bytes.length ∧ b ≠ db ∧ db ≠ allocMetaBlockId
 
 /-- Grow success preserves the other fields and the payload prefix. -/
@@ -464,9 +464,10 @@ theorem WriterBuffer.grown {m out : Mem} {b o len cap nc : Nat} {blk : Block} {p
         out x = m x) := by
   rcases post with ⟨he,_⟩ | ⟨mid,tmp,_,ht,rfl,hpost⟩
   · contradiction
-  rcases hpost with ⟨he,_⟩ | ⟨nb,bytes,_,hfresh,hnb,hmeta,hbytes,hlen,_,hcopy,
+  rcases hpost with ⟨he,_⟩ | ⟨nb,bytes,_,hfresh,low,hmeta,hbytes,hlen,_,hcopy,
     ⟨src,hs,_,hs'⟩,hframe⟩
   · contradiction
+  have hnb : nb < 4294967295 := Nat.lt_trans low (by decide)
   have hb := h.live
   rw [hb] at hs
   cases hs
@@ -496,7 +497,7 @@ theorem WriterBuffer.grown {m out : Mem} {b o len cap nc : Nat} {blk : Block} {p
   refine ⟨nb,u,bytes,⟨by simp [Mem.upd,u,t],h.nonmeta,by omega,
     keep _ _ (.inl rfl) h.parser,hd,keep _ _ (.inr rfl) h.length,hc,hn,
     Nat.le_trans h.fits (Nat.le_of_lt hlt),
-    Or.inr ⟨nb,bytes,rfl,hnb,by simp [Mem.upd,hne,hbytes],hlen.symm,Ne.symm hne,hmeta⟩⟩,
+    Or.inr ⟨nb,bytes,rfl,low,by simp [Mem.upd,hne,hbytes],hlen.symm,Ne.symm hne,hmeta⟩⟩,
     hfresh,by simp [Mem.upd,hne,hbytes],?_,?_⟩
   · intro db old he hm
     rcases h.storage with ⟨hp,_⟩ | ⟨d,data,hp,_,hd',hl,hbd,_⟩
@@ -564,7 +565,7 @@ theorem WriterBuffer.reserve {m : Mem} {b o len cap : Nat} {blk : Block} {ptr : 
     (by
       rcases h.storage with ⟨hp,_⟩ | ⟨d,bytes,hp,hd,hm,hl,hn',hm'⟩
       · exact Or.inl hp
-      · exact Or.inr ⟨d,bytes,hp,hd,hm,Nat.le_of_eq hl,hn',hm'⟩) h.nonmeta hlt
+      · exact Or.inr ⟨d,bytes,hp,Nat.lt_trans hd (by decide),hm,Nat.le_of_eq hl,hn',hm'⟩) h.nonmeta hlt
   refine ⟨_,_,call hx,?_⟩
   rcases hpost with hf | hg
   · exact Or.inl ⟨hf.1,hf.2,hlt⟩

@@ -295,14 +295,14 @@ theorem sbA_tail (lc : Locals) (m : Mem) (pp pb : Nat) (inp : Bytes) (V : PV) (a
   obtain ⟨hpp, hW, hpbm, hppb, hppM, hpbM, hpbl, hinl, ⟨nx, rm, hal, hnxle, hfr⟩, hAc⟩ := hC'
   obtain ⟨hAc1, hAc2⟩ := hAc nx rm hal
   have hstep := allocStep_meta (size := nc) hal hfr
-  by_cases hf : nc > rm ∨ 4294967295 ≤ nx
+  by_cases hf : nc > rm ∨ stackBlockBase ≤ nx
   · rw [if_pos hf] at hstep
     have ha := exs_alloc_dst (d := 2) (EvE.var (s := ⟨lc, m, false⟩) (i := 3) h3) hstep
     refine ⟨0, lc.upd 2 .null, m, V, ?_, sbA_RPost_refl hC hB (Or.inl ⟨rfl, Low.of_alloc hal hrq hf⟩)⟩
     unfold sbA_rtail
     exact ExS.seq ha (sbA_gret (evLnotNull (EvE.var (by simp [Locals.upd]))))
   · rw [if_neg hf] at hstep
-    have hnx : nx < 4294967295 := by omega
+    have hnx : nx < 4294967295 := by unfold stackBlockBase at hf; omega
     have hnxM : nx ≠ allocMetaBlockId := by simp [allocMetaBlockId]; omega
     have hmnx : m nx = none := hfr nx (Nat.le_refl _) hnxM
     have hppnx : pp ≠ nx := by intro e; rw [e, hmnx] at hpp; cases hpp

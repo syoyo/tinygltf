@@ -438,6 +438,42 @@ theorem ExS.call_dst {d f args vs fn v s'} (hargs : EvArgs p s args vs) (hf : p 
       h2 n (by omega)]
     rfl⟩
 
+/-- Statement call with stack cleanup: newly allocated callee stack blocks are
+    removed, caller-owned stack blocks keep changes, heap effects are kept. -/
+theorem ExS.callS {f args vs fn o s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
+    (hlen : fn.params.length = vs.length)
+    (hbody : ExS p ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body o s')
+    (ho : o = .normal ∨ o = .ret none) :
+    ExS p s (.callS none f args) .normal { s with mem := restoreStack s.mem s'.mem } := by
+  obtain ⟨K1, h1⟩ := hargs
+  obtain ⟨K2, h2⟩ := hbody
+  exact ⟨max K1 K2 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hf, hlen, ite_true]
+    rcases ho with rfl | rfl <;> simp only [h2 n (by omega), Res.bind_ok] <;> rfl⟩
+
+theorem ExS.callS_any {f args vs fn o s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
+    (hlen : fn.params.length = vs.length)
+    (hbody : ExS p ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body o s')
+    (ho : o = .normal ∨ ∃ v, o = .ret v) :
+    ExS p s (.callS none f args) .normal { s with mem := restoreStack s.mem s'.mem } := by
+  obtain ⟨K1, h1⟩ := hargs
+  obtain ⟨K2, h2⟩ := hbody
+  exact ⟨max K1 K2 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hf, hlen, ite_true]
+    rcases ho with rfl | ⟨v, rfl⟩ <;> simp only [h2 n (by omega), Res.bind_ok] <;> rfl⟩
+
+theorem ExS.callS_dst {d f args vs fn v s'} (hargs : EvArgs p s args vs) (hf : p f = some fn)
+    (hlen : fn.params.length = vs.length)
+    (hbody : ExS p ⟨frameLocals fn.params vs, s.mem, s.ro⟩ fn.body (.ret (some v)) s') :
+    ExS p s (.callS (some d) f args) .normal
+      { s with mem := restoreStack s.mem s'.mem, locals := s.locals.upd d v } := by
+  obtain ⟨K1, h1⟩ := hargs
+  obtain ⟨K2, h2⟩ := hbody
+  exact ⟨max K1 K2 + 1, shift fun n hn => by
+    simp only [execStmt, h1 n (by omega), Res.bind_eq, Res.bind_ok, hf, hlen, ite_true,
+      h2 n (by omega)]
+    rfl⟩
+
 theorem ExS.seq_ex {a b s1 r} {P : State → Prop} (ha : ExS p s a .normal s1)
     (hb : ∃ s2, ExS p s1 b r s2 ∧ P s2) : ∃ s2, ExS p s (.seq a b) r s2 ∧ P s2 := by
   obtain ⟨s2, h, hp⟩ := hb

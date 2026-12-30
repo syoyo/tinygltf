@@ -10,7 +10,6 @@
  */
 
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -168,7 +167,21 @@ TG3W_EXPORT int tg3w_parse(const uint8_t *data, uint32_t size) {
     tg3_error_code err = tg3_parse_auto(&g_model, &g_errors, data, size,
                                         NULL, 0, &g_opts_);
     if (err != TG3_OK) {
-        snprintf(g_last_error, sizeof(g_last_error), "parse failed: %d", (int)err);
+        static const char label[] = "parse failed: ";
+        char digits[10];
+        uint32_t code = (uint32_t)err;
+        size_t n = 0, pos = sizeof(label) - 1;
+        memcpy(g_last_error, label, pos);
+        if ((int)err < 0) {
+            g_last_error[pos++] = '-';
+            code = 0u - code;
+        }
+        do {
+            digits[n++] = (char)('0' + code % 10);
+            code /= 10;
+        } while (code);
+        while (n) g_last_error[pos++] = digits[--n];
+        g_last_error[pos] = '\0';
         return (int)err;
     }
 
@@ -228,8 +241,7 @@ TG3W_EXPORT int tg3w_parse(const uint8_t *data, uint32_t size) {
     }
 
     if (prims == 0) {
-        snprintf(g_last_error, sizeof(g_last_error),
-                 "no renderable primitives (float VEC3 POSITION required)");
+        strcpy(g_last_error, "no renderable primitives (float VEC3 POSITION required)");
         return -1;
     }
 
@@ -248,7 +260,7 @@ TG3W_EXPORT int tg3w_parse(const uint8_t *data, uint32_t size) {
     if (!g_prims || (total_pos && !g_positions) || (total_nrm && !g_normals) ||
         (total_uv && !g_uvs) || (total_idx && !g_indices) ||
         !g_mesh_prim_start || !g_mesh_prim_count) {
-        snprintf(g_last_error, sizeof(g_last_error), "out of memory");
+        strcpy(g_last_error, "out of memory");
         tg3w_clear();
         return -1;
     }
