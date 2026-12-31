@@ -32,7 +32,8 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
   `Dtoa.canonicalFmt_ok`. `CDiff` no longer injects a token table into
   serializer memory. Build and axiom audit passed (23,292 theorems across
   298 modules); translator check, all four C testers, focused differential
-  suites and crafted direct-DTOA writer comparisons passed.
+  suites, crafted direct-DTOA writer comparisons, and 713 short generated
+  writer cases passed.
 
 - **2026-12-31** — Restored the public writer assembly. `T7WriteRefines`
   now defines `Matches` (invalid 80/none, failure 50/81, success 0 with the
