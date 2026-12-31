@@ -34,7 +34,9 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
   298 modules); translator check, all four C testers, focused differential
   suites, crafted direct-DTOA writer comparisons, and 717 generated writer cases, 260 direct serializer cases, and 36,260
   non-writer differential cases passed; the 5 largest generated writer
-  models exceed the 120 s MiniC interpreter budget.
+  models were checked C/spec directly and their exact real-value lists were
+  checked C/MiniC/spec in reduced documents; the full-document MiniC runs
+  remain interpreter-time limited.
 
 - **2026-12-31** — Restored the public writer assembly. `T7WriteRefines`
   now defines `Matches` (invalid 80/none, failure 50/81, success 0 with the
