@@ -19,6 +19,15 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
 
 ## Update log
 
+- **2026-12-31** — Removed the obsolete checked-table compatibility module
+  `T7DtoaTable` and the unused `RealOracle` / `RealOracleCovered` /
+  `realCovered` definitions from `T7SerValue`. The serializer uses only the
+  direct 372 formatter and `Dtoa.canonicalFmt`. The 5 giant generated writer
+  documents passed direct C/spec comparison and their exact real-value lists
+  passed reduced C/MiniC/spec comparisons; full-document MiniC runs remain
+  interpreter-time limited as documented. Build and audit passed at 23,275
+  theorems across 297 modules.
+
 - **2026-12-31** — Direct DTOA integration completed. The translator now
   emits a stack-cleaning `.callS ... 372` for `tg3json__dtoa_c`, so the
   serializer invokes the verified total formatter instead of the external
@@ -45,7 +54,7 @@ depends only on Lean's three standard axioms (`propext`, `Classical.choice`,
   `write_json` and `write_glb`. `T7SerResult` and `T7SerTop` were brought
   in line with the 4,000,000,000 heap/stack guard and now publish the
   output block's stack bound and freshness. (Superseded by the direct-DTOA checkpoint above.) `T7RoundTrip` imports
-  `T7DtoaTable` for the checked formatter, and `GlTF.lean` imports
+  `(Historical; T7DtoaTable was later removed.) `T7DtoaTable` for the checked formatter, and `GlTF.lean` imports
   `T7DtoaTotal` so `check_axioms` covers all 298 modules. Build and axiom
   audit passed (23,211 theorems across 298 modules); all four C testers,
   translator check, `--members-only` (806 cases), `--stack-only` (194),
@@ -2142,11 +2151,11 @@ requires room for the digits plus 32 bytes, which fits the writer's
 
 `T7DtoaRun` runs the translated C function 372 with a 64-byte buffer.
 `T7DtoaToken` proves that checking the entire token once suffices for
-all JSON delimiters used by the writer. `T7DtoaTable` remains as the
-compatibility layer for the old checked-table oracle (`tableOK`,
-`checkedFormat`, `Dtoa.ext_matches`), but the serializer proof now uses
-the direct 372 call and `Dtoa.canonicalFmt`; `Matches.readCanonical` /
-`Matches.parsedCanonical` in `T7RoundTrip` need no table hypothesis.
+all JSON delimiters used by the writer. The old checked-table oracle
+module (`T7DtoaTable`, `RealOracle`/`RealOracleCovered`) was removed;
+the serializer proof uses the direct 372 call and `Dtoa.canonicalFmt`,
+and `Matches.readCanonical` / `Matches.parsedCanonical` in `T7RoundTrip`
+need no table hypothesis.
 
 `DtoaDigits.core_exec` in `T7DtoaCore` proves the translated suffix of
 372 starting with normalized scratch blocks. For every finite nonzero

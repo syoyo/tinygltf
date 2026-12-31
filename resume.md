@@ -19,10 +19,13 @@ C testers passed; `cdiff.py --members-only` (806 cases), `--stack-only`
 (194 cases), crafted direct-DTOA `wr` comparisons (compact, pretty,
 pretty+defaults, GLB flags), and 717 generated writer cases, 260 direct
 serializer cases, and 36,260 non-writer differential cases passed with 0
-mismatches. The 5 largest generated writer models exceed the MiniC interpreter budget
+mismatches. Removed the obsolete `T7DtoaTable`/`RealOracle` compatibility layer from the
+proof imports. The 5 largest generated writer models exceed the MiniC interpreter budget
 when run in full; all 5 were compared C/spec directly with 0 mismatches, and
 reduced documents containing each model's exact real-value lists passed the
-C/MiniC/spec comparison for compact and pretty flags. A full
+C/MiniC/spec comparison for compact and pretty flags. Removing the obsolete
+checked-table compatibility layer leaves 23,275 theorems across 297 modules
+in the axiom audit. A full
 `cdiff.py --n 1 --writer-minic-all` run timed out at 900 s because large
 generated writer documents are slow under the MiniC interpreter; the
 crafted direct writer cases exercise the same real-token path.

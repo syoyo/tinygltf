@@ -194,25 +194,6 @@ theorem realOut_of_splice (nblk t : Block) (hpos : 0 < t.length)
     exact splice_prefix_bytes nblk t j hroom hj
   · simp [hj, List.getElem?_eq_none (by omega : t.length ≤ j)]
 
-def realCovered (table : Block) (x : Binary64) : Bool :=
-  decide (x.exp < 2048 ∧ x.mant < 2^52) && (dtoaFind table (b64Bits x)).isSome
-
-def RealOracle (oblk : Block) (fmt : Binary64 → Block) : Prop :=
-  ∀ x : Binary64, ∃ t : Block,
-    dtoaFind oblk (b64Bits x) = some t ∧
-    b64Bits x < 18446744073709551616 ∧
-    0 < t.length ∧ t.length + 1 ≤ 64 ∧
-    (∀ k (hk : k < t.length), t[k]'hk ≠ 0) ∧
-    realOutBytes t = fmt x
-
-def RealOracleCovered (oblk : Block) (fmt : Binary64 → Block) : Prop :=
-  ∀ x : Binary64, realCovered oblk x → ∃ t : Block,
-    dtoaFind oblk (b64Bits x) = some t ∧
-    b64Bits x < 18446744073709551616 ∧
-    0 < t.length ∧ t.length + 1 ≤ 64 ∧
-    (∀ k (hk : k < t.length), t[k]'hk ≠ 0) ∧
-    realOutBytes t = fmt x
-
 mutual
 def IntFit : Value → Bool
   | .int n => decide (-9223372036854775808 ≤ n ∧ n < 9223372036854775808)
