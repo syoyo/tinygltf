@@ -17,9 +17,10 @@ Final checks: `lake build` passed (300 jobs); `check_axioms` checked
 23,292 theorems across 298 modules; `c2lean.py --check` passed; all four
 C testers passed; `cdiff.py --members-only` (806 cases), `--stack-only`
 (194 cases), crafted direct-DTOA `wr` comparisons (compact, pretty,
-pretty+defaults, GLB flags), and 713 short generated writer cases, 260 direct
+pretty+defaults, GLB flags), and 717 generated writer cases, 260 direct
 serializer cases, and 36,260 non-writer differential cases passed with 0
-mismatches. A full
+mismatches. The 5 largest generated writer models exceed the 120 s MiniC
+interpreter budget and remain unrun individually. A full
 `cdiff.py --n 1 --writer-minic-all` run timed out at 900 s because large
 generated writer documents are slow under the MiniC interpreter; the
 crafted direct writer cases exercise the same real-token path.
